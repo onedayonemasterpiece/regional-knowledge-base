@@ -217,6 +217,8 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                         if frame.get('type')=='RKB1_BIND_GRANT':
                             for key in ('bundle_b64','api_id','api_hash'):frame.pop(key,None)
                         encoded=None
+                    logger.info(json.dumps({'event':'bge_control_frame_sent','run_id':run_id,
+                        'connection_generation':generation,'frame_type':frame['type']}))
                     if frame.get('type')=='RESULT_ACK':
                         logger.info(json.dumps({'event':'bge_result_ack_sent','run_id':run_id,
                             'connection_generation':generation,'job_id':frame['job_id'],'status':frame['status']}))

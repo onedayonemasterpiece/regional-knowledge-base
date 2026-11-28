@@ -12,6 +12,7 @@ import math
 import random
 import secrets
 import time
+import traceback
 from urllib.parse import urlsplit
 
 
@@ -849,7 +850,9 @@ class BgeWssTransport:
                     except (ConnectionError, OSError, TimeoutError, aiohttp.ClientError) as error:
                         if self.encoding is not None and self.encoding.done() and self.job is None:
                             self.encoding = None
+                        failure=error.__context__ or error
                         self._bootstrap_event('wss_session_failed' if connected else 'wss_connect_failed',error_type=type(error).__name__,
+                            failure_type=type(failure).__name__,failure_line=traceback.extract_tb(failure.__traceback__)[-1].lineno,
                             http_status=getattr(error,'status',None))
                         self._reconnect_attempt += 1
                         now = self._retry_clock()
