@@ -304,7 +304,7 @@ async def test_native_socket_close_reconnects_or_stops_revoked_run_with_pending_
 
 
 @pytest.mark.asyncio
-async def test_stale_generation_ack_reconnects_without_discarding_result(monkeypatch):
+async def test_stale_generation_ack_reconnects_without_discarding_result(monkeypatch,capsys):
     transport=module('bge_wss_transport')
     monkeypatch.setattr(transport.random,'uniform',lambda *args:.001)
     stop=asyncio.Event();wire=Wire(stop,wrong_claim=True);calls=[]
@@ -329,6 +329,10 @@ async def test_stale_generation_ack_reconnects_without_discarding_result(monkeyp
     await worker.run()
     assert wire.sessions==2 and calls==['load','fixture text'] and worker.pending is None
     assert len([f for f in wire.sent if f['type']=='RESULT'])==2
+    output=capsys.readouterr().out
+    failures=[json.loads(line)for line in output.splitlines()if 'wss_session_failed' in line]
+    assert failures[0]['failure_type']=='ConnectionError' and failures[0]['failure_line']>0
+    assert CONFIG['token'] not in output and CONFIG['channel'] not in output
 
 
 @pytest.mark.asyncio
