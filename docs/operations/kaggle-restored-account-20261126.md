@@ -722,3 +722,11 @@ Kants Welt is finalized. The Geier queue's failure records a prior explicit safe
 Native307 completed its planned drain with an exact persisted provider COMPLETE receipt observed at21:16:47.190 Kaliningrad. The current runtime is absent and the normal controller retains a pending startup request during real OFF until22:16:47.190. Root did not Stop, rotate or restart the notebook. This verifies the clean terminal portion of the drain fix; successor startup and resumed import remain the next acceptance.
 
 Saved561/base27133 is native verified and covers the entire accepted prefix at shutdown. All489 complete new physical TEXT/SEM pages accepted after539 are inside561. Three additional TEXT pages await ordinary semantic completion; their accepted TEXT is also saved. Both remaining assignments wait during OFF. This is no longer an accepted-journal-only checkpoint gap. Earlier ERROR296/303/306 root causes remain unresolved.
+
+## 28 November, 23:27 Kaliningrad: ordinary resume verified; monitoring delivery failure
+
+Native308 started automatically at22:16:55 after3608.404 seconds of real OFF and became READY at22:22:06 (310.683 seconds startup). Saved565/base27223 covers all535 new complete pages after539. Mähnert finalized177/177 and is fully saved. Herrmann is the only remaining assigned book; configured capacity remains5.
+
+The root monitoring wake planned for22:32 did not deliver: its durable receipt remained pending/no-client-found. The Crew timer is enabled and active with minute ticks and linger enabled; IPC could not locate the native thread owner. Read-only owner discovery succeeded at23:21. A fresh pending receipt alone will not be reported as restored delivery: one actual scheduled continuation is the next test. No new timer, service, CLI fallback or other dialog was created.
+
+Herrmann's old turn remained model-started without a final callback; automatic DOM reconciliation could not count messages or prove completion. The existing20-minute staged-source silence rule created an ordinary successor at23:24:10, delivered and model-started23:25:36. Its tool activity resumed23:26:16; acceptance of its next TEXT/SEM packet remains to check. No root resend, weakened unknown-delivery fence, manual reader or runtime restart was used.
