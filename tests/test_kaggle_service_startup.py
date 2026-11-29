@@ -460,13 +460,13 @@ async def test_ordinary_startup_refresh_never_reconstructs_geo_manifest(service)
 
 
 @pytest.mark.asyncio
-async def test_existing_planned_stop_waits_for_checkpoint_outcome_before_nine_hours(tmp_path):
+async def test_existing_planned_stop_waits_for_checkpoint_outcome_before_nine_hours(tmp_path,monkeypatch):
     from regional_knowledge.bge_queue import BgeQueue
     now=[100.]
     queue=BgeQueue(tmp_path/'stop-checkpoint.sqlite',clock=lambda:now[0])
     with queue.connect() as db:
         run_id=queue._new_run(db,now[0])
-    binding=SimpleNamespace(run_id=run_id,connection_generation=1)
+    binding=SimpleNamespace(run_id=run_id,runtime_incarnation='inc',connection_generation=1)
     events=[]
     class Checkpoint:
         async def before_stop(self,binding):
@@ -475,15 +475,21 @@ async def test_existing_planned_stop_waits_for_checkpoint_outcome_before_nine_ho
             return True
     fake=SimpleNamespace(dataset_checkpoints=Checkpoint(),binding=binding,coverage=object(),
         config=SimpleNamespace(queue=queue))
+    monkeypatch.setattr('regional_knowledge.kaggle_service_startup.current_binding',lambda *a,**k:binding)
+    async def coverage(current):return fake.coverage
+    fake._dataset_coverage=coverage
+    fake.restorer=SimpleNamespace(dispatch=SimpleNamespace(bind_attachment=lambda current:None))
+    async def recover_packets():events.append(('accepted_packets',binding.run_id))
+    fake.importer=SimpleNamespace(native_intake=SimpleNamespace(recover_packets=recover_packets))
     assert await TargetServiceStartup.before_planned_stop(fake,run_id,1)
-    assert events==[('checkpoint',run_id)]
+    assert events==[('accepted_packets',run_id),('checkpoint',run_id)]
     # Invalid attachment must never borrow another owner's stop checkpoint.
     with pytest.raises(RuntimeError,match='stop_binding_changed'):
         await TargetServiceStartup.before_planned_stop(fake,run_id,2)
     now[0]+=9*3600
     with pytest.raises(TimeoutError,match='nine_hour_limit'):
         await TargetServiceStartup.before_planned_stop(fake,run_id,1)
-    assert events==[('checkpoint',run_id)]
+    assert events==[('accepted_packets',run_id),('checkpoint',run_id)]
 
 
 @pytest.mark.asyncio

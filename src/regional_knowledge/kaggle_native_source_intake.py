@@ -188,7 +188,7 @@ class NativeSourceIntake:
 
     async def _authorize_packet(self,proof,command=None):
         if (type(proof) is not _AcceptedPacketProof or proof.owner is not self or self._packet_closed
-                or not self.importer._binding_current(proof.binding)):
+                or not self.importer._binding_current(proof.binding,allow_draining=True)):
             raise PermissionError('accepted packet binding changed')
         parent=await self.spool.get(proof.parent_key);c=parent.command;doc=json.loads(c.payload)
         if (parent.accepted is None or parent.seal_state!='ACCEPTED' or parent.command_sha256!=proof.parent_sha256

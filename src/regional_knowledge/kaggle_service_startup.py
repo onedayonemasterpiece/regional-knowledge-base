@@ -590,8 +590,7 @@ class TargetServiceStartup:
         # to the NEW run. Still await the exact existing old-run checkpoint
         # task; never use that old task to grant a new capture/promotion.
         binding=self.binding
-        if (binding is not None and binding.run_id==run_id
-                and (binding.connection_generation!=connection_generation or self.coverage is None)):
+        if binding is not None and binding.run_id==run_id:
             try:current=current_binding(self.config.queue,allow_draining=True)
             except TargetUnavailable:raise RuntimeError('dataset_checkpoint_stop_binding_changed') from None
             if (current.run_id,current.runtime_incarnation,current.connection_generation)!=(
@@ -617,6 +616,9 @@ class TargetServiceStartup:
         if remaining<=0:
             raise TimeoutError('dataset_checkpoint_nine_hour_limit')
         async with asyncio.timeout(remaining):
+            importer=getattr(self,'importer',None)
+            if importer is not None and importer.native_intake is not None:
+                await importer.native_intake.recover_packets()
             return await checkpoint.before_stop(binding)
 
     @asynccontextmanager

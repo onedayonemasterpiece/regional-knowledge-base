@@ -155,8 +155,9 @@ class KaggleSourceImporter:
     def _lock_for(self, ingestion_id):
         return self._ingestion_locks.setdefault(ingestion_id, asyncio.Lock())
 
-    def _binding_current(self, binding):
-        if not self.startup.binding_current(binding):
+    def _binding_current(self, binding, *, allow_draining=False):
+        current=self.startup.checkpoint_binding_current if allow_draining else self.startup.binding_current
+        if not current(binding):
             return False
         snapshot=getattr(self.startup,'snapshot',None)
         if snapshot is not None and not snapshot.verified:return False
