@@ -990,3 +990,38 @@ An anonymous POST to the public report route returned expected401 before any
 device/queue effect, showing the proxy route reaches the relay. An updater error
 webexception_80131509 is observed; its causal relationship to polling loss is unknown.
 One restored heartbeat does not establish reliable overnight delivery.
+
+### 30 November, 01:47 Kaliningrad: overnight capacity and durability
+
+The first full elapsed interval after cap5 resumed (00:39:35–01:41:30) accepted
+101 new complete physical pages in61.919 minutes:86 Launcher and15 dot.
+This includes startup, Chrome disconnection, queues, rest and idle. It is not
+a measured causal speedup.15 of those101 pages are inside verified Saved605;
+86 were still only in the accepted journal at that cut. Saved606 subsequently
+verified the same base28946 and does not add newer-page coverage.
+
+Four Launcher books and dot are producing pages. Hagen remains at31 accepted
+pages with a prior packet validation rejection. The existing silence guard
+created an ordinary fresh-chat successor at01:45; delivery and new accepted
+pages remain to inspect. No manual reader, Send, dispatch or replay was used.
+
+Two verified unread originals were added once to the existing Schumann and
+Kostyashova lists:165 and146 pages,311 pages of additional queued book work.
+Current jobs, prompts, rest clocks and cap5 were preserved. A mistyped Telegram
+document ID in the first preparatory request was rejected before original/page
+acceptance; exact archive metadata corrected the subsequent request.
+
+Reviewed cleanup removed eleven unused immutable source releases and one clean
+main-contained worktree, freeing757,735,424 bytes. Free disk is1,457,831,936 bytes.
+Git commits/branches, current and rollback releases, databases, journal, backups
+and retained evidence remain. No service restart was performed for cleanup.
+
+Crew timer is enabled/active with linger, and read-only IPC discovery found this
+thread's client. This does not prove delivery of a future wake. Overnight checks
+continue through the existing native wait and unfinished Launcher jobs.
+
+PR907 restores native guidance to look up an existing person across books and
+reuse its ID with new evidence. The first full CI failed one description-contract
+assertion after4486 passes; the explicit same-kind constraint was restored.
+Exact integration513c559b has a new CI running; it is not merged/deployed.
+Existing person duplicates have not been consolidated.
