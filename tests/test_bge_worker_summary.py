@@ -81,3 +81,20 @@ def test_main_reports_returned_after_actual_exact_idle_stop_and_runtime_close(mo
     assert 'error_type' not in summary
     assert summary['cooperative_worker_exit'] is True
     assert summary['provider_termination_verified'] is False
+
+
+def test_main_preserves_oserror_errno_and_source_site_without_error_payload(monkeypatch, tmp_path):
+    worker, path = configured_worker(monkeypatch, tmp_path)
+    error = OSError(28, 'PRIVATE token=SECRET')
+    def failing_transport(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(worker, 'run_wss_worker', failing_transport, raising=False)
+    with pytest.raises(OSError) as caught:
+        worker.main()
+    assert caught.value is error
+    raw = path.read_text()
+    summary = json.loads(raw)
+    assert summary['error_errno'] == 28
+    assert summary['error_file'] == Path(__file__).name
+    assert summary['error_line'] == failing_transport.__code__.co_firstlineno + 1
+    assert 'PRIVATE' not in raw and 'SECRET' not in raw
