@@ -111,6 +111,11 @@ async def test_native_book_ingest_registered_description_requires_same_pass_enti
         "In entity_candidates, evidence may use page_id, region_key and chunk_key from this stage packet.",
         "source passage evidence using those packet keys or an already accepted chunk_id",
         "An empty entity_candidates bundle is valid only when the reviewed page names no source-grounded entities.",
+        "Before creating a person, search entity_list(kinds=['person']) across books by name and aliases",
+        "graph_fetch to compare source context and disambiguate namesakes",
+        "reuse the existing entity_id in entity_candidates.entities and attach this book's evidence",
+        "another book, spelling or graph key does not create another person",
+        "never merge people from a matching name alone",
     ):
         assert required in description, required
 
