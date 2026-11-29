@@ -964,3 +964,29 @@ resume, new page/TEXT/SEM results and a subsequent native verified Saved.
 No bucket deletion or further S3 call was made after the observed403. Cleanup
 must use an exact inventory, retain the PG backup and preserve original copies;
 fixing S3 access is not a condition for ordinary book import.
+
+### 30 November, 01:15 Kaliningrad: live page path and browser delivery
+
+The previous cap0 status is superseded. Existing cap5 was restored once at
+00:39:35 after 3,611.516 seconds of real OFF. Ordinary runtime314 reached READY
+at00:52:31 after10m35s startup; generation1/channel1 remained active at01:14.
+Normal source-stage/TEXT/SEM receipts prove the new page path works without the
+S3 whole-page side archive. No manual root reader or replay was used.
+
+An immutable-receipt audit at01:14:45 counted37 new complete physical pages after
+base28906: dot7, Kostyashova2, Zweck10, Schumann12, Herrmann6, Hagen0. These37
+remain in the accepted journal; Saved603/base28906 still covers the earlier1,286.
+A4,851,138,560-byte archive uploaded successfully and its base28908 package is
+publishing. That prefix does not cover the37 complete new pages. A later ordinary
+capture/upload also started; provider finalize/upload must not be repeated manually.
+Herrmann344 still has TEXT without SEM after a known QueryCanceled rollback;
+the cause of cancellation and the ordinary semantic correction remain to inspect.
+
+Chrome polling disappeared between01:00:04 and01:13:14 although the owner reported
+Chrome open and the computer awake. Polling then resumed without a server restart,
+extension change or manual dispatch. Schumann's queued successor was delivered
+at01:13:14 and reported model started at01:14:01; Hagen remains queued.
+An anonymous POST to the public report route returned expected401 before any
+device/queue effect, showing the proxy route reaches the relay. An updater error
+webexception_80131509 is observed; its causal relationship to polling loss is unknown.
+One restored heartbeat does not establish reliable overnight delivery.
