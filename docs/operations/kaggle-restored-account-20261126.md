@@ -847,3 +847,14 @@ PR904 прошёл полный CI46261634235 на Python3.12/3.13 и envelope46
 У native310 повторяется peer close1000 примерно через60мс после READY_ACK. Generation достигла53; controller пометил run expired. Точный SDK status v310 в14:51 показал RUNNING, поэтому это ещё не sealed terminal и не OFF. SDK log stream HTTP200 вернул19байт без диагностических событий. Причину разрыва не установил, исправление для неё не писал. Это фактическая остановка импорта, несмотря на предыдущую ready метку.
 
 Saved584/base28163 проверен: после539 принято1014 новых полных физических страниц,957 входят в584;57 более новых полных страниц находятся в accepted journal. Последний TEXT28280 имеет SENT_UNKNOWN; его не повторял. Capture28278 остаётся pending. Dot после исходного intake ещё не импортировал страницы: серверное исправление904 не доставлено. Следующая проверка — exact terminal/final checkpoint310 и совместимый выпуск904 при сохранении незавершённых операций, затем обычное продолжение dot с тем же ingestion.
+
+
+### 29 ноября, 15:18 по Калининграду: 904 доставлен; получен итог ошибки310
+
+Native310 завершился exact sealed ERROR в14:55:15.598507 Кал. Current run освобождён, claimed jobs0. Реальный час OFF заканчивается15:55:15.598507. Это ранний ERROR, не успешный planned drain. Exact output bge-run-summary.json получен: transport_outcome=raised, error_type=OSError, worker wall9805.57sec. Provider log пустой. Errno и source site итоговый файл не сохранил; причину OSError не установил.
+
+Исправление904 развёрнуто в API15:11:24.458140 Кал: compatible f9a2af574693fd1690c330d11ad44f8c66b55e9e, PID1198026, health_ok. Контроллер643423/e9aa не менялся, все18 существующих publishing intents сохранены, provider mutations0 и native rotation0. Dot получил сообщение о выпуске и ответил «Принял», продолжит прежний ingestion0881f6eb после OFF. Новые страницы dot ещё не принял.
+
+PR905 сохраняет errno и basename/line в существующем worker summary, чтобы следующий подобный ERROR дал точное место и OS-код даже при пустом provider log. Production net+5/budget6, без нового состояния, очереди, таймера, повторов или provider calls. RED воспроизводит потерю errno; compatible new1+existing5 и integration1 PASS, root reviewPASS. Full CI46266532199 exact4071eca3b9673cf7e5811518d0c5e8809e549b37 выполняется; envelope46266532210 SUCCESS. Это диагностическая правка, не устранённая причина разрыва. Код поступит только в следующий обычный worker через совместимый controller release после exact GREEN/main; helper ещё не исполнялся.
+
+На Dev освобождены259407872bytes удалением четырёх неиспользуемых воспроизводимых source releases, все commits находятся в main. Текущие и rollback releases, базы, журналы, runtime и retained evidence сохранены. Свободно около584MB перед следующим release.
