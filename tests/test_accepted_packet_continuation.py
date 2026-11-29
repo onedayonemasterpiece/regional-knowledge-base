@@ -39,7 +39,7 @@ async def packet(people,tmp_path):
     importer=NS(queue=q,spool=spool,startup=startup,import_revisions=ACTIVATION_REVISIONS,
         _lock=asyncio.Lock(),_check=no_http,_revisions=lambda b:ACTIVATION_REVISIONS,
         _save=lambda row,**changes:row.update(changes) or row,
-        _binding_current=lambda b:b is native.b,_intake_coverage_current=lambda b:native.v._coverage.current(),
+        _binding_current=lambda b,**kwargs:b is native.b,_intake_coverage_current=lambda b:native.v._coverage.current(),
         _row=lambda actor,ingestion:row if (actor,ingestion)==(row['person_id'],INGESTION) else None)
     importer._ingestion_locks={}
     importer._lock_for=lambda ingestion:KaggleSourceImporter._lock_for(importer,ingestion)
@@ -98,11 +98,14 @@ async def packet(people,tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_accepted_packet_finishes_without_http_and_keeps_authority_scoped(packet):
+@pytest.mark.parametrize('draining',[False,True])
+async def test_accepted_packet_finishes_without_http_and_keeps_authority_scoped(packet,draining):
     from regional_knowledge.read_authority import ReadAuthority,TrustedReadDestination,ReadAuthorityError
     from regional_knowledge.bge_admission import SharedReadAdmission
     from regional_knowledge.kaggle_source_materializer import materializer_fingerprint
     e=packet;c=e.parent.command
+    if draining:
+        e.importer._binding_current=lambda b,allow_draining=False:b is e.native.b and allow_draining
     proof=await e.helper._packet_proof(INGESTION)
     job=dict(actor=e.row['person_id'],identity=json.dumps(dict(operation_key=c.operation_key,
         command_sha256=e.parent.command_sha256,database_generation='db-source',sequence=c.sequence)))
