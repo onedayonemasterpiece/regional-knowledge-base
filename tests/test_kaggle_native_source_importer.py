@@ -2328,3 +2328,16 @@ async def test_completed_text_allows_semantic_correction_after_rejected_correcti
         await finish(s,book);await call(s,book,'status')
     await call(s,book,'finalize');await finish(s,book)
     assert (await call(s,book,'status')).state=='finalized'
+
+
+@pytest.mark.asyncio
+async def test_accepted_packet_binding_drains_without_reopening_import_admission(native_intake):
+    s=native_intake;binding=s.startup.binding
+    assert s.importer._binding_current(binding)
+    with s.t.queue.connect() as db:
+        db.execute("UPDATE runs SET status='draining' WHERE id=?",(binding.run_id,))
+    assert not s.startup.imports_current()
+    assert not s.importer._binding_current(binding)
+    assert s.importer._binding_current(binding,allow_draining=True)
+    s.startup.snapshot=SimpleNamespace(verified=False)
+    assert not s.importer._binding_current(binding,allow_draining=True)

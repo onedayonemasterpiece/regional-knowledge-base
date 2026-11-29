@@ -616,6 +616,9 @@ class TargetServiceStartup:
         if remaining<=0:
             raise TimeoutError('dataset_checkpoint_nine_hour_limit')
         async with asyncio.timeout(remaining):
+            importer=getattr(self,'importer',None)
+            if importer is not None and importer.native_intake is not None:
+                await importer.native_intake.recover_packets()
             return await checkpoint.before_stop(binding)
 
     @asynccontextmanager

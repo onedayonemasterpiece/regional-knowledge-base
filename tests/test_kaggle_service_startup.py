@@ -479,15 +479,17 @@ async def test_existing_planned_stop_waits_for_checkpoint_outcome_before_nine_ho
     async def coverage(current):return fake.coverage
     fake._dataset_coverage=coverage
     fake.restorer=SimpleNamespace(dispatch=SimpleNamespace(bind_attachment=lambda current:None))
+    async def recover_packets():events.append(('accepted_packets',binding.run_id))
+    fake.importer=SimpleNamespace(native_intake=SimpleNamespace(recover_packets=recover_packets))
     assert await TargetServiceStartup.before_planned_stop(fake,run_id,1)
-    assert events==[('checkpoint',run_id)]
+    assert events==[('accepted_packets',run_id),('checkpoint',run_id)]
     # Invalid attachment must never borrow another owner's stop checkpoint.
     with pytest.raises(RuntimeError,match='stop_binding_changed'):
         await TargetServiceStartup.before_planned_stop(fake,run_id,2)
     now[0]+=9*3600
     with pytest.raises(TimeoutError,match='nine_hour_limit'):
         await TargetServiceStartup.before_planned_stop(fake,run_id,1)
-    assert events==[('checkpoint',run_id)]
+    assert events==[('accepted_packets',run_id),('checkpoint',run_id)]
 
 
 @pytest.mark.asyncio
