@@ -1,4 +1,5 @@
-"""Current fictional old-pin fragments through real controller GET and MCP issuance."""
+"""Current fictional old-pin fragments through real controller WSS image read and MCP issuance."""
+import base64
 import copy
 import json
 from io import BytesIO
@@ -30,6 +31,10 @@ async def jpeg_case(s,monkeypatch,*,fault=None):
     async def phase(binding,name,args,private=None,*,page_read=None):
         assert name=='original_pages' and args['original_sha256']==receipt.sha256
         assert args['handle']==record['handle']
+        if 'image_offset' in args:
+            stats['get']+=1
+            return dict(image_offset=args['image_offset'],image_size=len(b'synthetic-jpeg'),
+                image_sha256=f.parts[0]['image_sha256'],image_b64=base64.b64encode(b'synthetic-jpeg').decode())
         stats['phase']+=1
         part=copy.deepcopy(next(p for p in f.parts if p['native_cursor']==args['cursor']))
         if stats['phase']==2:
@@ -45,15 +50,9 @@ async def jpeg_case(s,monkeypatch,*,fault=None):
                 await s.t.auth.provider.revoke_token(await s.t.auth.provider.load_access_token(s.principal.access_token))
         return part
     originals._phase=phase
-    def head_object(**kwargs):
-        stats['head']+=1
-        return dict(ETag='fictional-image-version',ContentLength=len(b'synthetic-jpeg'))
-    def get_object(**kwargs):
-        stats['get']+=1;stats['if_matches'].append(kwargs['IfMatch'])
-        assert kwargs['IfMatch']=='fictional-image-version'
-        return dict(ContentLength=len(b'synthetic-jpeg'),Body=BytesIO(b'synthetic-jpeg'))
-    originals.store=SimpleNamespace(bucket='fictional-private',client=SimpleNamespace(
-        head_object=head_object,get_object=get_object))
+    def forbidden(**kwargs):
+        pytest.fail('Preview must not call object storage')
+    originals.store=SimpleNamespace(client=SimpleNamespace(head_object=forbidden,get_object=forbidden))
     f.observed_fragments={}
     assemble=originals._assemble_available
     def observe_assembly(ingestion,index,chunks):
@@ -65,31 +64,32 @@ async def jpeg_case(s,monkeypatch,*,fault=None):
 
 
 @pytest.mark.asyncio
-async def test_old_126_block_page_uses_one_head_and_get_with_all_native_fragment_checks(native_intake,monkeypatch):
+async def test_old_126_block_page_uses_one_image_read_with_all_native_fragment_checks(native_intake,monkeypatch):
     s=native_intake;f=await jpeg_case(s,monkeypatch)
     result,_=await issue(f);manifest=json.loads(result['result']['content'][0]['text']);page=manifest['pages'][0]
-    assert f.stats['phase']==11 and f.stats['head']==1 and f.stats['get']==1
-    assert f.stats['if_matches']==['fictional-image-version']
+    assert f.stats['phase']==11 and f.stats['head']==0 and f.stats['get']==1
     assert len(page['native_blocks'])==126 and page['native_text']==f.native and page['native_text_info']['complete']
     assert len(result['result']['content'])==2 and result['result']['content'][1]['data']=='c3ludGhldGljLWpwZWc='
     assert f.immutable==[canonical(p) for p in f.parts]
     assert f.observed_fragments=={canonical(p['native_cursor']).decode():canonical(p) for p in f.parts}
     assert s.originals.receipts[f.book.ingestion_id]==f.original_receipt
-    # An explicit fragment request keeps the previous GET/SHA path.
+    # An explicit fragment request keeps the bounded image/SHA path.
     result,_=await issue(f,cursor=encode_page_cursor(0,f.parts[0]['next_native']))
-    assert f.stats['get']==2 and f.stats['head']==2 and f.stats['phase']==12
+    assert f.stats['get']==2 and f.stats['head']==0 and f.stats['phase']==12
     assert not json.loads(result['result']['content'][0]['text'])['pages'][0]['native_text_info']['complete']
 
 
 @pytest.mark.asyncio
-async def test_initial_page_still_requires_available_derivative(native_intake,monkeypatch):
-    s=native_intake;f=await jpeg_case(s,monkeypatch)
-    async def missing(key,version):
-        f.stats['head']+=1
-        return None
-    s.originals._head=missing
+async def test_initial_page_requires_available_native_image(native_intake,monkeypatch):
+    s=native_intake;f=await jpeg_case(s,monkeypatch);phase=s.originals._phase
+    async def missing(binding,name,args,**kwargs):
+        if 'image_offset' in args:
+            from regional_knowledge.original_intake import OriginalIntakeError
+            raise OriginalIntakeError('original_retained_bytes_unavailable')
+        return await phase(binding,name,args,**kwargs)
+    s.originals._phase=missing
     with pytest.raises(ToolError):await issue(f)
-    assert f.stats['head']==1 and f.stats['get']==0 and f.stats['phase']==1
+    assert f.stats['head']==0 and f.stats['get']==0 and f.stats['phase']==1
 
 
 @pytest.mark.asyncio
@@ -101,7 +101,7 @@ async def test_internal_reuse_rejects_wrong_image_type_before_accessing_bytes(na
     s.originals.pages=wrong_image
     # Importer deliberately hides the internal provenance label in its envelope.
     with pytest.raises(ToolError,match='native_original_page_unavailable'):await issue(f)
-    assert f.stats['head']==1 and f.stats['get']==1 and f.stats['phase']==2
+    assert f.stats['head']==0 and f.stats['get']==1 and f.stats['phase']==2
 
 
 @pytest.mark.asyncio
