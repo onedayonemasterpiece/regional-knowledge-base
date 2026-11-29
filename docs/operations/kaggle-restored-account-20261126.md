@@ -229,12 +229,14 @@ completed the remaining files/index. A PG restore from this independent S3
 copy has not been run; the identical source Saved474 had native verification.
 
 The owner repeated the original architecture on November30. The first package copy exceeded it:
-Yandex stores one full PG backup, refreshed weekly, not a history of immutable
-Saved packages or a journal archive. Whole-page JPEGs have no permanent cloud
+Yandex stores one full PG backup, refreshed weekly. The owner also permits one
+backup of the accepted journal. Keep the combined backup volume around1–2 full
+PG sizes, without accumulating historical generations. Whole-page JPEGs have no permanent cloud
 archive role. Quote/stripe pixels are produced from the original inside Kaggle;
 accepted extracted illustrations remain in Telegram. The old one-off package
-copy script must not be reused unchanged for the next weekly backup: it copies
-journal-control.json and creates a new manifest prefix. Prepare and verify the
+copy script must not be reused unchanged for the next weekly backup: each
+new manifest prefix must retire the previous verified generation instead of
+accumulating full PG and journal copies. Prepare and verify the
 replacement PG, then retire the previous backup only after the new PG's size
 and hash have been checked. Do not add a service or another notebook for this.
 The next weekly deadline remains December4 at01:07 Kaliningrad; future scheduling
@@ -921,8 +923,10 @@ This is an implementation correction against existing requirements, not a new ow
 
 The owner screenshot shows15.05GB and13,628 objects in the RKB bucket. Local
 control metadata contains13,539 issued whole-page image identities,85 original
-intake rows and82 verified original receipts totaling1,668,976,873bytes. All82
-verified originals have Telegram locators. These counts are local evidence,
+intake rows and82 verified original receipts totaling1,668,976,873 source bytes.
+All82 verified originals have Telegram locators;74 receipts name Telegram keys
+and8 still name legacy S3 keys (46,064,033bytes). Source byte totals do not
+measure current bucket allocation, and old S3 copies may remain after migration. These counts are local evidence,
 not a remote object listing, and are not sufficient for blind deletion.
 
 The Saved474 backup receipt records four objects totaling4,671,112,994bytes:
@@ -930,6 +934,8 @@ PG3,920,465,920bytes, base manifest2,768bytes, source control8,886bytes and
 journal-control750,635,420bytes. The separate614,371,315-byte queue.sql.gz backup
 was already deleted and read back as absent on November28 at12:08 Kaliningrad;
 it is a different object. Neither old receipt establishes current remote contents.
+The owner subsequently explicitly permitted one journal backup within the total
+1–2-PG-size budget; the redundant whole-page archive remains outside that scope.
 
 Ordinary page reads were found to require S3 HEAD/PUT/GET for a side archive of
 whole-page JPEGs. That implementation contradicts the Telegram/weekly-PG contract.
@@ -941,8 +947,12 @@ page archive. Telegram originals and accepted illustration publication remain.
 The first full CI found14 failures with4474 passes: obsolete S3 fixtures and
 preserved issued-image guard regressions. The affected fixtures and guards were
 fixed,14 affected integration tests passed, and exact head
-5bc1fcdae058077d9f203bbbc4c8f542f6dec518 is running full CI46317688232.
-Envelope46317688275 passed. Compatible97de916b/compiler72 has not been deployed.
+5bc1fcdae058077d9f203bbbc4c8f542f6dec518 passed full CI46317688232 on Python3.12 and3.13 (4487 passes on3.13).
+Envelope46317688275 passed. PR906 merged as733f536eb561eaf64eaaf237b74aba9b3534df0f.
+Compatible97de916b/compiler72 was installed at00:37 Kaliningrad in API348942
+and controller348969; actual process sources and API health were checked.
+All18 publishing intents survived; provider mutations and notebook restarts were0.
+Delivery of the native fragment protocol and ordinary imports remains the next acceptance.
 
 Runtime313 ended COMPLETE with a cooperative exit. Saved603/base28906 contains
 all1,286 new complete physical pages since539, including all nine accepted after
