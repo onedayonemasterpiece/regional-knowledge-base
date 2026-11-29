@@ -11,6 +11,10 @@ async def test_import_nested_fields_are_visible_without_reference_resolution(mon
     monkeypatch.setenv("RKB_DEV_NOAUTH", "1")
     server = build_server()
     declaration = next(t for t in await server.list_tools() if t.name == "book_ingest")
+    # Some connected clients erase nested input types even after local refs are
+    # inlined. The tool-level contract must still name the exact story fields.
+    assert 'evidence_refs=[{page_id, region_key, chunk_key or chunk_id}]' in declaration.description
+    assert 'basic_variant={body, blocks:[{start, end, evidence_indexes}]}' in declaration.description
     published = declaration.input_schema
     original = server._tool_manager.get_tool("book_ingest").fn_metadata.arg_model.model_json_schema()
     # Connected clients currently render referenced list elements as Array<unknown>.
@@ -31,7 +35,8 @@ async def test_import_nested_fields_are_visible_without_reference_resolution(mon
         "pages": [{"page_id": "00000000-0000-4000-8000-000000000001", "physical_page_index": 0,
                    "regions": [{"region_key": "r1", "kind": "body", "bbox": {"left": 0, "top": 0, "right": 100, "bottom": 100}, "reading_order": 0}]}],
         "story_candidates": [{"candidate_key": "story1", "title": "Fiction", "summary": "Fictional episode", "proposition": "Fictional event",
-                              "evidence_refs": [{"page_id": "00000000-0000-4000-8000-000000000001", "region_key": "r1", "chunk_key": "c1"}]}],
+                              "evidence_refs": [{"page_id": "00000000-0000-4000-8000-000000000001", "region_key": "r1", "chunk_key": "c1"}],
+                              "basic_variant": {"body": "Fictional episode.", "blocks": [{"start": 0, "end": len("Fictional episode."), "evidence_indexes": [0]}]}}],
     }
     assert Draft202012Validator(published).is_valid(fictional_stage)
     server._tool_manager.get_tool("book_ingest").fn_metadata.arg_model.model_validate(fictional_stage)
