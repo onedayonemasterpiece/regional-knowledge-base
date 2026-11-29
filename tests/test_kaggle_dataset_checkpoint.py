@@ -547,7 +547,7 @@ async def test_missing_saved_timestamp_triggers_checkpoint_now(tmp_path,monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('identity_change',[None,'run','incarnation','coverage_cleared'])
+@pytest.mark.parametrize('identity_change',[None,'run','incarnation','coverage_cleared','suffix_applied'])
 async def test_same_runtime_reconnect_before_stop_saves_on_current_connection(tmp_path,monkeypatch,identity_change):
     """Real stop callback, checkpoint capture, provider readback and Saved pointer."""
     from regional_knowledge.kaggle_service_startup import TargetServiceStartup
@@ -557,9 +557,11 @@ async def test_same_runtime_reconnect_before_stop_saves_on_current_connection(tm
     old=NS(run_id='run',runtime_incarnation='inc',connection_generation=2,writer_generation='writer')
     new=NS(run_id='other' if identity_change=='run' else 'run',
         runtime_incarnation='other' if identity_change=='incarnation' else 'inc',
-        connection_generation=2 if identity_change=='coverage_cleared' else 3,writer_generation='writer')
+        connection_generation=2 if identity_change in ('coverage_cleared','suffix_applied') else 3,writer_generation='writer')
     p.binding=old;p.startup.binding=old;p.startup.dataset_checkpoints=p.owner
     if identity_change=='coverage_cleared':p.startup.coverage=None
+    if identity_change=='suffix_applied':
+        p.startup.coverage=NS(**{**vars(p.proof),'applied_sequence':6})
     with p.q.connect() as db:
         db.execute("ALTER TABLE runs ADD COLUMN launch_nonce TEXT DEFAULT 'nonce'")
         db.execute("UPDATE runs SET status='draining'")
