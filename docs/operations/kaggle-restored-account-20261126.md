@@ -7,8 +7,11 @@ will never flag an account again.
 
 ## Current scope
 
-The owner requested existing-corpus questions and answers, without imports.
-Use the existing `live` MCP profile and leave both import receivers disabled.
+The initial restored-account check used existing-corpus questions and answers,
+without imports. The owner subsequently authorized staged mass import and then
+five concurrent book windows, with book pauses and a full runtime OFF hour.
+The dated acceptance records below describe that resumed operation.
+The existing `live` MCP profile remains the read-only question interface.
 The source-backed live profile keeps the existing read-only `search` and
 `fetch` names as well as `knowledge_search`, so connected clients with an
 earlier tool catalog continue to work. It does not expose import tools.
@@ -780,3 +783,12 @@ All five ordinary continuations are SENT/model-started; three have produced new 
 At02:39 Kaliningrad ordinary promotion advanced Saved to571/base27364 after native verification of the4606392320-byte archive. All47 complete pages formerly outside569, plus3 newer Palmniken pages, are now in verified Saved. The02:40 audit counts614 complete new pages accepted since539,592 inside571 and22 newer complete pages plus one TEXT beyond that capture. Root performed no manual publication, replay or promotion.
 
 Since309 READY, four books accepted25 new complete pages (Palmniken8, Plenzat11, Water Objects5, Herrmann1); Small Towns submitted one semantic-correction stage without a new TEXT/SEM result yet. All five ordinary readers are delivered/model-started. The same309 connection remains active, but the cause of308 is still unknown and the incident remains open.
+
+
+## 29 November, 02:48 Kaliningrad: Plenzat domain blocker and ordinary continuation
+
+Plenzat's author ended its turn after saving physical pages0–10: one page contained13 additional entities beyond the32-item GraphBundle bound. A separate graph tool is unavailable in this profile, and a metadata-only native stage was rejected because selected authored pages are required. This is a domain validation outcome, not an OpenAI safety rejection. The existing driver created and delivered a continuation that resumed from cursor11. Acceptance of the omitted13 entities is a remaining check, not a completed result.
+
+The source already supports follow-up semantic enrichment and evidence from accepted chunk IDs. No limit increase, new graph route, retry mechanism or code change was added. Small Towns has another accepted correction stage whose semantic apply remains unfinished; its old222 pages are not new import. Other readers continue accepting pages.
+
+Saved572 has the same27364 prefix as571. The02:46:51 audit counts622 complete new pages since539,592 inside Saved and30 newer complete pages in the journal. The elapsed interval01:41:58–02:46:51 contains33 new complete pages in64.8846 minutes:30.5157 total pages/hour and6.10314 per configured capacity5, including OFF, restore, delivery and idle. This is a measured low overall throughput, not five continuously productive windows or causal release uplift. Native309 remains READY on generation1/channel1.
