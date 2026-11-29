@@ -2,13 +2,15 @@
 
 An old receipt must replay exactly with original parser bytes after eviction.
 """
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid5
 
 import pytest
 
-from regional_knowledge.original_intake import VerifiedOriginalReceipt, digest
+from regional_knowledge.original_intake import VerifiedOriginalReceipt, digest, canonical
 from regional_knowledge.kaggle_original_native import HISTORICAL_PDF_SCRIPT_SHA256
+from regional_knowledge import kaggle_original_native as original_native
 from regional_knowledge.kaggle_importer import KaggleSourceImporter
 from test_kaggle_original_intake import (
     SOURCE, INGEST, REQUEST, PDF, native, acquire, frame, ticket, spec,
@@ -79,18 +81,25 @@ async def test_unrecognized_preupgrade_pin_cannot_restore(native):
 
 
 @pytest.mark.asyncio
-async def test_importer_accepts_verified_historical_pdf_pin_without_relabeling(native):
+@pytest.mark.parametrize('receipt_format', ['pdf', 'djvu'])
+async def test_importer_accepts_native_verified_parser_pin_without_relabeling(native,receipt_format):
     async def _check(authority,context,binding):return None
-    old=native.handler.legacy_parser_sha256
+    parser_root=Path(original_native.__file__).parent
+    # Actual native310 package pin and the existing parser fingerprint formula.
+    current=digest(canonical(dict(packages={'pymupdf':'1.28.2'},
+        code=digest((parser_root/'kaggle_original_parser.py').read_bytes()),
+        djvu_inspector_sha256=digest((parser_root/'kaggle_djvu_inspect.py').read_bytes()),
+        legacy_pdf_parser_sha256=HISTORICAL_PDF_SCRIPT_SHA256)))
+    old=native.handler.legacy_parser_sha256 if receipt_format=='pdf' else current
     request_id=str(uuid5(UUID(INGEST),"original:source-original:"+INGEST))
     receipt=VerifiedOriginalReceipt(SOURCE,INGEST,request_id,1,digest(PDF),len(PDF),
-                                     "originals/test","etag","pdf",1,old,"4"*64,"5"*64)
+                                     "originals/test","etag",receipt_format,1,old,"4"*64,"5"*64)
     class Owned:
         async def verified(self,context,ingestion_id):
             assert ingestion_id==INGEST
             return receipt
     importer=SimpleNamespace(originals=Owned(),_check=_check,
-                             parser_sha256=native.handler.parser_sha256)
+                             parser_sha256=(native.handler.parser_sha256 if receipt_format=='pdf' else native.handler.legacy_parser_sha256))
     access=SimpleNamespace(context=object(),authority=object(),binding=object())
     got=await KaggleSourceImporter._receipt(importer,access,{"ingestion_id":INGEST,"source_id":SOURCE})
     assert got is receipt and got.parser_sha256==old

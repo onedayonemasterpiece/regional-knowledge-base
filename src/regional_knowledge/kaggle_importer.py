@@ -319,7 +319,7 @@ class KaggleSourceImporter:
                 # historical parser hash. Native restore/page dispatch
                 # independently permits only the exact old PDF executable;
                 # unknown DjVu parser hashes are never accepted.
-                or (receipt.parser_sha256 != self.parser_sha256 and receipt.format != 'pdf' and receipt.parser_sha256 not in ('6387b3e5c4a5037370fa6ebe5412280b2fe15990bbdde72e7ba16b4c9042ccfa','adca0115e43da61713a048f8a816c1b40a885925320b916b68f3daaec0aa961b'))
+                or (receipt.parser_sha256 != self.parser_sha256 and receipt.format != 'pdf' and receipt.parser_sha256 not in ('6387b3e5c4a5037370fa6ebe5412280b2fe15990bbdde72e7ba16b4c9042ccfa','adca0115e43da61713a048f8a816c1b40a885925320b916b68f3daaec0aa961b','9e7a763cec36c759c2e4d374ebec2b0b798b41463021a4120c65e2390ba07efe'))
                 or receipt.format not in ('pdf','djvu') or receipt.size > MAX_BYTES or receipt.page_count > MAX_PAGES):
             raise failure('verified_small_original_required')
         return receipt
