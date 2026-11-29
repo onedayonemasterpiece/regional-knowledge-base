@@ -792,3 +792,12 @@ Plenzat's author ended its turn after saving physical pages0–10: one page cont
 The source already supports follow-up semantic enrichment and evidence from accepted chunk IDs. No limit increase, new graph route, retry mechanism or code change was added. Small Towns has another accepted correction stage whose semantic apply remains unfinished; its old222 pages are not new import. Other readers continue accepting pages.
 
 Saved572 has the same27364 prefix as571. The02:46:51 audit counts622 complete new pages since539,592 inside Saved and30 newer complete pages in the journal. The elapsed interval01:41:58–02:46:51 contains33 new complete pages in64.8846 minutes:30.5157 total pages/hour and6.10314 per configured capacity5, including OFF, restore, delivery and idle. This is a measured low overall throughput, not five continuously productive windows or causal release uplift. Native309 remains READY on generation1/channel1.
+
+
+## 29 November, 02:58 Kaliningrad: Palmniken finished; omitted Plenzat entities accepted
+
+Palmniken is finalized with all28 physical pages carrying APPLIED TEXT and SEM; the native intake has20 stages,20 text packets and20 semantic packets, without a pending or rejected packet. The existing driver automatically advanced that list to Schumann and delivered its reader. No root reading, Send, dispatch or restart was used.
+
+All13 previously omitted Plenzat entities are present in the ordinary author's stage27479/batch10. Its semantic packet27482 is APPLIED. The author used the existing bounded-stage path with accepted source evidence; no limit increase, new tool or code change was necessary. These entities are accepted in the journal, beyond the current verified Saved prefix.
+
+The02:57 audit counts640 complete new pages since539,592 inside Saved572/base27364 and48 newer complete pages plus one TEXT in the journal. Ordinary publication573/base27456 has completed; native archive verification and pointer promotion are still running. A published version alone is not reported as a verified Saved. The same309 runtime remains READY on its first connection.
