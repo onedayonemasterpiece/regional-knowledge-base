@@ -228,7 +228,7 @@ The first operator readback mistook metadata key `Sha256` for missing
 completed the remaining files/index. A PG restore from this independent S3
 copy has not been run; the identical source Saved474 had native verification.
 
-The owner's November30 clarification is narrower than that first package copy:
+The owner repeated the original architecture on November30. The first package copy exceeded it:
 Yandex stores one full PG backup, refreshed weekly, not a history of immutable
 Saved packages or a journal archive. Whole-page JPEGs have no permanent cloud
 archive role. Quote/stripe pixels are produced from the original inside Kaggle;
@@ -916,6 +916,8 @@ SnapshotTransferError наблюдается в native original_archive на с�
 
 
 ## November30: unintended page archive and bucket audit
+
+This is an implementation correction against existing requirements, not a new owner contract.
 
 The owner screenshot shows15.05GB and13,628 objects in the RKB bucket. Local
 control metadata contains13,539 issued whole-page image identities,85 original
