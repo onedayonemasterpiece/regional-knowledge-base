@@ -858,3 +858,18 @@ Native310 завершился exact sealed ERROR в14:55:15.598507 Кал. Curr
 PR905 сохраняет errno и basename/line в существующем worker summary, чтобы следующий подобный ERROR дал точное место и OS-код даже при пустом provider log. Production net+5/budget6, без нового состояния, очереди, таймера, повторов или provider calls. RED воспроизводит потерю errno; compatible new1+existing5 и integration1 PASS, root reviewPASS. Full CI46266532199 exact4071eca3b9673cf7e5811518d0c5e8809e549b37 выполняется; envelope46266532210 SUCCESS. Это диагностическая правка, не устранённая причина разрыва. Код поступит только в следующий обычный worker через совместимый controller release после exact GREEN/main; helper ещё не исполнялся.
 
 На Dev освобождены259407872bytes удалением четырёх неиспользуемых воспроизводимых source releases, все commits находятся в main. Текущие и rollback releases, базы, журналы, runtime и retained evidence сохранены. Свободно около584MB перед следующим release.
+
+
+### 29 ноября, 17:45 по Калининграду: Saved589 и первые сохранённые страницы dot
+
+Обычный311 восстановил117 принятых операций после Saved584 и прошёл physical verify/READY16:06:46 Кал, startup11мин23сек. Saved589/base28518 проверен и покрывает все57 прежних полных страниц вне584. После539 принято1156 новых полных физических страниц:1119 в589,37 более новых вaccepted journal. Старый TEXT28280 штатно APPLIED, root его не повторял.
+
+У dot проверены реальные APPLIED TEXT/SEM физических0–15 Wollenberg;0–7 уже внутри Saved589,8–15 ещё вjournal. Это реальная приёмка server fix904. Книга остаётся незавершённой.
+
+311 завершился exact sealed ERROR17:27:41.931656 Кал. Его итог — BgeChannelStopped, а не OSError310. Доступный native log показывает сетевые ConnectionTimeoutError, затем ConnectionRefusedError и HTTP502 с исчерпанием bounded reconnect. Host reboot17:25:57 предшествует terminal, но таймауты начались раньше; конкретную первопричину сетевой недоступности ещё не установил. Текущий public health200. Настоящий OFF до18:27:41.931656.
+
+PR905 exact full CI46266532199 обе Python и envelope46266532210 SUCCESS, merged mainfe40f1dcd13ca83cb111ee71184ac636c9821724. Compatible0fb32958b4a9b5b2922fca405d818e5dd10c0f93/controller23537 установлен17:40:03 Кал для следующего обычного worker. API1349/f9 неизменна,17 актуальных publishing intents сохранены, provider mutations0 и native rotation0. Первая materialization завершилась ENOSPC до effects; partial temp удалён штатно, повтор после проверки места завершился с одним controller restart. Диагностические поля905 не вылечили причину311 и не устанавливались в уже работавший311.
+
+Контрольный native wake на15:35 дошёл только17:38:59: Crew писал pending/no-client-found, хотя timer работал. Причину отсутствия native клиента не установил. Текущий собственный клиент найден read-only. Новый pending не является гарантией доставки; дополнительных timers/services/других диалогов/CLI fallback не создавал.
+
+Интервал15:20:26–17:43:35:142 новых complete за143.1426мин, из них126 Launcher и16 dot. Все OFF/startup/disconnect/reboot/idle включены:59.5211totalpph,52.8145Launcherpph и10.5629 на capacity5. Dot учтён отдельно, причинный прирост от изменений не заявлен.
