@@ -589,7 +589,8 @@ class TargetServiceStartup:
         # During a normal successor rotation self.binding can already point
         # to the NEW run. Still await the exact existing old-run checkpoint
         # task; never use that old task to grant a new capture/promotion.
-        binding=self.binding
+        binding=self.binding or (self.restorer.binding
+            if self.restorer is not None and self.restorer.complete else None)
         if binding is not None and binding.run_id==run_id:
             try:current=current_binding(self.config.queue,allow_draining=True)
             except TargetUnavailable:raise RuntimeError('dataset_checkpoint_stop_binding_changed') from None
