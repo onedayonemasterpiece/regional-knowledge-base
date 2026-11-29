@@ -1,4 +1,5 @@
 """Synthetic archived page bytes; no corpus, model, provider or live runtime."""
+import base64
 from contextlib import contextmanager
 from io import BytesIO
 import json
@@ -37,40 +38,38 @@ def archived_owner(tmp_path, *, issued=True, corrupt=False, changed_binding=Fals
     current=[True]; owner=object.__new__(OriginalIntakeController)
     owner.queue=N(connect=connect); owner._storage='store'; owner.binding_current=lambda binding:current[0]
     owner.spool=N(journal=N(stream='synthetic-stream'))
-    key='originals/v1/'+digest(b'synthetic-stream')+'/'+receipt.source_id+'/'+receipt.sha256+'/pages/0/'+prior['image_sha256']
-    def head_object(**kwargs):
-        assert kwargs==dict(Bucket='synthetic',Key=key); calls.append('head')
-        return dict(ETag='exact-version',ContentLength=len(pixels))
-    def get_object(**kwargs):
-        assert kwargs==dict(Bucket='synthetic',Key=key,IfMatch='exact-version'); calls.append('get')
+    def forbidden(**kwargs):
+        pytest.fail('Illustration preview must not call object storage')
+    owner.store=N(client=N(head_object=forbidden,get_object=forbidden))
+    async def phase(binding,name,args,**kwargs):
+        if 'image_offset' not in args:
+            calls.append('native-render')
+            return dict(prior,image_size=len(pixels))
+        calls.append('image-read')
         if changed_binding:current[0]=False
-        return dict(ContentLength=len(pixels),Body=BytesIO(b'x'*len(pixels) if corrupt else pixels))
-    owner.store=N(bucket='synthetic',client=N(head_object=head_object,get_object=get_object))
-    async def unavailable(*args,**kwargs):
-        calls.append('native-render'); raise OriginalIntakeError('original_retained_bytes_unavailable')
-    async def forbidden_restore(*args,**kwargs):
-        calls.append('restore'); raise AssertionError('issued archived page must not restore the whole original')
-    owner._phase=unavailable; owner._restore_handle=forbidden_restore
+        return dict(image_offset=args['image_offset'],image_size=len(pixels),
+            image_sha256=digest(pixels),image_b64=base64.b64encode(b'x'*len(pixels) if corrupt else pixels).decode())
+    owner._phase=phase
     return owner,N(source_id=receipt.source_id,ingestion_id=receipt.ingestion_id),pixels,calls
 
 
 @pytest.mark.asyncio
-async def test_issued_illustration_uses_exact_archived_bytes_without_restoring_original(tmp_path):
+async def test_issued_illustration_uses_exact_native_bytes_without_object_store(tmp_path):
     owner,figure,pixels,calls=archived_owner(tmp_path)
-    assert await owner.illustration_page(dict(vars(figure),physical_page_index=0),object())==pixels
-    assert calls==['head','get']
+    assert await owner.illustration_page(dict(vars(figure),physical_page_index=0),N(run_id="fixture"))==pixels
+    assert calls==['native-render','image-read']
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('corrupt,changed_binding,reason',[
-    (True,False,'original_render_storage_invalid'),
+    (True,False,'original_page_image_changed'),
     (False,True,'original_current_binding_required'),
 ])
 async def test_issued_illustration_keeps_byte_and_current_binding_fences(tmp_path,corrupt,changed_binding,reason):
     owner,figure,_,calls=archived_owner(tmp_path,corrupt=corrupt,changed_binding=changed_binding)
     with pytest.raises(OriginalIntakeError,match=reason):
-        await owner.illustration_page(dict(vars(figure),physical_page_index=0),object())
-    assert calls==['head','get']
+        await owner.illustration_page(dict(vars(figure),physical_page_index=0),N(run_id="fixture"))
+    assert calls==['native-render','image-read']
 
 
 @pytest.mark.asyncio
@@ -80,29 +79,17 @@ async def test_unissued_illustration_keeps_existing_native_page_route(tmp_path):
         calls.append('existing-page-route'); assert record['handle']=='evicted-native-original'
         return record,{},b'existing-route-bytes'
     owner._page_data=page_data
-    assert await owner.illustration_page(dict(vars(figure),physical_page_index=0),object())==b'existing-route-bytes'
+    assert await owner.illustration_page(dict(vars(figure),physical_page_index=0),N(run_id="fixture"))==b'existing-route-bytes'
     assert calls==['existing-page-route']
 
 
 @pytest.mark.asyncio
-async def test_changed_issued_receipt_cannot_authorize_archived_pixels(tmp_path):
+async def test_changed_issued_receipt_cannot_authorize_native_pixels(tmp_path):
     owner,figure,_,calls=archived_owner(tmp_path)
     with sqlite3.connect(tmp_path/'issued.sqlite') as db:
         prior=json.loads(db.execute('SELECT receipt_json FROM rkb_original_image_issuance').fetchone()[0])
         prior['original_receipt_sha256']='f'*64
         db.execute('UPDATE rkb_original_image_issuance SET receipt_json=?',(json.dumps(prior),))
     with pytest.raises(OriginalIntakeError,match='original_source_image_receipt_changed'):
-        await owner.illustration_page(dict(vars(figure),physical_page_index=0),object())
+        await owner.illustration_page(dict(vars(figure),physical_page_index=0),N(run_id="fixture"))
     assert calls==[]
-
-
-@pytest.mark.asyncio
-async def test_missing_issued_archive_remains_an_archive_error_without_original_restore(tmp_path):
-    from test_recovery_s3 import BotoFailure
-    owner,figure,_,calls=archived_owner(tmp_path)
-    def missing(**kwargs):
-        calls.append('head');raise BotoFailure('NoSuchKey',404)
-    owner.store.client.head_object=missing
-    with pytest.raises(OriginalIntakeError,match='original_render_storage_invalid'):
-        await owner.illustration_page(dict(vars(figure),physical_page_index=0),object())
-    assert calls==['head']
