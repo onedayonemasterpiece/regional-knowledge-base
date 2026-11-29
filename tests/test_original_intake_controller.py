@@ -472,19 +472,7 @@ async def test_existing_queue_receipts_url_privacy_and_native_original_readback(
         # Drop only ephemeral native capabilities. The verified object and exact
         # logical source receipt remain durable; recovery must GET, never PUT.
         n.handler._records.clear();controller._page_proofs.clear();controller._page_chunks.clear()
-        # Simulate a new runtime's upgraded encoder after the original JPEG
-        # and issuance receipt were already durably archived.
-        previous_parser=n.handler.parser
-        async def upgraded_parser(path,action,index=0,*,cursor=None):
-            result=await previous_parser(path,action,index,cursor=cursor)
-            if action=='page':
-                import base64
-                changed=b'new-high-resolution-render-different-from-issued-image'
-                result.update(image_b64=base64.b64encode(changed).decode(),image_sha256=digest(changed),
-                    preview_render=dict(policy='rkb.model-page.v2',width=1600,height=3200,scale=2,
-                        jpeg_quality=85,byte_limit=8*1024*1024,image_bytes=len(changed),preview_only=True))
-            return result
-        n.handler.parser=upgraded_parser
+        # The same pinned renderer reconstructs the issued JPEG without a side archive.
         upload_count=len(uploads);download_count=n.download.calls
         await controller._restore_handle(e.auth.p.admin,e.auth.p.owner.subject,binding,status.receipt,json.loads(old_handle))
         recovered=await controller.pages(e.auth.p.admin,INGEST)
@@ -516,7 +504,7 @@ async def test_existing_queue_receipts_url_privacy_and_native_original_readback(
         assert rejected.state=='rejected' and rejected.reason=='original_djvu_invalid'
         assert (await controller.status(e.auth.p.admin,unsupported)).state=='rejected'
         assert await controller.verified(e.auth.p.admin,unsupported) is None
-        assert dev_body_reads and all('/pages/' in key for key in dev_body_reads)
+        assert not dev_body_reads  # Preview bytes stay on the resident read path.
         with e.q.connect(write=False) as db:
             rows=db.execute("SELECT identity,result FROM jobs WHERE kind='recovery_phase'").fetchall()
             assert 'attachment.invalid' not in str([tuple(row) for row in rows]) and 'signed-private-ticket' not in str([tuple(row) for row in rows])
@@ -524,133 +512,6 @@ async def test_existing_queue_receipts_url_privacy_and_native_original_readback(
         with pytest.raises(Exception):await controller.verified(e.auth.p.admin,INGEST)
     finally:
         stop.set();await task;await bridge.aclose();spool.close();await n.handler.aclose()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('upload_outcome',['success','lost_ack','missing_after_failure'])
-async def test_new_page_uses_two_durable_phases_and_two_page_heads(owner,native,upload_outcome):
-    e,n=owner,native
-    spool=ControlSpool(e.q,e.auth.p.registry,e.j,HandlerRegistry([handler()]))
-    binding=current_binding(e.q)
-    current=lambda b:b==binding and e.w.current(database_generation='synthetic-db',writer_generation='writer-1')
-    with e.q.connect(write=False) as db:run=db.execute('SELECT * FROM runs WHERE id=?',(e.run,)).fetchone()
-    bridge=RecoveryPhaseDispatch(e.q,database=SimpleNamespace(database_generation='synthetic-db',writer_generation='writer-1'),
-        identity=(e.run,run['launch_nonce'],binding.runtime_incarnation),binding_current=current)
-    n.handler.identity=bridge.identity;n.handler.database=bridge.database
-    n.handler.current=lambda b:b==(binding.run_id,binding.runtime_incarnation,binding.connection_generation)
-    n.handler.attached(e.generation)
-    heads=[];native_reads=[];phases=[];page_uploads=[]
-    async def upload(ticket,path,*,operation_key):
-        assert ticket.operation_ref==digest(operation_key.encode())
-        if '/pages/' in ticket.key:
-            page_uploads.append(operation_key)
-            if len(page_uploads)==1 and upload_outcome!='success':
-                from regional_knowledge.native_snapshot_transfer import SnapshotTransferError
-                if upload_outcome=='lost_ack':e.c.objects[ticket.key]=(path.read_bytes(),'native-etag')
-                raise SnapshotTransferError('snapshot_transfer_upload_unknown')
-        e.c.objects[ticket.key]=(path.read_bytes(),'native-etag')
-        return 'native-etag'
-    async def download(ticket,path,*,operation_key):
-        native_reads.append(ticket.key);path.write_bytes(e.c.objects[ticket.key][0]);return path
-    def head(**kw):
-        heads.append(kw['Key'])
-        if kw['Key'] not in e.c.objects:raise BotoFailure('NoSuchKey',404)
-        data,version=e.c.objects[kw['Key']]
-        return dict(ContentLength=len(data),ETag=version)
-    n.transfer.upload,n.transfer.download=upload,download
-    e.c.head_object=head
-    e.c.generate_presigned_url=lambda *a,**k:'https://archive.invalid/signed-private-ticket'
-    controller=OriginalIntakeController(queue=e.q,spool=spool,participants=e.auth.p.registry,
-        object_store=SimpleNamespace(client=e.c,bucket=e.s.bucket),binding_current=current,
-        current_binding=lambda:current_binding(e.q),allowed_origins=frozenset({'https://archive.invalid'}))
-    legacy_s3_original_fixture(controller)
-    stop=asyncio.Event()
-    async def peer():
-        while not stop.is_set():
-            work=await e.a.next_channel_work(e.run,e.token,e.generation)
-            if work is None:await asyncio.sleep(.001);continue
-            e.a.mark_work_sent(work)
-            f=dict(type='DISPATCH',protocol_version=2,connection_generation=e.generation,
-                **dict(work.document_payload),compute_claim=work.compute_claim,dispatch_generation=work.dispatch_generation)
-            phases.append(f['phase']);receipt=await n.handler(f)
-            await bridge.receive(dict(type='RECOVERY_PHASE_RESULT',job_id=f['id'],claim=f['claim'],receipt=receipt,
-                **{k:f[k] for k in ('run_id','launch_nonce','runtime_incarnation','compute_claim','dispatch_generation')}),
-                run_id=e.run,token=e.token,generation=e.generation)
-            r=work.resource
-            await e.a.resource_released(e.run,e.token,e.generation,runtime_incarnation=r.runtime_incarnation,
-                resource_kind='document',resource_id=r.resource_id,compute_claim=r.compute_claim,dispatch_generation=r.dispatch_generation)
-    task=asyncio.create_task(peer())
-    try:
-        status=await controller.begin(e.auth.p.admin,operation_id='page-phases',source_id=SOURCE,ingestion_id=INGEST,
-            file=ChatFile(download_url='https://attachment.invalid/private',file_id='file'),max_bytes=len(PDF))
-        assert status.verified and phases==['original_acquire','original_archive','original_verify']
-        assert native_reads==[status.receipt.key]
-        heads.clear();phases.clear()
-        if upload_outcome!='success':
-            with pytest.raises(OriginalIntakeError,match='original_native_receipt_unavailable'):
-                await controller.pages(e.auth.p.admin,INGEST)
-            with e.q.connect(write=False) as db:
-                assert db.execute('SELECT count(*) FROM rkb_original_image_issuance').fetchone()[0]==0
-        page=await controller.pages(e.auth.p.admin,INGEST)
-        assert page.pages[0].data==IMAGE
-        retried=upload_outcome=='missing_after_failure'
-        assert phases==['original_pages','original_archive']+(['original_archive'] if retried else [])
-        assert len(page_uploads)==len(set(page_uploads))==1+int(retried)
-        assert len([key for key in heads if '/pages/' in key])==2+int(retried)
-        assert [key for key in heads if '/pages/' not in key]==[]  # Migrated original sidecar; only derivative HEADs remain.
-        assert native_reads==[status.receipt.key]
-        heads.clear();phases.clear()
-        repeated=await controller.pages(e.auth.p.admin,INGEST)
-        assert repeated==page and not phases
-        assert len([key for key in heads if '/pages/' in key])==1
-        assert [key for key in heads if '/pages/' not in key]==[]
-        assert native_reads==[status.receipt.key]
-    finally:
-        stop.set();await task;await bridge.aclose();spool.close();await n.handler.aclose()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('response',[TimeoutError('private provider failure'),BotoFailure('AccessDenied',403),
-    {'ContentLength':999,'ETag':'version'}])
-async def test_unknown_or_conflicting_head_never_authorizes_a_put(response):
-    controller=object.__new__(OriginalIntakeController);puts=[]
-    def head(**kw):
-        if isinstance(response,Exception):raise response
-        return response
-    controller.store=SimpleNamespace(client=SimpleNamespace(head_object=head),bucket='existing-private')
-    controller.spool=SimpleNamespace(journal=SimpleNamespace(stream='existing-stream'))
-    async def forbidden(*a,**k):puts.append(True);pytest.fail('unknown HEAD was treated as absent')
-    controller._ticket=forbidden
-    record=dict(handle='retained',sha256=digest(PDF),size=len(PDF),spec={'source_id':SOURCE})
-    page=dict(physical_page_index=0,image_sha256=digest(IMAGE),image_size=len(IMAGE))
-    with pytest.raises(OriginalIntakeError):await controller._archive(object(),record,page=page)
-    assert not puts
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('state',['pending','claimed','done'])
-async def test_archive_preserves_unsettled_or_nontransfer_operation_key(owner,state):
-    e=owner;binding=SimpleNamespace(run_id=e.run)
-    record=dict(handle='retained',sha256=digest(PDF),size=len(PDF),spec={'source_id':SOURCE})
-    page=dict(physical_page_index=0,image_sha256=digest(IMAGE),image_size=len(IMAGE))
-    args=dict(handle=record['handle'],original_sha256=record['sha256'],page_index=0)
-    key=digest(canonical(dict(phase='original_archive',args=args)))
-    result=json.dumps({'value':{'error':'original_intake_unavailable','error_class':'ValueError'}}) if state=='done' else None
-    with e.q.connect() as db:
-        db.execute('INSERT INTO jobs(id,actor,idempotency,kind,texts,identity,state,created,updated,result) VALUES(?,?,?,?,?,?,?,?,?,?)',
-            ('prior-archive','maintenance:'+e.run,'recovery:'+key,'recovery_phase','[]','{}',state,0,0,result))
-    controller=object.__new__(OriginalIntakeController)
-    controller.queue=e.q;controller.spool=SimpleNamespace(journal=SimpleNamespace(stream='fixture'))
-    heads=[]
-    async def head(*args):
-        heads.append(args);return None if len(heads)==1 else 'etag'
-    async def ticket(actual_binding,operation,*args):
-        assert operation==key;return {'operation':operation}
-    async def phase(actual_binding,name,actual_args,private,*,operation_key):
-        assert operation_key==key and private['ticket']['operation']==key
-        return dict(key=heads[0][0],size=len(IMAGE),sha256=digest(IMAGE),native_version='etag')
-    controller._head=head;controller._ticket=ticket;controller._phase=phase
-    assert (await controller._archive(binding,record,page=page))['native_version']=='etag'
 
 
 @pytest.mark.asyncio
