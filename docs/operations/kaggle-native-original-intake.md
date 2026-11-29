@@ -65,16 +65,18 @@ The fixed phases are:
    and the locator saved with the receipt. UNKNOWN never triggers a blind second
    send; the operation key and exact caption support reconciliation. Originals
    are not sent through Dev or VibePublish.
-3. `original_verify` retains S3 derivative-image verification with a private
-   ticket; without a ticket it observes a Telegram original by exact intake
+3. `original_verify` observes a Telegram original by exact intake
    caption/presence after a lost send ACK, without downloading or sending.
    Historical S3 original receipts remain readable without rewriting accepted
    source identity; new original receipts refer to Telegram.
 4. `original_pages`: the retained original is rendered by the pinned isolated
    PDF parser. Each call returns one physical page's bounded metadata. Its real
-   JPEG derivative follows the same archive/readback phases, after which Dev may
-   retrieve that bounded derivative for MCP ImageContent. Originals never follow
-   this Dev download path. `next_cursor` may continue text and blocks on that
+   JPEG preview travels in 64 KiB pieces over the existing private
+   `original_page_io` read path for MCP ImageContent. The optional image offset
+   uses the same source/run/lease identity and current reply/image bounds.
+   No S3 HEAD, PUT or GET is required for a requested page; no whole-page cloud
+   archive is created. Accepted illustration crops retain their Telegram archive.
+   Full originals never follow this Dev preview path. `next_cursor` may continue text and blocks on that
    same physical page before advancing to the next page. The opaque cursor binds
    physical page, block position, block character offset and plain-text offset;
    it is consumed by the existing `book_pages`, with no extra public tool.
@@ -96,8 +98,9 @@ old receipt remains unchanged but restore prefers Telegram. Source/ingestion ide
 restore sub-operation is persisted before dispatch and reused after cancellation
 or lost acknowledgment. It creates no original PUT, external attachment download
 or source import. Pending intake without a verified receipt cannot take this
-path. Ordinary metadata/result replay needs no restoration when the exact
-archived page derivative is already available.
+path. Preview bytes are transient and re-rendered from the same verified
+original when the resident page cache is gone. Accepted source metadata and
+Telegram illustration locators remain durable independently of that cache.
 
 Unsupported format/DjVu, verified-byte mismatch and page-count limits return
 `state=rejected` with a fixed safe reason. These known validation outcomes are
@@ -131,10 +134,10 @@ limit, not a product requirement. Actual width, height, scale, quality, JPEG
 bytes and byte limit appear in `preview_render` and `native_text_info`;
 `preview_only` still means a model-reading derivative, not archival source proof.
 Already issued page receipts are immutable. After native/runtime replacement,
-controller resolves the previous JPEG by its original/issued SHA256 under the
-same content-addressed page archive and bound HEAD/conditional GET; its byte
-hash, preview geometry and page proof must match the earlier issuance. A newly
-unissued page uses the new policy. Missing or changed archive bytes fail closed. Original physical page dimensions
+the controller keeps the issued page/source/parser/geometry and image identity
+when re-rendering a previously issued preview. It does not rewrite accepted
+issuance metadata to admit a changed image. A different re-render fails explicitly;
+the source renderer remains pinned. No page JPEG is fetched from S3. Original physical page dimensions
 remain separate. Original PDF bytes and complete native text are not reduced by this
 preview policy. The parser child
 has fixed code, a 30-second CPU budget, 60-second wall budget, 2-GiB address-space

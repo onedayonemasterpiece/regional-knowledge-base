@@ -25,6 +25,7 @@ class OriginalPageSelector(Contract):
     original_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
     cursor: dict[Literal['block','offset','text'], Annotated[int, Field(strict=True, ge=0, lt=2**31)]]
     io_handle: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')] | None = None
+    image_offset: Annotated[int, Field(strict=True, ge=0, lt=8*1024*1024)] | None = None
 
 
 class SourceReadRequest(ReadIdentity):

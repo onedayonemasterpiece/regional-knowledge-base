@@ -130,18 +130,12 @@ async def test_dense_spread_pdf_djvu_native_controller_book_pages_and_immutable_
             db.commit()
     controller.queue = SimpleNamespace(connect=connect)
     controller.spool = SimpleNamespace(journal=SimpleNamespace(stream="fixture"))
-    async def head(key, size, version=None):
-        assert size == len(pdf_image)
-        return "etag"
-    controller._head = head
-    archived = await controller._archive(
-        SimpleNamespace(), dict(handle=handle, sha256=original_sha, size=path.stat().st_size,
-                                spec={"source_id": SOURCE, "ingestion_id": INGEST}), page=first)
-    assert archived["native_version"] == "etag"
-    controller.store = SimpleNamespace(bucket="fixture", client=SimpleNamespace(
-        get_object=lambda **kw: dict(ContentLength=len(pdf_image), Body=BytesIO(pdf_image))))
     async def phase(binding, name, phase_args, private=None, *, page_read=None):
         assert page_read is None
+        if 'image_offset' in phase_args:
+            offset=phase_args['image_offset']
+            return dict(image_offset=offset,image_size=len(pdf_image),image_sha256=digest(pdf_image),
+                image_b64=base64.b64encode(pdf_image[offset:offset+65536]).decode())
         return first
     controller._phase = phase
     binding = SimpleNamespace(run_id="fixture")
@@ -256,7 +250,7 @@ async def test_dense_spread_pdf_djvu_native_controller_book_pages_and_immutable_
         await KaggleSourceImporter._receipt(importer,access_value,dict(ingestion_id=INGEST,source_id=SOURCE))
 
     # Two-page same-ingestion continuation across a changed native handle: the
-    # already issued first page must replay its exact archived JPEG and proof,
+    # already issued first page must retain its pinned JPEG and proof,
     # while never-issued page 2 must retain q85 under the upgraded policy.
     new_native=dict(first)
     new_native['preview_render']=dict(first['preview_render'],jpeg_quality=70)
@@ -274,23 +268,14 @@ async def test_dense_spread_pdf_djvu_native_controller_book_pages_and_immutable_
     async def after_restart(binding_value,name,args,private=None,*,page_read=None):
         assert page_read is None
         assert name=='original_pages' and args['handle']=='restored-new-handle'
-        return new_native if args['index']==0 else second_native
+        metadata=first if args['index']==0 else second_native
+        blob=pdf_image if args['index']==0 else second_jpeg
+        if 'image_offset' in args:
+            offset=args['image_offset']
+            return dict(image_offset=offset,image_size=len(blob),image_sha256=digest(blob),
+                image_b64=base64.b64encode(blob[offset:offset+65536]).decode())
+        return metadata
     controller._phase=after_restart
-    async def saved_head(key,size,version=None):
-        assert key.endswith('/pages/0/'+digest(pdf_image)) and size is None
-        return ('etag',len(pdf_image))
-    controller._head=saved_head
-    newly_archived=[]
-    async def archive_new(binding_value,record,*,page=None):
-        newly_archived.append(page['physical_page_index'])
-        assert page['physical_page_index']==1
-        return dict(key='originals/synthetic/new-page1',native_version='etag')
-    controller._archive=archive_new
-    def read_jpeg(**args):
-        assert args.get('IfMatch')=='etag'
-        blob=pdf_image if args['Key'].endswith('/pages/0/'+digest(pdf_image)) else second_jpeg
-        return dict(ContentLength=len(blob),Body=BytesIO(blob))
-    controller.store=SimpleNamespace(bucket='synthetic',client=SimpleNamespace(get_object=read_jpeg))
     rebound=dict(handle='restored-new-handle',sha256=original_sha,
         size=path.stat().st_size,spec={'source_id':SOURCE,'ingestion_id':INGEST})
     native_cursor=dict(block=0,offset=0,text=0)
@@ -301,16 +286,15 @@ async def test_dense_spread_pdf_djvu_native_controller_book_pages_and_immutable_
     assert reissued_page['page_receipt_sha256']==first['page_receipt_sha256']
     assert reissued_page['preview_render']==first['preview_render']
     assert controller._record_issued_image(receipt,reissued_page)==issued
-    # Same-size corrupt archive bytes may not masquerade as the saved image.
-    def corrupted(**kwargs):
-        return dict(ContentLength=len(pdf_image),Body=BytesIO(b'X'+pdf_image[1:]))
-    controller.store.client.get_object=corrupted
-    with pytest.raises(OriginalIntakeError,match='original_render_storage_invalid'):
+    # A changed issued render cannot replace the pinned image.
+    async def changed_render(*args,**kwargs):return new_native
+    controller._phase=changed_render
+    with pytest.raises(OriginalIntakeError,match='original_issued_image_changed'):
         await controller._page_data(rebound_binding,rebound,0,native_cursor,restore=lambda old:None)
-    controller.store.client.get_object=read_jpeg
+    controller._phase=after_restart
     _,new_page,new_image=await controller._page_data(
         rebound_binding,rebound,1,native_cursor,restore=lambda old:None)
-    assert new_image==second_jpeg and newly_archived==[1]
+    assert new_image==second_jpeg
     assert new_page['preview_render']['jpeg_quality']==85
     assert 3000<=max(new_page['preview_render']['width'],new_page['preview_render']['height'])<=3200
     assert controller._record_issued_image(receipt,new_page)['image_sha256']==digest(second_jpeg)

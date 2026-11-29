@@ -85,6 +85,21 @@ class OriginalIntakeConfig:
         return cls(tuple(v['allowed_origins']),tuple(tuple(p) for p in v['parser_packages']),v['max_bytes'],v['seconds'])
 
 
+async def read_page_image_piece(record,index,offset):
+    """One bounded preview fragment over the existing private read channel."""
+    if (type(index) is not int or index not in record['pages']
+            or type(offset) is not int or not 0<=offset<record['pages'][index]['size']):
+        raise OriginalIntakeError('original_page_image_offset_invalid')
+    page=record['pages'][index]
+    def read():
+        with page['path'].open('rb') as stream:
+            stream.seek(offset)
+            return stream.read(65536)
+    data=await _blocking(read)
+    return dict(image_offset=offset,image_size=page['size'],image_sha256=page['sha256'],
+        image_b64=base64.b64encode(data).decode())
+
+
 class NativeOriginalIntake:
     def __init__(self,*,config,database,identity,workspace,current,downloader=None,parser=None,transfer=None,telegram_downloader=None,native_bundle=None):
         if type(config) is not OriginalIntakeConfig or not callable(current):raise TypeError('retained original owner required')
@@ -280,6 +295,10 @@ class NativeOriginalIntake:
         record=self._record(args)
         if (record['spec']['source_id'],record['spec']['ingestion_id'])!=(request.source_id,selector.ingestion_id):
             raise OriginalIntakeError('original_owned_ingestion_required')
+        if selector.image_offset is not None:
+            value=await read_page_image_piece(record,request.page_start,selector.image_offset)
+            if lease_current() is not True:raise OriginalIntakeError('original_current_binding_required')
+            return value
         key=digest(canonical(dict(phase='original_pages',args=args)))
         if selector.attempt:key+=':retry:'+str(selector.attempt)
         if selector.io_handle is not None:
@@ -511,6 +530,8 @@ class NativeOriginalIntake:
             value['native_verification_sha256']=digest(canonical(value));artifact['verified']=value
             return value
         if phase=='original_pages':
+            if set(args)=={'handle','original_sha256','index','cursor','image_offset'}:
+                return await read_page_image_piece(record,args['index'],args['image_offset'])
             if (set(args) not in ({'handle','original_sha256','index'},{'handle','original_sha256','index','cursor'})
                     or type(args['index']) is not int or not 0<=args['index']<record['page_count']):
                 raise OriginalIntakeError('original_page_contract')

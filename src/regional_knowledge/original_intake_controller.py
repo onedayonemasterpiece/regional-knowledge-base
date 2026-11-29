@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import secrets
@@ -147,62 +148,24 @@ class OriginalIntakeController:
             raise OriginalIntakeError('original_ticket_origin_or_generation')
         return SnapshotTicket(method,digest(operation.encode()),key,size,sha256,time.time()+120,url,tuple(headers.items())).wire()
 
-    async def _archive(self,binding,record,*,page=None):
+    async def _archive(self,binding,record):
         args=dict(handle=record['handle'],original_sha256=record['sha256'])
-        if page is None:
+        try:
+            receipt=await self._phase(binding,'original_archive',args)
+        except OriginalIntakeError as exc:
+            if str(exc)!='original_telegram_send_unknown':raise
             try:
-                receipt=await self._phase(binding,'original_archive',args)
-            except OriginalIntakeError as exc:
-                if str(exc)!='original_telegram_send_unknown':raise
-                try:
-                    receipt=await self._phase(binding,'original_verify',args,
-                        operation_key='original-presence:'+secrets.token_hex(24))
-                except OriginalIntakeError as observed:
-                    if str(observed)=='original_retained_bytes_unavailable':
-                        raise OriginalIntakeError('original_telegram_send_unknown') from None
-                    raise
-            locator=TelegramOriginalLocator.from_wire(receipt['telegram_locator'])
-            if ((locator.sha256,locator.size)!=(record['sha256'],record['size'])
-                    or receipt.get('key')!='telegram/'+digest(canonical(locator.wire()))
-                    or receipt.get('acquisition_sha256')!=record['acquisition_sha256']):
-                raise OriginalIntakeError('original_telegram_archive_receipt_changed')
-            return receipt
-        sha256,size=record['sha256'],record['size']
-        key='originals/v1/'+digest(self.spool.journal.stream.encode())+'/'+record['spec']['source_id']+'/'+sha256
-        if page is not None:
-            args['page_index']=page['physical_page_index'];sha256,size=page['image_sha256'],page['image_size']
-            if type(size) is not int or not 1<=size<=MODEL_PAGE_BYTE_LIMIT:raise OriginalIntakeRejected('original_render_byte_bound')
-            key+='/pages/'+str(args['page_index'])+'/'+sha256
-        # HEAD resolves a lost PUT ACK before issuing another conditional PUT.
-        version=await self._head(key,size)
-        if version is None:
-            operation=digest(canonical(dict(phase='original_archive',args=args)))
-            # Only a settled transfer failure plus a missing object permits a
-            # fresh conditional PUT. Pending/unknown work retains its key.
-            root=operation
-            with self.queue.connect(write=False) as db:
-                for attempt in range(8):
-                    operation=root if attempt==0 else root+':upload-retry:'+str(attempt)
-                    row=db.execute('SELECT state,result FROM jobs WHERE actor=? AND idempotency=?',
-                        ('maintenance:'+binding.run_id,'recovery:'+operation)).fetchone()
-                    if row is None or row['state']!='done':break
-                    value=json.loads(row['result'])['value']
-                    if (value.get('error'),value.get('error_class'))!=('original_intake_unavailable','SnapshotTransferError'):break
-                else:raise OriginalIntakeError('original_archive_retry_bound')
-            if attempt:_LOG.info('original_archive state=retry run_id=%s attempt=%s operation_sha256=%s',binding.run_id,attempt,digest(operation.encode()))
-            ticket=await self._ticket(binding,operation,'PUT',key,size,sha256)
-            receipt=await self._phase(binding,'original_archive',args,{'ticket':ticket},operation_key=operation)
-            if (receipt.get('key'),receipt.get('size'),receipt.get('sha256'))!=(key,size,sha256):
-                raise OriginalIntakeError('original_archive_receipt_changed')
-            version=await self._head(key,size,receipt.get('native_version'))
-        if page is not None:return dict(key=key,native_version=version)
-        operation=digest(canonical(dict(phase='original_verify',args=args)))
-        ticket=await self._ticket(binding,operation,'GET',key,size,sha256,version)
-        receipt=await self._phase(binding,'original_verify',args,{'ticket':ticket})
-        if ((receipt.get('key'),receipt.get('size'),receipt.get('sha256'),receipt.get('native_version'))!=(key,size,sha256,version)
+                receipt=await self._phase(binding,'original_verify',args,
+                    operation_key='original-presence:'+secrets.token_hex(24))
+            except OriginalIntakeError as observed:
+                if str(observed)=='original_retained_bytes_unavailable':
+                    raise OriginalIntakeError('original_telegram_send_unknown') from None
+                raise
+        locator=TelegramOriginalLocator.from_wire(receipt['telegram_locator'])
+        if ((locator.sha256,locator.size)!=(record['sha256'],record['size'])
+                or receipt.get('key')!='telegram/'+digest(canonical(locator.wire()))
                 or receipt.get('acquisition_sha256')!=record['acquisition_sha256']):
-            raise OriginalIntakeError('original_verification_receipt_changed')
-        if await self._head(key,size,version) is None:raise OriginalIntakeError('original_verified_object_missing')
+            raise OriginalIntakeError('original_telegram_archive_receipt_changed')
         return receipt
 
     async def begin(self,context,*,operation_id,source_id,ingestion_id,file,max_bytes=128*1024*1024):
@@ -394,34 +357,36 @@ class OriginalIntakeController:
         except OriginalIntakeError as exc:
             if str(exc)!='original_retained_bytes_unavailable':raise
             record=await restore(record)
-            page=await self._phase(binding,'original_pages',dict(args,handle=record['handle']),page_read=page_read)
+            args=dict(args,handle=record['handle'])
+            page=await self._phase(binding,'original_pages',args,page_read=page_read)
         with self.queue.connect(write=False) as db:
             old=db.execute('SELECT receipt_json FROM rkb_original_image_issuance WHERE ingestion_id=? AND physical_page_index=?',
                 (record['spec']['ingestion_id'],index)).fetchone()
         prior=json.loads(old['receipt_json']) if old else None
-        if prior is None:
-            if _page_image is not None:raise OriginalIntakeError('original_issued_image_changed')
-            native=await self._archive(binding,record,page=page)
-        else:
-            # Re-rendered metadata is not permission to replace an issued image.
-            if any(prior.get(k)!=page.get(k) for k in ('page_id','original_sha256','parser_sha256','width','height')):
+        if prior is not None:
+            if any(prior.get(k)!=page.get(k) for k in
+                    ('page_id','original_sha256','parser_sha256','width','height','image_sha256')):
                 raise OriginalIntakeError('original_issued_image_changed')
-            key='originals/v1/'+digest(self.spool.journal.stream.encode())+'/'+record['spec']['source_id']+'/'+record['sha256']+'/pages/'+str(index)+'/'+prior['image_sha256']
-            if _page_image is None:
-                observed=await self._head(key,None)
-                if observed is None:raise OriginalIntakeError('original_render_storage_invalid')
-                version,length=observed;native=dict(key=key,native_version=version)
-            elif type(_page_image) is RenderedPage:
-                # Internal continuation already holds the verified derivative.
-                length=len(_page_image.data)
-            else:raise OriginalIntakeError('original_issued_image_changed')
-            page.update(image_size=length,image_sha256=prior['image_sha256'],preview_render=prior['preview_render'])
-            if 'preview_render' in page['native_text_info']:page['native_text_info']['preview_render']=prior['preview_render']
-            page['page_receipt_sha256']=digest(canonical({k:v for k,v in page.items() if k!='page_receipt_sha256'}))
+        elif _page_image is not None:raise OriginalIntakeError('original_issued_image_changed')
         started=time.monotonic()
-        if _page_image is None:data=await self._image_data(native,page)
+        if _page_image is None:
+            if type(page['image_size']) is not int or not 1<=page['image_size']<=MODEL_PAGE_BYTE_LIMIT:
+                raise OriginalIntakeError('original_render_byte_bound')
+            data=bytearray()
+            for offset in range(0,page['image_size'],65536):
+                part=await self._phase(binding,'original_pages',dict(args,image_offset=offset),page_read=page_read)
+                if (part.get('image_offset'),part.get('image_size'),part.get('image_sha256'))!=(
+                        offset,page['image_size'],page['image_sha256']):
+                    raise OriginalIntakeError('original_page_image_changed')
+                chunk=base64.b64decode(part['image_b64'],validate=True)
+                if len(chunk)!=min(65536,page['image_size']-offset):
+                    raise OriginalIntakeError('original_page_image_changed')
+                data.extend(chunk)
+            data=bytes(data)
+            if digest(data)!=page['image_sha256']:raise OriginalIntakeError('original_page_image_changed')
         else:
-            if ((_page_image.page_id,_page_image.physical_page_index,_page_image.mime_type,len(_page_image.data),
+            if (not isinstance(_page_image,RenderedPage) or
+                    (_page_image.page_id,_page_image.physical_page_index,_page_image.mime_type,len(_page_image.data),
                      _page_image.native_text_info.get('original_sha256'),_page_image.native_text_info.get('image_sha256'),
                      _page_image.native_text_info.get('source_image_receipt_sha256'))!=
                     (page['page_id'],index,page['mime_type'],page['image_size'],record['sha256'],page['image_sha256'],
@@ -431,20 +396,6 @@ class OriginalIntakeController:
         _LOG.info('original_page_read stage=%s run_id=%s ingestion_id=%s page_index=%s image_bytes=%s elapsed_ms=%.3f',
             'image_downloaded' if _page_image is None else 'image_reused',binding.run_id,record['spec']['ingestion_id'],index,len(data),(time.monotonic()-started)*1000)
         return record,page,data
-
-    async def _image_data(self,native,page):
-        def derivative():
-            result=self.store.client.get_object(Bucket=self.store.bucket,Key=native['key'],IfMatch=native['native_version'])
-            body=result['Body']
-            try:
-                if result.get('ContentLength')!=page['image_size'] or page['image_size']>MODEL_PAGE_BYTE_LIMIT:
-                    raise OriginalIntakeError('original_render_storage_invalid')
-                data=body.read(page['image_size']+1)
-                if len(data)!=page['image_size'] or digest(data)!=page['image_sha256']:
-                    raise OriginalIntakeError('original_render_storage_invalid')
-                return data
-            finally:body.close()
-        return await _blocking(derivative)
 
     def _record_issued_image(self,receipt,page):
         issued=issued_image_receipt(receipt,page)
@@ -657,20 +608,15 @@ class OriginalIntakeController:
                 (figure['ingestion_id'],figure['physical_page_index'])).fetchone()
         if row is None:raise OriginalIntakeError('original_verified_receipt_required')
         receipt=VerifiedOriginalReceipt.from_wire(json.loads(row['receipt_json']))
+        record=json.loads(row['acquisition_json'])
         if issued is not None:
             prior=json.loads(issued['receipt_json'])
-            if prior!=issued_image_receipt(receipt,prior):raise OriginalIntakeError('original_source_image_receipt_changed')
-            key='originals/v1/'+digest(self.spool.journal.stream.encode())+'/'+receipt.source_id+'/'+receipt.sha256+'/pages/'+str(figure['physical_page_index'])+'/'+prior['image_sha256']
-            observed=await self._head(key,None)
-            if observed is None:raise OriginalIntakeError('original_render_storage_invalid')
-            version,length=observed
-            data=await self._image_data(dict(key=key,native_version=version),dict(image_size=length,image_sha256=prior['image_sha256']))
-            await recheck()
-            return data
-        record=json.loads(row['acquisition_json'])
+            if prior!=issued_image_receipt(receipt,prior):
+                raise OriginalIntakeError('original_source_image_receipt_changed')
         _,_,data=await self._page_data(binding,record,figure['physical_page_index'],
             dict(block=0,offset=0,text=0),restore=lambda prior:self._restore_handle(
                 None,row['actor'],binding,receipt,prior,recheck=recheck))
+        await recheck()
         return data
 
     async def native_pages(self,context,ingestion_id):

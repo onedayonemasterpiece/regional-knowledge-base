@@ -1129,7 +1129,8 @@ class KaggleSourceImporter:
                     query=SourceReadRequest(request_id=str(uuid4()),connection_generation=access.binding.connection_generation,
                         turn_generation=0,operation='original_page_io',source_id=row['source_id'],page_start=args['index'],limit=1,
                         original=dict(ingestion_id=row['ingestion_id'],handle=args['handle'],
-                            original_sha256=args['original_sha256'],cursor=args['cursor'],io_handle=handle,attempt=attempt),
+                            original_sha256=args['original_sha256'],cursor=args['cursor'],io_handle=handle,attempt=attempt,
+                            image_offset=args.get('image_offset')),
                         actor=TrustedActorContext(person_id=authority.person_id,audience=authority.destination.key,
                             auth_epoch=authority.auth_revision,visibility_epoch=0,context_ref=authority.context_ref),
                         min_data_seq=0,deadline_ms=2000)
