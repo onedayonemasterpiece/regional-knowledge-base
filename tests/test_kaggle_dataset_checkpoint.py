@@ -547,7 +547,7 @@ async def test_missing_saved_timestamp_triggers_checkpoint_now(tmp_path,monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('identity_change',[None,'run','incarnation','coverage_cleared','suffix_applied','api_reconstructed','api_restoring'])
+@pytest.mark.parametrize('identity_change',[None,'run','incarnation','coverage_cleared','suffix_applied','api_reconstructed','api_reconnecting','api_restoring'])
 async def test_same_runtime_reconnect_before_stop_saves_on_current_connection(tmp_path,monkeypatch,identity_change):
     """Real stop callback, checkpoint capture, provider readback and Saved pointer."""
     from regional_knowledge.kaggle_service_startup import TargetServiceStartup
@@ -557,12 +557,18 @@ async def test_same_runtime_reconnect_before_stop_saves_on_current_connection(tm
     old=NS(run_id='run',runtime_incarnation='inc',connection_generation=2,writer_generation='writer')
     new=NS(run_id='other' if identity_change=='run' else 'run',
         runtime_incarnation='other' if identity_change=='incarnation' else 'inc',
-        connection_generation=2 if identity_change in ('coverage_cleared','suffix_applied','api_reconstructed','api_restoring') else 3,writer_generation='writer')
+        connection_generation=2 if identity_change in ('coverage_cleared','suffix_applied','api_reconstructed','api_reconnecting','api_restoring') else 3,writer_generation='writer')
     p.binding=old;p.startup.binding=old;p.startup.dataset_checkpoints=p.owner
-    if identity_change in ('api_reconstructed','api_restoring'):
+    if identity_change in ('api_reconstructed','api_reconnecting','api_restoring'):
         p.startup.binding=None
         p.startup.restorer.binding=old
         p.startup.restorer.complete=identity_change=='api_reconstructed'
+        p.startup.restorer.database=NS(database_generation='db')
+        p.startup.restorer.writer=NS(current=lambda **kw:identity_change!='api_restoring')
+        async def resume_owner():
+            assert identity_change=='api_reconnecting'
+            p.startup.restorer.complete=True
+        p.startup.refresh=resume_owner
     if identity_change=='coverage_cleared':p.startup.coverage=None
     if identity_change=='suffix_applied':
         p.startup.coverage=NS(**{**vars(p.proof),'applied_sequence':6})
