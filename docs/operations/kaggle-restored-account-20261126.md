@@ -228,12 +228,17 @@ The first operator readback mistook metadata key `Sha256` for missing
 completed the remaining files/index. A PG restore from this independent S3
 copy has not been run; the identical source Saved474 had native verification.
 
-The existing native Codex wake mechanism can perform the weekly copy. It
-reuses the same immutable Saved manifest key: unchanged Saved means no new
-archive transfer. Do not add a service, keepalive notebook, second reader,
-new Dataset ring, credential identity or repeated finalize. The next weekly
-backup deadline is December4 at01:07 Kaliningrad; a pending native receipt
-will be required before claiming that future work is scheduled.
+The owner's November30 clarification is narrower than that first package copy:
+Yandex stores one full PG backup, refreshed weekly, not a history of immutable
+Saved packages or a journal archive. Whole-page JPEGs have no permanent cloud
+archive role. Quote/stripe pixels are produced from the original inside Kaggle;
+accepted extracted illustrations remain in Telegram. The old one-off package
+copy script must not be reused unchanged for the next weekly backup: it copies
+journal-control.json and creates a new manifest prefix. Prepare and verify the
+replacement PG, then retire the previous backup only after the new PG's size
+and hash have been checked. Do not add a service or another notebook for this.
+The next weekly deadline remains December4 at01:07 Kaliningrad; future scheduling
+requires a real native pending receipt and is not guaranteed by this document.
 
 Disk cleanup removed11 own clean merged worktrees and34 inactive immutable
 source releases after exact ancestry and live-reference checks. Git history
@@ -908,3 +913,42 @@ Zweckfa825d2c доставлен, обычный автор прочитал0–
 В исполняемом release f9a2 файл original_intake_controller.py совпадает с проверенным исходником: _page_data вызывает _archive(page=page), затем S3 HEAD/PUT и _image_data/S3 GET. Это несоответствие реализации согласованной схеме. Git относит первую ветку S3 page upload к 20 октября,78615a6b0, повторное использование выданных изображений к 27 октября,0abcc0755. Telegram архив иллюстраций этой веткой не заменён: она добавила зависимость выдачи целых страниц от S3.
 
 SnapshotTransferError наблюдается в native original_archive на страницах 6,238,340. Отдельный HEAD резервного index с403 не устанавливает точный HTTP статус native page PUT и не доказывает всю первопричину. Исправление удаления обязательной S3 зависимости ещё не написано и не развернуто. Аудит telegram-contract-versus-live-s3-page-path-20261129.json сохранён в retained каталоге; дополнительных provider calls он не делал.
+
+
+## November30: unintended page archive and bucket audit
+
+The owner screenshot shows15.05GB and13,628 objects in the RKB bucket. Local
+control metadata contains13,539 issued whole-page image identities,85 original
+intake rows and82 verified original receipts totaling1,668,976,873bytes. All82
+verified originals have Telegram locators. These counts are local evidence,
+not a remote object listing, and are not sufficient for blind deletion.
+
+The Saved474 backup receipt records four objects totaling4,671,112,994bytes:
+PG3,920,465,920bytes, base manifest2,768bytes, source control8,886bytes and
+journal-control750,635,420bytes. The separate614,371,315-byte queue.sql.gz backup
+was already deleted and read back as absent on November28 at12:08 Kaliningrad;
+it is a different object. Neither old receipt establishes current remote contents.
+
+Ordinary page reads were found to require S3 HEAD/PUT/GET for a side archive of
+whole-page JPEGs. That implementation contradicts the Telegram/weekly-PG contract.
+PR906 removes the side archive and reads bounded image fragments from the native
+Kaggle page cache over the existing source-bound WSS operation. Temporary rendered
+pixels stay within the running runtime/request; this does not add a permanent
+page archive. Telegram originals and accepted illustration publication remain.
+
+The first full CI found14 failures with4474 passes: obsolete S3 fixtures and
+preserved issued-image guard regressions. The affected fixtures and guards were
+fixed,14 affected integration tests passed, and exact head
+5bc1fcdae058077d9f203bbbc4c8f542f6dec518 is running full CI46317688232.
+Envelope46317688275 passed. Compatible97de916b/compiler72 has not been deployed.
+
+Runtime313 ended COMPLETE with a cooperative exit. Saved603/base28906 contains
+all1,286 new complete physical pages since539, including all nine accepted after
+READY313 and dot's pages0–15. No complete accepted page remains outside603.
+The five Launcher assignments remain, temporarily capped at0 until the compatible
+host/native page-read change is delivered. The next product acceptance is ordinary
+resume, new page/TEXT/SEM results and a subsequent native verified Saved.
+
+No bucket deletion or further S3 call was made after the observed403. Cleanup
+must use an exact inventory, retain the PG backup and preserve original copies;
+fixing S3 access is not a condition for ordinary book import.
