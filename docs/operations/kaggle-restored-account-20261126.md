@@ -1186,3 +1186,10 @@ Wollenberg remains36TEXT/33SEM. Host-only metadata audits found no changed accep
 
 
 Update05:59 Kaliningrad: dot377 is now an actual ordinary intake, bd600acc-3361-4a97-9ffd-524eabab17ae/source59de397e-d31d-4b93-a131-3a176a9a7fbf. Native receipt verifies67pages/18,455,574bytes; root APPLIED control audit shows4TEXT/4SEM, no pending/rejection. These four pages are newer than Saved613 and the measured interval. The new dot line is productive; Wollenberg still has its separate unresolved semantic rejection.
+
+
+### 30 November, 06:29 Kaliningrad: verified Saved615 and ongoing five-plus-dot progress
+
+Saved615/base29706 is native verified/promoted. Since cut29392,200 genuinely new complete pages were accepted by06:28:08;149 are in615 and51 remain newer in the accepted journal. This is cumulative coverage, not another full-hour measurement. The previous133pages/72.3739minutes interval is unchanged. All five Launcher books advanced. Dot377 is16TEXT/15SEM;615 covers its first4complete pages, with11 newer complete pages outside it. Native315 remains READY, generation11/channel1.
+
+A bounded offline compiler audit of Wollenberg's two current rejected packets used existing owner spool bytes and compatible source, no native PG/provider access. Both compile; proof references exist, TEXT/SEM passage body/language/locator agree, research matches, media arrays are empty. Token counts are synthetic bounded stubs, so this is not SQL/BGE acceptance or a fix of22023. Original SQL rejection remains unresolved; no permissions, identities, validator gates or deployed code changed.
