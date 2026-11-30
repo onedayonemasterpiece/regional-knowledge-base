@@ -466,6 +466,9 @@ async def apply_accepted(connection, *, journal: RecoveryJournal, seal: Accepted
             return receipt  # Only after the actual commit ACK.
         except psycopg.OperationalError as error:
             _log_pg_failure(error, command=command, stage=stage, started=started)
+            if (isinstance(error, psycopg.errors.QueryCanceled) and stage == 'effect'
+                    and not connection.closed and connection.info.transaction_status == TransactionStatus.IDLE):
+                raise ApplyExecutionError("PostgreSQL effect canceled and rolled back") from error
             raise ApplyUnknown("apply outcome unknown; reconcile same operation in original database generation") from None
         except psycopg.Error as error:
             _log_pg_failure(error, command=command, stage=stage, started=started)
