@@ -513,7 +513,7 @@ class OwnedPostgres:
         await self._command(paths['initdb'],'-D',str(data),'--username=rkb_bootstrap',
                             '--encoding=UTF8','--locale=C','--auth-local=trust','--auth-host=reject')
         self.process = await self.spawn(paths['postgres'],'-D',str(data),'-k',str(socket),'-h','',
-            '-p',str(spec.port),'-c','shared_buffers=32MB','-c','max_connections=8',
+            '-p',str(spec.port),'-c','shared_buffers=32MB','-c','max_connections=16',
             '-c','work_mem=4MB','-c','maintenance_work_mem=16MB','-c','max_wal_size=64MB',
             '-c','min_wal_size=32MB',stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE,

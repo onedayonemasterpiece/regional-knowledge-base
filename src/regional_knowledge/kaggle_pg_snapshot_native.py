@@ -518,7 +518,7 @@ class NativeSnapshotFactory:
         process=await self.spawn(self.tools.postgres.path,'-D',str(root/'data'),'-k',self.database.socket,
             '-h','','-p',str(self.database.port),'-c','archive_mode=off','-c','archive_command=',
             '-c','restore_command=','-c','shared_preload_libraries=','-c','session_preload_libraries=',
-            '-c','local_preload_libraries=','-c','max_connections=8','-c','shared_buffers=32MB',
+            '-c','local_preload_libraries=','-c','max_connections=16','-c','shared_buffers=32MB',
             '-c','work_mem=4MB','-c','maintenance_work_mem=16MB',stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL,
             env=self.native_env,**self._identity())
