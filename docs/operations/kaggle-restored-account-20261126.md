@@ -1139,3 +1139,12 @@ journal at the cut. This is not a causal speedup claim.
 Dot was explicitly asked to continue Wollenberg from32 without ending on an
 ack/report. It acknowledged continuation in the same working run. New pages
 after that acknowledgment still need readback. No second dot book was assigned.
+
+
+### 30 November, 03:19 Kaliningrad: PR909 live, channel outage remains
+
+Final exact CI46332229679 passed both Python versions; envelope46332229789 passed. PR909 merged as490614e2. Compatible65ab102c/compiler72 is LIVE in API481986 since03:15:59 Kaliningrad. The same native314, PG, controller and18 publishing intents remain. No provider mutation or Kaggle restart occurred. The API release preserves a durable source-command claim; the abandoned pre-upload checkpoint waiter had already ended with PermissionError. Active uploads and recovery work were not interrupted.
+
+This fixes the demonstrated host snapshot status-loop defect, not the underlying native apply failure. Native314 began closing WSS about0.2seconds after READY_ACK; local generation52/channel0 and then expired/current_runNULL followed. Exact SDKv314 still reported RUNNING at03:17:17. No sealed terminal receipt existed at03:18, so local expired is not providerOFF. Earlier exact-version log observations showed underlying ApplyUnknown at apply_accepted line469; the original PostgreSQL error was not recovered. A later log returned HTTP200 with an empty19-byte response. No speculative PG patch was written.
+
+Saved609/base29166 remains last verified. At03:16:50,243 new complete pages since28906 were accepted:134 are inside609 and109 remain in the accepted journal, sequence29392. A new verified Saved after909 has not been created. Hagen remains31/31. Dot now has34TEXT/32SEM and an ordinary semantic review to resolve; its acknowledgment is not completion. Five Launcher assignments and independent dot remain, but the closed channel currently prevents productive import.
