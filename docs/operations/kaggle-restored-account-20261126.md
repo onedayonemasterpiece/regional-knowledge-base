@@ -1072,3 +1072,22 @@ Launcher assignments stay at five, and dot is counted separately. Dot reports
 that a second independent reader can run in its own subagent context, but it has
 not run or verified simultaneous RKB writes from two readers. No second dot book
 was assigned.
+
+At02:27, PR908 is still not deployed. Full CI46327397676 found one real
+regression after4487 passes: unrelated old-page enrichment could bypass a
+rejected new page. The first candidate never reached production. The refined
+candidate reuses the existing rejected-page cursor, permits the matching current
+corrective page and preserves the cannot-skip fence. Three local cases and two
+integration cases passed. Production net+1, revised budget2; no new persisted
+state or cursor algorithm. Exact integration33d6bfb1/fullCI46328680841 is running,
+envelope46328680865 passed; compatiblecda2a3ea/compiler72 is prepared only.
+
+Provider608/base29166 is published; Saved607/base29113 remains the verified
+pointer. At02:24:57,159 new complete pages had been accepted after28906,103
+in607 and56 newer in the journal. Schumann has298/298 TEXT/SEM with ordinary
+finish pending. Existing futureStein remains assigned; no duplicate assignment.
+
+Cross-book person reuse is now verified through actual graph_fetch at
+data_seq29223: one Karl von Kamptz entity ID has mentions with independent
+evidence from Wollenberg and Hinz. This verifies new identity reuse, while
+consolidation of the existing Kant duplicates remains unfinished.
