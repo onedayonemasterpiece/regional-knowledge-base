@@ -1091,3 +1091,10 @@ Cross-book person reuse is now verified through actual graph_fetch at
 data_seq29223: one Karl von Kamptz entity ID has mentions with independent
 evidence from Wollenberg and Hinz. This verifies new identity reuse, while
 consolidation of the existing Kant duplicates remains unfinished.
+
+At02:27:46 Kaliningrad, Saved608/base29166 is native verified and promoted.
+It contains134 of163 new complete pages after base28906;29 newer complete
+pages remain in the accepted journal. Final PR908 CI is still running; the
+release helper has not run. Native wait0121d6f8 is pending for02:39:00 Kaliningrad
+to inspect exact CI and deliver the compatible API fix. Pending is not a delivery
+guarantee.
