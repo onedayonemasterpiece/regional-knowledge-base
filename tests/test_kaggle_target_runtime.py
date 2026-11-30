@@ -246,6 +246,14 @@ async def test_runtime_opens_once_keeps_loop_and_closes_pool_before_owned_pg(tmp
     class Pool:
         def __init__(self,**kwargs):
             assert kwargs['open'] is False and kwargs['kwargs']['user']=='rkb_reader'
+            import inspect,re
+            from regional_knowledge import kaggle_pg_snapshot_native
+            # Existing reader/writer pools plus concurrent bootstrap/history/snapshot
+            # connections and PostgreSQL's three reserved administrator slots.
+            for source in (inspect.getsource(OwnedPostgres.start_empty),
+                           inspect.getsource(kaggle_pg_snapshot_native)):
+                capacity=int(re.search(r'max_connections=(\d+)',source)[1])
+                assert kwargs['max_size'] + 1 + 3 + 3 <= capacity
             events.append('pool')
         async def open(self,**kwargs): events.append('open')
         async def close(self,**kwargs): events.append('pool-close')
