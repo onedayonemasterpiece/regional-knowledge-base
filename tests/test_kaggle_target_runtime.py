@@ -799,3 +799,39 @@ async def test_live_version_promotion_retains_prepared_query_pg_pool_and_models(
     assert owner.source_history_observer.database is owner.database
     assert worker.factory.schema_files is worker.schema_control.files
     assert all(result['hashes'][key]==candidate().hashes[key] for key in result['hashes'] if key!='schema')
+
+
+@pytest.mark.asyncio
+async def test_replica_recovery_result_refreshes_frontier_without_losing_apply_receipt(capsys):
+    from test_kaggle_bootstrap import observation
+    owner=object.__new__(TargetRuntime)
+    owner.closed=False;owner.target={'runtime_role':'reader'}
+    owner.pool=SimpleNamespace(connection=object())
+    async def query_handler(*args,**kwargs):pass
+    owner.prepared=PreparedRuntime(query_handler,candidate())
+    fields=observation(applied_seq=9,projection_seq=9)
+    async def probe(*,acquire):
+        assert acquire is owner.pool.connection
+        return b'{}',dict(fields)
+    owner._probe_database=probe
+    owner.prepared.readiness_refresh=owner._refresh_reader_readiness
+    receipt={'value':{'status':'applied','sequence':9}}
+    async def recovery(job):return receipt
+    transport=module('bge_wss_transport')
+    worker=transport.BgeWssTransport(CONFIG,lambda:None,lambda:{})
+    worker.recovery_handler=recovery;worker.prepared_runtime=owner.prepared
+    job=dict(kind='recovery_phase',id='fixture-phase',claim='fixture-claim',
+        run_id='fixture-run',launch_nonce='fixture-nonce',runtime_incarnation='fixture-incarnation',
+        compute_claim='fixture-compute',dispatch_generation=1,phase='apply')
+    await worker._encode(job)
+    assert worker.pending['receipt'] is receipt
+    assert worker.pending['runtime_readiness']['applied_seq']==9
+    assert worker.pending['runtime_readiness']['hashes']==dict(candidate().hashes)
+    # An incomplete next frontier cannot erase either a committed receipt or
+    # the last fully searchable observation. It also cannot attest readiness.
+    fields.update(applied_seq=10,projection_seq=9,dense_search_ready=False)
+    await worker._encode(job)
+    assert worker.pending['receipt'] is receipt
+    assert 'runtime_readiness' not in worker.pending
+    assert owner.prepared.readiness.applied_seq==9
+    assert 'reader_frontier_observation_failed' in capsys.readouterr().out

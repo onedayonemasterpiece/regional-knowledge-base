@@ -197,6 +197,7 @@ class TargetServiceStartup:
         self.authority,self.admission=authority,admission
         self.binding=self.coverage=None
         self.running=False;self.closed=False;self._maintenance=None
+        self.reader_pool=None;self._reader_maintenance=None
         self.restart_requested=False
         self.gate=SourceReadGate(authority,config.spool,binding_current=self.binding_current)
         self.backend=_SourceBackend(worker_queue=config.queue,read_authority=authority,
@@ -382,7 +383,8 @@ class TargetServiceStartup:
                 checkpoint.control.sha256,checkpoint.control.size,checkpoint.base_sequence)
             control=json.loads(await spool.journal._verified(ref,self.restorer.physical.limits.max_control_bytes))
         if binding!=self.binding:
-            self.gate.invalidate()
+            if self.binding is not None:self.gate.invalidate(run_id=self.binding.run_id)
+            else:self.config.spool.invalidate_source_history()
             if self.geo_gate is not None:self.geo_gate.invalidate()
             self.case_gate.invalidate()
         self.binding=binding
@@ -524,7 +526,8 @@ class TargetServiceStartup:
                 changed=binding!=self.binding
                 self.coverage=None
                 if changed:
-                    self.gate.invalidate()
+                    if self.binding is not None:self.gate.invalidate(run_id=self.binding.run_id)
+                    else:self.config.spool.invalidate_source_history()
                     if self.geo_gate is not None:self.geo_gate.invalidate()
                     self.case_gate.invalidate()
                 self.binding=binding
@@ -637,6 +640,10 @@ class TargetServiceStartup:
         try:
             if self.restorer is None:await self.refresh()
             self._maintenance=asyncio.create_task(self._maintain(initial=self.restorer is not None),name='rkb-source-history-maintenance')
+            if self.config.source_restore is not None and self.config.source_restore.dataset_checkpoint is not None:
+                from .kaggle_search_readers import SearchReaders
+                self.reader_pool=SearchReaders(self)
+                self._reader_maintenance=asyncio.create_task(self.reader_pool.maintain(),name='rkb-search-replicas')
             yield self
         finally:
             # Cooperative shutdown still requests the existing forced
@@ -658,6 +665,10 @@ class TargetServiceStartup:
                 self._maintenance.cancel()
                 try:await self._maintenance
                 except asyncio.CancelledError:pass
+            if self._reader_maintenance is not None:
+                self._reader_maintenance.cancel()
+                await asyncio.gather(self._reader_maintenance,return_exceptions=True)
+                await self.reader_pool.aclose()
             if self.dataset_checkpoints is not None:await self.dataset_checkpoints.aclose()
             await self.schema_migrations.aclose()
             if self.geo_installer is not None:await self.geo_installer.aclose()

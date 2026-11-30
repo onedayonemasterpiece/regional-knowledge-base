@@ -352,6 +352,7 @@ class PreparedRuntime:
     bootstrap_observation: object = None
     source_history_handler: object = None
     original_intake_handler: object = None
+    readiness_refresh: object = None
 
     def __post_init__(self):
         if (not (inspect.iscoroutinefunction(self.query_handler)

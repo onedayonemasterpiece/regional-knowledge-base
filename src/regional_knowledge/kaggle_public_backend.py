@@ -252,7 +252,7 @@ def verified_read_bindings(queue):
                             or observed['applied_seq']<required or observed['projection_seq']<required
                             or observed['visibility_epoch']<baseline['visibility_epoch']
                             or any(observed['hashes'].get(k)!=baseline['hashes'].get(k)
-                                   for k in ('code','executed_source','dependency','model','schema'))):
+                                   for k in ('dependency','model','schema'))):
                         continue
                 except (ValueError,KeyError,TypeError,AttributeError):
                     continue
@@ -268,9 +268,26 @@ def verified_read_bindings(queue):
 
 
 def binding_is_current_reader(queue,binding):
+    """Keep an admitted snapshot bound to its runtime; new writes do not rewrite its floor."""
     if type(binding) is not TargetReadBinding:return False
-    try:return binding in verified_read_bindings(queue)
-    except TargetUnavailable:return False
+    try:
+        try:
+            if current_binding(queue)==binding:return True
+        except TargetUnavailable:pass
+        with queue.connect(write=False) as db:
+            run=db.execute('SELECT * FROM runs WHERE id=?',(binding.run_id,)).fetchone()
+            if (run is None or run['role']!='reader' or run['status']!='ready' or not run['channel_active']
+                    or run['attachment_conflict'] or queue._run_expired(run,queue.clock())
+                    or (run['runtime_incarnation'],run['connection_generation'],str(run['provider_version']))
+                        !=(binding.runtime_incarnation,binding.connection_generation,binding.provider_version)):
+                return False
+            row=queue._runtime_row(db,binding.run_id)
+            if row is None or row['accepted_generation']!=binding.connection_generation:return False
+            observed=json.loads(row['observed_json'])
+            return (queue._runtime_check(db,run,binding.connection_generation,observed).ok
+                and observed['database_generation']==binding.database_generation
+                and observed['applied_seq']>=binding.min_data_seq and observed['projection_seq']>=binding.min_data_seq)
+    except (ValueError,KeyError,TypeError,AttributeError):return False
 
 
 def select_read_binding(queue):

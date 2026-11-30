@@ -518,3 +518,75 @@ async def test_successor_stop_waits_previous_run_existing_checkpoint_not_new_wri
     assert observed==[old]
     with pytest.raises(RuntimeError,match='stop_binding_changed'):
         await TargetServiceStartup.before_planned_stop(fake,previous,999)
+
+@pytest.mark.asyncio
+async def test_writer_reconnect_keeps_an_independent_reader_source_permit(service):
+    from test_multi_reader_admission_20261022 import attach_existing_reader
+    from test_bge_runtime_readiness import observation
+    from test_bge_admission import query
+    from regional_knowledge.kaggle_public_backend import verified_read_bindings
+    s=service.target;startup=service.startup;service.adapter.available=True
+    async with startup.lifespan(None):
+        reader,token,generation=await attach_existing_reader(s)
+        binding=next(b for b in verified_read_bindings(s.queue) if b.run_id==reader)
+        context=await s.auth.resolver.resolve_oauth(s.auth.tokens.access_token,destination=s.auth.destination)
+        permit=await startup.gate.dispatch(context,query(context,'independent-read',generation),binding)
+        try:
+            s.queue.detach_channel(s.run,s.token,s.generation)
+            new=s.queue.attach_channel(s.run,s.token,s.nonce,'incarnation-a')['connection_generation']
+            assert s.queue.accept_search_runtime(s.run,s.token,new,observation()).ok
+            s.queue.heartbeat(s.run,s.token,ready=True,connection_generation=new)
+            assert await startup.refresh()
+            assert permit in startup.gate._permits
+            assert startup.gate._binding(startup.gate._permits[permit])
+        finally:
+            startup.gate.abandon(permit);s.auth.resolver.release(context)
+
+
+@pytest.mark.asyncio
+async def test_replica_apply_receipt_must_match_canonical_writer_before_ack(service):
+    import base64,json
+    from dataclasses import replace
+    from regional_knowledge.kaggle_pg_snapshot_native import SnapshotError,encode
+    from regional_knowledge.kaggle_recovery_dispatch import RecoveryPhaseDispatch
+    from regional_knowledge.kaggle_source_commands import receipt_wire
+    from test_control_spool import withdraw,receipt
+    from test_kaggle_recovery_phases import work_for,response
+    from test_multi_reader_admission_20261022 import attach_existing_reader,release
+    s=service.target;spool=service.config.spool
+    cmd=withdraw(s.auth.p.owner.subject)
+    await spool.stage_source_withdraw(s.auth.p.admin,cmd,database_generation='synthetic-db')
+    sealed=await spool.seal(s.auth.p.admin,cmd.operation_key,writer_generation='writer-1',predecessor=None)
+    from test_kaggle_source_commands import native_receipt
+    original=native_receipt(cmd,spool.registry.resolve(cmd))
+    await spool.mark_apply_sent(cmd.operation_key);await spool.record_apply(cmd.operation_key,original)
+    reader,token,generation=await attach_existing_reader(s)
+    await s.admission.resource_state(reader,token,generation,runtime_incarnation='reader-incarnation',state='idle')
+    with s.queue.connect(write=False) as db:
+        nonce=db.execute('SELECT launch_nonce FROM runs WHERE id=?',(reader,)).fetchone()[0]
+    r=SimpleNamespace(q=s.queue,a=s.admission,run=reader,token=token,generation=generation)
+    bridge=RecoveryPhaseDispatch(s.queue,database=SimpleNamespace(database_generation='synthetic-db',writer_generation=reader),
+        identity=(reader,nonce,'reader-incarnation'),binding_current=lambda b:b is r)
+    args=dict(handle='private-copy',command_b64=base64.b64encode(cmd.encode()).decode(),
+        accepted={'manifest':sealed.manifest.wire(),'command_hashes':list(sealed.command_hashes)},
+        handler_sha256=spool.registry.resolve(cmd).fingerprint,original_pg_writer=reader)
+    task=None
+    try:
+        task,work,frame=await work_for(r,bridge,'apply',args)
+        from regional_knowledge.kaggle_pg_snapshot_native import sha
+        body=json.loads(original.outcome);changed=encode({'different':True})
+        body.update(result_b64=base64.b64encode(changed).decode(),result_sha256=sha(changed))
+        changed=encode(body)
+        divergent=replace(original,outcome=changed,outcome_sha256=sha(changed))
+        with pytest.raises(SnapshotError,match='reader_outcome_differs_from_writer'):
+            await bridge.receive(response(r,frame,receipt_wire(divergent)),run_id=reader,token=token,generation=generation)
+        with s.queue.connect(write=False) as db:
+            assert db.execute('SELECT state FROM jobs WHERE id=?',(frame['id'],)).fetchone()[0]=='claimed'
+        assert await s.queue.next_channel_work(reader,token,generation) is None
+        assert (await bridge.receive(response(r,frame,receipt_wire(original)),run_id=reader,token=token,generation=generation))['status']=='accepted'
+        assert await task==receipt_wire(original)
+        await release(s,reader,token,generation,work)
+        assert (await spool.get(cmd.operation_key)).apply_receipt.outcome_sha256==original.outcome_sha256
+    finally:
+        if task is not None and not task.done():task.cancel();await asyncio.gather(task,return_exceptions=True)
+        await bridge.aclose()

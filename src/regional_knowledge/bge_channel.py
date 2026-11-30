@@ -569,7 +569,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                     elif frame['type']=='SNAPSHOT_UPLOAD_INTENT':
                         _fields(frame,(*common,'request_id','job_id','claim','run_id','launch_nonce',
                             'runtime_incarnation','compute_claim','dispatch_generation','operation_key','size','sha256'))
-                        recovery_dispatch=getattr(queue,'_recovery_phases',None)
+                        recovery_dispatch=queue.recovery_dispatch(run_id)
                         if recovery_dispatch is None or shared is None:
                             raise ValueError('snapshot_transfer_unavailable')
                         for key in ('request_id','job_id','claim','operation_key'):_identifier(frame[key])
@@ -586,9 +586,9 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                             ticket={'error':'snapshot_upload_grant_unavailable'}
                         await send('SNAPSHOT_UPLOAD_TICKET',request_id=frame['request_id'],ticket=ticket)
                     elif frame['type']=='RECOVERY_PHASE_RESULT':
-                        recovery_dispatch=getattr(queue,'_recovery_phases',None)
+                        recovery_dispatch=queue.recovery_dispatch(run_id)
                         _fields(frame,(*common,'job_id','claim','receipt','run_id','launch_nonce',
-                            'runtime_incarnation','compute_claim','dispatch_generation'))
+                            'runtime_incarnation','compute_claim','dispatch_generation'),('runtime_readiness',))
                         _identifier(frame['job_id']);_identifier(frame['claim'])
                         if shared is None:
                             raise ValueError('recovery_executor_unavailable')
@@ -602,7 +602,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                             async with asyncio.timeout(2*SEND_TIMEOUT_SECONDS):
                                 while recovery_dispatch is None:
                                     await asyncio.sleep(RECONCILE_SECONDS)
-                                    recovery_dispatch=getattr(queue,'_recovery_phases',None)
+                                    recovery_dispatch=queue.recovery_dispatch(run_id)
                         try:
                             settled=await recovery_dispatch.receive(frame,run_id=run_id,token=token,generation=generation)
                         except (StaleClaim,LookupError):

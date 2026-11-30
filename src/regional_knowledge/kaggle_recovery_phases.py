@@ -17,6 +17,7 @@ MAX_PHASE_FRAME_BYTES = 4 * 1024 * 1024
 MAX_PHASE_RESULT_BYTES = 120 * 1024  # Reserve result envelope/claim identity bytes.
 from .original_intake import PHASES as ORIGINAL_PHASES
 from .kaggle_snapshot_drill import DRILL_PHASES
+REPLICA_PHASES=frozenset(('prepare','apply','finish','verify','snapshot_status'))
 PHASES = frozenset({'capture','prepare','apply','finish','verify','source_history',
     'dataset_verify','snapshot_status','capture_upload','schema_bundle_stage','schema_migrate','read_handler_status','read_handler_stage','read_handler_activate','read_handler_rollback'})|ORIGINAL_PHASES|DRILL_PHASES
 
@@ -43,7 +44,7 @@ def _download_ticket_matches(blob,ticket,dataset_checkpoint=None):
 
 async def build_recovery_worker(*,native_bundle,database,identity,tools,native_uid,native_gid,
                                 current,workspace_private_current,workspace,upload=None,download=None,
-                                ticket_channel=None,transfer=None,acquire=None,limits=None,model_pins=None,sql_root=None,dataset_checkpoint=None,source_materializer=None):
+                                ticket_channel=None,transfer=None,acquire=None,limits=None,model_pins=None,sql_root=None,dataset_checkpoint=None,source_materializer=None,runtime_role='writer'):
     """Construct the real native owner from the retained Stage0 verification.
 
     tools declares each binary's bundle-relative path and exact --version output.
@@ -82,6 +83,7 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
             or set(tools['binaries'])!={'pg_basebackup','pg_verifybackup','postgres'}
             or any(not callable(c) for c in (current,workspace_private_current,upload,download,workspace))):
         raise SnapshotError('recovery_stage0_owner_required')
+    if runtime_role not in ('writer','reader'):raise SnapshotError('runtime_role_invalid')
     pins={absolute:(size,digest,executable) for absolute,size,digest,executable in native_bundle.pins}
     binaries={}
     for name,value in tools['binaries'].items():
@@ -109,6 +111,7 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
         factory.dataset_checkpoint=DatasetCheckpoint.from_wire(dataset_checkpoint)
         if factory.dataset_checkpoint.database_generation!=database.database_generation:
             raise SnapshotError('dataset_restore_generation_changed')
+    factory.runtime_role=runtime_role
     factory.dataset_transfer=transfer
     # Verify exact installed ELF revisions before any backup/restore operation.
     from .kaggle_native_env import verified_native_environment
@@ -178,6 +181,8 @@ class WorkerRecoveryPhases:
         return self._initialized
 
     async def __call__(self,frame):
+        if getattr(self.factory,'runtime_role','writer')=='reader' and frame.get('phase') not in REPLICA_PHASES:
+            raise SnapshotError('reader_phase_denied')
         fields={'type','protocol_version','connection_generation','id','claim','kind','run_id',
             'launch_nonce','runtime_incarnation','database_generation','writer_generation','phase',
             'operation_key','request_sha256','arguments','compute_claim','dispatch_generation'}
@@ -397,7 +402,9 @@ class WorkerRecoveryPhases:
             return {'handle':handle}
         if phase=='apply':
             session=self._session(args,binding)
-            if args['original_pg_writer']!=session.manifest['writer_generation']:
+            writer=(self.factory.database.writer_generation if getattr(self.factory,'runtime_role','writer')=='reader'
+                and session in self.factory._completed else session.manifest['writer_generation'])
+            if args['original_pg_writer']!=writer:
                 raise SnapshotError('recovery_phase_original_writer_changed')
             # Reuse the fixed accepted command executor. The outer assignment
             # belongs to the current writer; replay keeps the old PG writer.

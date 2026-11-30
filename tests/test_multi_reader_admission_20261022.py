@@ -21,18 +21,19 @@ from test_participants import people
 from test_read_authority import auth
 
 
-async def attach_existing_reader(s, *, observed=None):
+async def attach_existing_reader(s, *, observed=None, runtime=None):
     """Use typed reader provisioning; no provider request is performed."""
     q=s.queue
+    runtime=runtime or expected()
     provider_ref='fixture-reader/'+uuid4().hex
-    read_run=q.request_reader(provider_ref=provider_ref,expected=expected())
+    read_run=q.request_reader(provider_ref=provider_ref,expected=runtime)
     token=(q.path.parent/'bge-worker-credentials'/read_run).read_text()
     nonce=q.prepare_channel(read_run)
-    q.expect_search_runtime(read_run,expected())
+    q.expect_search_runtime(read_run,runtime)
     assert q.launch_claim(read_run)==token
     q.launch_record(read_run,provider_ref,provider_version=8)
     generation=q.attach_channel(read_run,token,nonce,'reader-incarnation')['connection_generation']
-    assert q.accept_search_runtime(read_run,token,generation,observed or observation()).ok
+    assert q.accept_search_runtime(read_run,token,generation,observed or observation(hashes=dict(runtime.hashes))).ok
     q.heartbeat(read_run,token,ready=True,connection_generation=generation)
     return read_run,token,generation
 
@@ -81,6 +82,7 @@ def test_reader_launch_pin_is_distinct_but_search_executable_must_match(target):
     q=target.queue
     pinned=replace(expected(), hashes=dict(expected().hashes, launch_config='b'*64))
     reader=q.request_reader(provider_ref='fixture-reader/independent-launch',expected=pinned)
+    q.expect_search_runtime(reader,pinned)  # Exact pins come from the normal pre-submission composer.
     with q.connect(write=False) as db:
         assert q._runtime_expected(q._runtime_row(db,reader)).hashes['launch_config']=='b'*64
     with pytest.raises(ValueError,match='executable contract'):
@@ -421,3 +423,171 @@ async def test_public_startup_status_reports_reader_sql_while_writer_is_off(targ
     assert result.health['postgres']['sql_response']
     with s.queue.connect(write=False) as db:
         assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0] is None
+
+
+@pytest.mark.asyncio
+async def test_reader_bootstrap_uses_own_durable_phase_without_writer_authority(target):
+    from types import SimpleNamespace
+    from regional_knowledge.kaggle_recovery_dispatch import RecoveryPhaseDispatch
+    from test_kaggle_recovery_phases import work_for,response
+    s=target;q=s.queue
+    writer=RecoveryPhaseDispatch(q,database=SimpleNamespace(database_generation='synthetic-db',writer_generation=s.run),
+        identity=(s.run,s.nonce,'incarnation-a'),binding_current=lambda b:b is s)
+    reader,token,generation=await attach_existing_reader(s)
+    with q.connect(write=False) as db:
+        nonce=db.execute('SELECT launch_nonce FROM runs WHERE id=?',(reader,)).fetchone()[0]
+    r=SimpleNamespace(q=q,a=s.admission,run=reader,token=token,generation=generation)
+    replica=RecoveryPhaseDispatch(q,database=SimpleNamespace(database_generation='synthetic-db',writer_generation=reader),
+        identity=(reader,nonce,'reader-incarnation'),binding_current=lambda b:b is r)
+    await s.admission.resource_state(reader,token,generation,runtime_incarnation='reader-incarnation',state='idle')
+    with q.connect() as db:
+        db.execute("UPDATE runs SET status='starting' WHERE id=?",(reader,))
+        db.execute('UPDATE bge_runtime_expectations SET accepted_generation=NULL,observed_json=NULL WHERE run_id=?',(reader,))
+    task=None
+    try:
+        assert q._recovery_phases is writer and q.recovery_dispatch(reader) is replica
+        with pytest.raises(PermissionError,match='cannot publish'):
+            await replica.request(r,'capture',{},operation_key='no-reader-upload')
+        with pytest.raises(PermissionError,match='cannot publish'):
+            await replica.request(r,'original_acquire',{},operation_key='no-reader-originals')
+        task,work,frame=await work_for(r,replica)
+        assert work.kind=='document' and frame['run_id']==reader and frame['phase']=='verify'
+        assert await q.next_channel_work(s.run,s.token,s.generation) is None
+        result=await replica.receive(response(r,frame,{'verified':True}),run_id=reader,token=token,generation=generation)
+        assert result['status']=='accepted' and await task=={'verified':True}
+        await release(s,reader,token,generation,work)
+        assert q._recovery_phases is writer and q.recovery_dispatch(reader) is replica
+        with q.connect(write=False) as db:
+            assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]==s.run
+    finally:
+        if task is not None and not task.done():
+            task.cancel();await asyncio.gather(task,return_exceptions=True)
+        await replica.aclose();await writer.aclose()
+
+
+@pytest.mark.asyncio
+async def test_independent_run_source_pins_do_not_require_identical_notebook_bytes(target):
+    from dataclasses import replace
+    from regional_knowledge.kaggle_public_backend import verified_read_bindings,TargetUnavailable
+    s=target
+    runtime=replace(expected(),hashes=dict(expected().hashes,code='b'*64,
+        executed_source='c'*64,launch_config='d'*64))
+    reader,token,generation=await attach_existing_reader(s,runtime=runtime)
+    with s.queue.connect() as db:
+        db.execute("UPDATE runs SET status='expired',channel_active=0 WHERE id=?",(s.run,))
+        db.execute('UPDATE control SET current_run=NULL WHERE id=1')
+    assert [b.run_id for b in verified_read_bindings(s.queue)]==[reader]
+    tampered=observation(hashes=dict(runtime.hashes,executed_source='e'*64))
+    assert not s.queue.accept_search_runtime(reader,token,generation,tampered).ok
+    s.queue.detach_channel(reader,token,generation)  # The real WSS closes a rejected runtime proof.
+    with pytest.raises(TargetUnavailable):verified_read_bindings(s.queue)
+
+
+def test_controller_provisions_frozen_reader_targets_without_rebinding_writer(target,monkeypatch):
+    import json
+    from test_bge_wss_worker import module
+    from test_kaggle_run_rotation import restore_target,checkpoint
+    from regional_knowledge.kaggle_launch_config import successor_target
+    s=target;q=s.queue;controller=module('bge_kaggle_controller')
+    monkeypatch.setenv('KAGGLE_USERNAME','fixture-owner')
+    template=restore_target();original=template.wire()
+    with q.connect() as db:
+        db.execute('CREATE TABLE rkb_dataset_recovery_store(checkpoint_json TEXT,latest_json TEXT)')
+        db.execute('INSERT INTO rkb_dataset_recovery_store VALUES(?,NULL)',(json.dumps(checkpoint().wire()),))
+    controller.ensure_search_readers(q,template,q.path.parent/'bge-launches')
+    controller.ensure_search_readers(q,template,q.path.parent/'bge-launches')
+    with q.connect(write=False) as db:
+        readers=db.execute("SELECT id FROM runs WHERE role='reader'").fetchall()
+        assert len(readers)==4
+        assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]==s.run
+    replica=successor_target(q,template.wire(),readers[0]['id'])
+    assert replica.runtime_role=='reader' and replica.database.writer_generation==readers[0]['id']
+    assert replica.original_intake is None and not replica.telegram_runtime
+    writer=successor_target(q,template.wire(),s.run)
+    assert writer.runtime_role=='writer' and writer.database.writer_generation==s.run
+    assert template.wire()==original
+
+
+def test_reader_rotation_retires_one_replica_while_others_continue(target):
+    s=target;q=s.queue
+    readers=[q.request_reader(provider_ref='fixture-reader/rotate'+str(i),expected=expected()) for i in range(4)]
+    before=q.clock();now=before+6*3600+1
+    q.clock=lambda:now
+    with q.connect() as db:
+        db.execute("UPDATE runs SET status='ready',channel_active=1,heartbeat=?,useful=?,ready_at=? WHERE role='reader'",(now,now,now))
+        db.execute('UPDATE runs SET started=?,heartbeat=?,useful=? WHERE id=?',(now,now,now,s.run))
+    q.maintenance();q.maintenance()
+    with q.connect(write=False) as db:
+        phases=[r[0] for r in db.execute("SELECT status FROM runs WHERE role='reader'")]
+        assert phases.count('draining')==1 and phases.count('ready')==3
+        assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]==s.run
+
+
+def test_serving_activity_does_not_renew_the_import_writer_lease(target):
+    q=target.queue
+    reader=q.request_reader(provider_ref='fixture-reader/serving',expected=expected())
+    before=q.clock();q.clock=lambda:before+61
+    assert q.record_request_activity()
+    with q.connect(write=False) as db:
+        assert db.execute('SELECT useful FROM runs WHERE id=?',(target.run,)).fetchone()[0]==before
+        assert db.execute('SELECT useful FROM runs WHERE id=?',(reader,)).fetchone()[0]==before+61
+
+
+def test_public_cold_demand_provisions_readers_during_import_off(target,monkeypatch):
+    from test_bge_wss_worker import module
+    from test_kaggle_run_rotation import restore_target
+    q=target.queue;controller=module('bge_kaggle_controller')
+    monkeypatch.setenv('KAGGLE_USERNAME','fixture-owner')
+    before=q.clock();q.clock=lambda:before+3601
+    with q.connect() as db:
+        db.execute("UPDATE runs SET status='expired',channel_active=0 WHERE id=?",(target.run,))
+        db.execute('UPDATE control SET current_run=NULL WHERE id=1')
+    demand=q.request_startup()
+    assert demand['run_id'] is None and q.startup_status(demand['startup_ref'])['reason']=='runtime_rest'
+    controller.ensure_search_readers(q,restore_target(),q.path.parent/'bge-launches')
+    with q.connect(write=False) as db:
+        assert db.execute("SELECT count(*) FROM runs WHERE role='reader'").fetchone()[0]==4
+        assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0] is None
+
+@pytest.mark.asyncio
+async def test_reader_frontier_updates_without_invalidating_an_admitted_snapshot(target):
+    from types import SimpleNamespace
+    from regional_knowledge.kaggle_recovery_dispatch import RecoveryPhaseDispatch
+    from regional_knowledge.kaggle_pg_snapshot_native import SnapshotError
+    from regional_knowledge.kaggle_public_backend import verified_read_bindings,binding_is_current_reader,TargetUnavailable
+    from test_kaggle_recovery_phases import work_for,response
+    s=target;q=s.queue
+    reader,token,generation=await attach_existing_reader(s)
+    await s.admission.resource_state(reader,token,generation,runtime_incarnation='reader-incarnation',state='idle')
+    captured=next(b for b in verified_read_bindings(q) if b.run_id==reader)
+    with q.connect() as db:
+        nonce=db.execute('SELECT launch_nonce FROM runs WHERE id=?',(reader,)).fetchone()[0]
+        db.execute("UPDATE runs SET status='expired',channel_active=0 WHERE id=?",(s.run,))
+        db.execute('UPDATE control SET current_run=NULL WHERE id=1')
+        db.execute('CREATE TABLE rkb_control_operations(sequence INTEGER,apply_state TEXT)')
+        db.execute("INSERT INTO rkb_control_operations VALUES(9,'APPLIED')")
+    assert binding_is_current_reader(q,captured)
+    with pytest.raises(TargetUnavailable):verified_read_bindings(q)
+    r=SimpleNamespace(q=q,a=s.admission,run=reader,token=token,generation=generation)
+    bridge=RecoveryPhaseDispatch(q,database=SimpleNamespace(database_generation='synthetic-db',writer_generation=reader),
+        identity=(reader,nonce,'reader-incarnation'),binding_current=lambda b:b is r)
+    task=None
+    try:
+        task,work,frame=await work_for(r,bridge)
+        returned=response(r,frame,{'verified':True})
+        bad=dict(returned,runtime_readiness=observation(hashes=dict(expected().hashes,code='b'*64)))
+        with pytest.raises(SnapshotError,match='reader_frontier_proof_changed'):
+            await bridge.receive(bad,run_id=reader,token=token,generation=generation)
+        fresh=dict(returned,runtime_readiness=observation(applied_seq=9,projection_seq=9,visibility_epoch=1))
+        assert (await bridge.receive(fresh,run_id=reader,token=token,generation=generation))['status']=='accepted'
+        assert await task=={'verified':True}
+        await release(s,reader,token,generation,work)
+        assert verified_read_bindings(q)[0].min_data_seq==9 and binding_is_current_reader(q,captured)
+        replay=dict(returned,runtime_readiness=observation())
+        assert (await bridge.receive(replay,run_id=reader,token=token,generation=generation))['status']=='duplicate'
+        assert verified_read_bindings(q)[0].min_data_seq==9
+        with q.connect(write=False) as db:
+            assert __import__('json').loads(q._runtime_row(db,reader)['observed_json'])['applied_seq']==9
+    finally:
+        if task is not None and not task.done():task.cancel();await asyncio.gather(task,return_exceptions=True)
+        await bridge.aclose()
