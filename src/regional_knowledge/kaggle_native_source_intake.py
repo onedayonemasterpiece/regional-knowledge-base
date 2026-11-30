@@ -875,10 +875,14 @@ class NativeSourceIntake:
         await self._check(access,row)
         rejected_text = (state.get('rejected_batch_index') is not None
             and state['rejected_batch_index'] not in text_batches and selected.isdisjoint(published))
+        retry_cursor=(await self.applied_page_cursor(access,row,rejected_batch=state['rejected_batch_index'])
+            if state.get('rejected_batch_index') is not None else None)
         if state['phase']=='finalized' and not (selected<=missing or rejected_text or selected<=unpublished_pages(published,receipt.page_count)):
             raise _failure('native_candidate_already_sealed',status='invalid_query')
         retry_semantic=(bool(selected & missing) or state.get('rejected_batch_index') in text_batches or
-            selected<=published and bool(payload.get('story_candidates') or
+            (state.get('rejected_batch_index') is None or str(payload['pages'][0]['physical_page_index'])==retry_cursor
+                or not unpublished_pages(published,receipt.page_count))
+            and selected<=published and bool(payload.get('story_candidates') or
                 any(graph.get(key) for key in ('entities','relations','entity_refs'))))
         if selected and selected<=published and not retry_semantic:
             # Accepted source tails survive rejection of a corrective packet.
@@ -917,10 +921,8 @@ class NativeSourceIntake:
                 return True
             if not await asyncio.to_thread(reuses_chunks):
                 raise _failure('semantic_retry_requires_accepted_chunks',status='invalid_query')
-        if state.get('rejected_batch_index') is not None and not retry_semantic:
-            retry_cursor=await self.applied_page_cursor(access,row,rejected_batch=state['rejected_batch_index'])
-            if retry_cursor is not None and str(payload['pages'][0]['physical_page_index'])!=retry_cursor:
-                return await self._tail_output(access,row,state) or self._output(row,state,rejected_next_cursor=retry_cursor)
+        if not retry_semantic and retry_cursor is not None and str(payload['pages'][0]['physical_page_index'])!=retry_cursor:
+            return await self._tail_output(access,row,state) or self._output(row,state,rejected_next_cursor=retry_cursor)
         selections=tuple((p['physical_page_index'],None) for p in payload['pages'])
         issued=await self.importer.originals.selected_image_receipts(access.context,row['ingestion_id'],selections)
         await self._check(access,row)
