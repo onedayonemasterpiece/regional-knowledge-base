@@ -858,11 +858,13 @@ class KaggleSourceBackend:
             authority=await self.read_authority.resolve_oauth(principal.access_token,destination=self.destination)
             await self.read_authority.require(authority,'public_search')
             observed=await asyncio.to_thread(self.worker_queue.startup_status,startup_ref)
-            if observed['status']=='ready':
+            if observed.get('reason')!='startup_ref_stale':
                 try:
-                    await asyncio.to_thread(current_binding,self.worker_queue)
+                    await asyncio.to_thread(verified_read_bindings,self.worker_queue)
+                    observed.update(status='ready',reason=None)
                 except TargetUnavailable:
-                    observed.update(status='unavailable',reason='target_not_ready')
+                    if observed['status']=='ready':
+                        observed.update(status='unavailable',reason='target_not_ready')
             await self.read_authority.recheck(authority)
             from .kaggle_health import heartbeat_health, collect_health, DatabaseHealth
             try:
@@ -881,7 +883,7 @@ class KaggleSourceBackend:
                         ticket=None
                         try:
                             ticket=await self.worker_queue.shared_reads.begin_read(authority,request,
-                                dialog_ref=authority.destination.key,deadline=deadline)
+                                dialog_ref=authority.destination.key,deadline=deadline,run_id=binding.run_id)
                             try:result=await asyncio.shield(ticket.result)
                             except asyncio.CancelledError:
                                 if asyncio.current_task().cancelling():raise
@@ -907,7 +909,7 @@ class KaggleSourceBackend:
                 observed['health']={'codec':'rkb.health.v1','reason':'health_probe_unavailable','read_ready':False}
             await self.read_authority.recheck(authority)
             if health_binding is not None and observed['health'].get('read_ready'):
-                try:still_current=current_binding(self.worker_queue)==health_binding
+                try:still_current=binding_is_current_reader(self.worker_queue,health_binding)
                 except TargetUnavailable:still_current=False
                 if not still_current:
                     observed['health'].update(postgres=None,read_ready=False,reason='attachment_changed')
