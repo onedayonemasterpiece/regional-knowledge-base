@@ -106,6 +106,17 @@ def main(*, prepare_runtime=None, close_runtime=None, recovery_handler=None, sna
             number=getattr(error,'errno',None)
             error_detail={'error_file':Path(site.filename).name,'error_line':site.lineno,
                 **({'error_errno':number} if type(number) is int else {})}
+            cause=error.__cause__ or error.__context__;chain=[]
+            for _ in range(8):
+                if cause is None:break
+                name=type(cause).__name__;number=getattr(cause,'errno',None);code=getattr(cause,'sqlstate',None)
+                frames=traceback.extract_tb(cause.__traceback__)
+                chain.append({'error_type':name if len(name)<=80 and name.isascii() and name.isidentifier() else 'BaseException',
+                    **({'error_file':Path(frames[-1].filename).name,'error_line':frames[-1].lineno} if frames else {}),
+                    **({'error_errno':number} if type(number) is int else {}),
+                    **({'sqlstate':code} if type(code) is str and len(code)==5 and code.isascii() and code.isalnum() and code==code.upper() else {})})
+                cause=cause.__cause__ or cause.__context__
+            error_detail['error_chain']=chain
             raise
         finally:
             Path('/kaggle/working/bge-run-summary.json').write_text(json.dumps({
