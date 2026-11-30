@@ -1040,3 +1040,35 @@ loss remains unknown. At01:55:55,129 new complete pages had been accepted after
 base28906;15 were inside verified Saved606/base28946 and114 remained only in the
 accepted journal. The newer package607/base29113 is published and awaits ordinary
 native verification/promotion. This is not a second full-hour measurement.
+
+## 30 November, 02:13 Kaliningrad: Hagen correction deadlock reproduced
+
+Saved607/base29113 is native verified and promoted. At02:08, 134 new complete
+physical pages had been accepted after base28906;103 are inside607 and31 remain
+in the accepted journal. This is accumulated coverage, not another hourly sample.
+
+Hagen is still at31 TEXT/SEM pages. Its ordinary author reported a concrete
+contradiction: correction of published pages28–29 is discarded as duplicate,
+while page31 is held behind rejected corrective packet17/page28. Local replay
+of the control flow on a synthetic two-page book reproduces the deadlock;
+no real book commands were replayed. The existing correction decision wrongly
+depends on all other book pages already having TEXT.
+
+PR908 removes that one condition (production net-1). The existing regression
+now covers a complete book and a book with unread pages, then checks correction,
+new-page acceptance and finalization while retaining earlier command/outcome
+bytes. Distinguishing RED, five related checks, both modified cases and one
+integration case passed. Exact integration214f695d retains compatiblec972e01e
+as an ancestor without changing the tested tree. Full CI46327397676 runs on
+both Python versions; envelope46327397826 passed. It is not merged or deployed.
+
+The prepared API-only release keeps runtime314, PG, controller, private settings
+and unknown publishing intents. Actual ordinary Hagen correction and new pages
+remain the product acceptance; green tests alone do not establish resumed import.
+
+Chrome polling disappeared after01:58:36 and returned02:11 without intervention.
+Cause remains unknown; this intermittent delivery fault is still open. Existing
+Launcher assignments stay at five, and dot is counted separately. Dot reports
+that a second independent reader can run in its own subagent context, but it has
+not run or verified simultaneous RKB writes from two readers. No second dot book
+was assigned.
