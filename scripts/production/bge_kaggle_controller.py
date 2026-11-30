@@ -147,7 +147,8 @@ LEASE_TERMINAL_PROBE_SECONDS=30
 def lease_terminal_probe_due(queue, run, *, now=None):
     if run['status']=='expired':return True
     if run['status'] not in ('starting','ready','draining') or not (
-            run['status']=='draining' and not run.get('channel_active',1)
+            run['status'] in ('starting','draining') and not run.get('channel_active',1)
+            and (run['status']=='draining' or run.get('connection_generation',0)>0)
             or queue._run_expired(run,queue.clock())):
         return False
     now=time.monotonic() if now is None else now
