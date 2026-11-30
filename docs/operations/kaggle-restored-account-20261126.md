@@ -1225,3 +1225,13 @@ Ordinary316 started07:43:37 after the full OFF and reached READY07:56:25. Its ge
 Both native PG launch commands allow8 connections including3 administrator reserves, while existing pools permit8 readers and1 writer plus bootstrap/history/snapshot activity. A real isolated PG17 experiment reproduced writer refusal with4 readers and1 active administrator at max8; releasing a reader allowed the writer. With max16,8 readers,1 writer and3 active administrators connected together. Fixture settings were restored to100 and the existing fixture container stopped.
 
 PR914 exact1d744a3fa1a1f407b997ea7599928e3a7362d925 changes only the existing max_connections setting in fresh and restored native startup from8 to16. Pool sizes, roles, privileges and shared_buffers remain unchanged. Two runtime lifecycle cases passed, the old budget regression failed, and compatible52b6851c passed compiler preflight. Full CI46386246536 on both Python versions is running; envelope46386246456 passed. No PR914 code is deployed. A controller-only next-worker release helper is prepared for the current exact OFF boundary after GREEN and main containment.
+
+## 30 November, 11:14 Kaliningrad: connection budget delivered for next worker
+
+PR914 exact1d744a3f passed full CI46386246536 on both Python versions and envelope46386246456, then merged as d2fbe425. The zero-diff ancestry PR915 merged as2768c378, preserving tested tree1b2c2b91 and containing compatible52b6851c. The exact source change remains only two native startup budget values.
+
+Guarded controller-only release completed11:12:40 Kaliningrad: actual PID809070 runs52b6851c; API671578 remains65ab102c. All20 current publishing intents and private configurations are retained. No Kaggle start/stop/rotation, provider mutation, source replay or API restart occurred. The16-slot PostgreSQL budget has not yet run in a notebook. Ordinary launch after11:52:23, physical restore, page acceptance and a new native verified Saved are the remaining acceptance.
+
+Before release, owner IPC discovery was reachable at11:10, but this does not repair or guarantee future wake delivery. The preceding three-hour no-client-found interval remains an open control limitation.
+
+Dev space fell during source materialization. A dry review verified eight obsolete release source copies against main Git blobs, markers and active process/config references; only those source trees were removed. Current controller52b6851c, API65ab102c and rollback44e74d78 source copies remain. No database, control journal, runtime data or retained artifact was deleted. Free space after cleanup is760020992bytes.
