@@ -227,17 +227,19 @@ def test_maintenance_nonbusy_failure_is_logged_and_reraised(monkeypatch,tmp_path
     assert caught.value is error
     assert_maintenance_log(caplog,tmp_path,retry=False)
 
-def test_disconnected_planned_drain_probes_before_lease_expiry_with_existing_rate_limit():
+@pytest.mark.parametrize('status',['draining','starting'])
+def test_disconnected_attached_run_probes_before_lease_expiry_with_existing_rate_limit(status):
     module=controller()
     class Queue:
         def clock(self):return 1000.
         def _run_expired(self,run,now):return False
-    q=Queue();run=dict(id='planned-drain',status='draining',channel_active=1)
+    q=Queue();run=dict(id='disconnected-'+status,status=status,channel_active=1,connection_generation=1)
     assert not module.lease_terminal_probe_due(q,run,now=0.)
     run['channel_active']=0
     assert module.lease_terminal_probe_due(q,run,now=0.)
     assert not module.lease_terminal_probe_due(q,run,now=29.)
     assert module.lease_terminal_probe_due(q,run,now=30.)
+    assert not module.lease_terminal_probe_due(q,dict(run,id='never-attached',status='starting',connection_generation=0),now=0.)
 
 def test_stable_notebook_across_runs_and_frozen_legacy_unknown_launch(monkeypatch,tmp_path):
     module=controller();monkeypatch.setenv('KAGGLE_USERNAME','fixture-owner')
