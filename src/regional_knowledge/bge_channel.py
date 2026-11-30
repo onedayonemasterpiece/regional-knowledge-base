@@ -252,7 +252,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                 if predicate is None or not await queue_call(predicate, run_id, token, generation):
                     return False
                 if shared is not None:
-                    state = shared.status()
+                    state = shared.status(run_id)
                     resource = state['resource']
                     if (state['state']=='unknown' or state['document_result_pending'] or
                             resource is not None and resource.run_id == run_id):
@@ -368,7 +368,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                         reads=shared.dispatched_reads()
                         cancelled_work.intersection_update(w.resource for w in reads)
                         for work in reads:
-                            if (work.dispatch_generation==generation and work.resource not in cancelled_work
+                            if (work.resource.run_id==run_id and work.dispatch_generation==generation and work.resource not in cancelled_work
                                     and not shared.read_consumer_active(work)):
                                 await send('CANCEL_QUERY', request_id=work.query.request_id,
                                            turn_generation=work.query.turn_generation,reason='caller_cancelled')

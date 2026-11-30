@@ -208,6 +208,76 @@ def current_binding(queue, *, allow_draining=False):
 PENDING_STARTUP_MESSAGE_RU = ("Запускаем инфраструктуру, подождите. Первый поиск займёт дольше обычного; "
     "следующие запросы будут быстрыми.")
 
+def verified_read_bindings(queue):
+    """Existing READY runs only; the sole writer remains the data cursor owner.
+
+    No notebook start, SQL, lease, credential or provider request occurs here.
+    A reader must independently reprove the same DB/model/schema and be at
+    least as current as the writer's observed data and projection frontier.
+    """
+    try:writer=current_binding(queue)
+    except TargetUnavailable:writer=None
+    values=[writer] if writer is not None else []
+    try:
+        with queue.connect(write=False) as db:
+            queue._shared_owner(db)
+            reference=db.execute("SELECT id FROM runs WHERE role='writer' AND ready_at IS NOT NULL ORDER BY rowid DESC LIMIT 1").fetchone()
+            runtime=queue._runtime_row(db,reference['id']) if reference is not None else None
+            if runtime is None or runtime['observed_json'] is None:
+                raise TargetUnavailable('verified database reference unavailable')
+            baseline=json.loads(runtime['observed_json'])
+            expected=json.loads(runtime['expected_json'])
+            required=max(expected['min_data_seq'],baseline['applied_seq'],baseline['projection_seq'])
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='rkb_control_operations'").fetchone():
+                tail=db.execute("SELECT sequence FROM rkb_control_operations WHERE apply_state IN ('APPLIED','REJECTED_PRECONDITION') ORDER BY sequence DESC LIMIT 1").fetchone()
+                if tail is not None:required=max(required,tail[0])
+            rows=db.execute("""SELECT * FROM runs WHERE role='reader' AND status='ready'
+                AND channel_active=1 AND attachment_conflict=0
+                AND provider_version IS NOT NULL AND runtime_incarnation IS NOT NULL
+                AND id NOT IN (SELECT coalesce(successor,'') FROM control WHERE id=1)
+                ORDER BY ready_at DESC,id LIMIT 4""").fetchall()
+            for run in rows:
+                if queue._run_expired(run,queue.clock()):continue
+                candidate=queue._runtime_row(db,run['id'])
+                if candidate is None or candidate['accepted_generation']!=run['connection_generation']:
+                    continue
+                try:
+                    observed=json.loads(candidate['observed_json'])
+                    if not queue._runtime_check(db,run,run['connection_generation'],observed).ok:
+                        continue
+                    # No stale SQL/model or last-good reader snapshot can
+                    # observe a newer source revision as if it were current.
+                    if (observed['database_generation']!=baseline['database_generation']
+                            or observed['schema_version']!=baseline['schema_version']
+                            or observed['applied_seq']<required or observed['projection_seq']<required
+                            or observed['visibility_epoch']<baseline['visibility_epoch']
+                            or any(observed['hashes'].get(k)!=baseline['hashes'].get(k)
+                                   for k in ('code','executed_source','dependency','model','schema'))):
+                        continue
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    continue
+                values.append(TargetReadBinding(run['id'],run['runtime_incarnation'],
+                    run['connection_generation'],baseline['database_generation'],
+                    required,str(run['provider_version'])))
+    except TargetUnavailable:
+        raise
+    except Exception:
+        raise TargetUnavailable('verified reader snapshot unavailable') from None
+    if not values:raise TargetUnavailable('no current verified search runtime')
+    return tuple(values)
+
+
+def binding_is_current_reader(queue,binding):
+    if type(binding) is not TargetReadBinding:return False
+    try:return binding in verified_read_bindings(queue)
+    except TargetUnavailable:return False
+
+
+def select_read_binding(queue):
+    """Pick one ready IDLE read slot; compute assignment remains in admission."""
+    choices=verified_read_bindings(queue)
+    return queue.shared_reads.select_reader_binding(choices)
+
 
 class KaggleSourceBackend:
     """Current source vertical; unsupported product operations fail explicitly."""
@@ -339,7 +409,7 @@ class KaggleSourceBackend:
 
     def binding_current(self, binding):
         try:
-            return type(binding) is TargetReadBinding and current_binding(self.worker_queue) == binding
+            return binding_is_current_reader(self.worker_queue,binding)
         except TargetUnavailable:
             return False
 
@@ -567,7 +637,7 @@ class KaggleSourceBackend:
                     # Authenticated actor + verified current PG/worker binding
                     # suffice for reads. History renewal belongs to writes
                     # and must never hide previously published pages.
-                    binding = await measured('binding_ms',asyncio.to_thread(current_binding, self.worker_queue))
+                    binding = await measured('binding_ms',asyncio.to_thread(select_read_binding, self.worker_queue))
                 except TargetUnavailable:
                     # An already-authorized caller records a durable demand;
                     # the existing controller owns the only remote launch.
@@ -622,7 +692,7 @@ class KaggleSourceBackend:
                         turn_generation=request.turn_generation)
                 admission_deadline=None if math.isinf(deadline) else min(deadline,time.monotonic()+(30 if pdf else 2))
                 ticket = await self.worker_queue.shared_reads.begin_read(authority, permit.query,
-                    dialog_ref=destination.key, deadline=admission_deadline, on_dispatch=dispatched)
+                    dialog_ref=destination.key, deadline=admission_deadline, on_dispatch=dispatched, run_id=binding.run_id)
                 result = await asyncio.shield(ticket.result)
                 received_at=time.monotonic()
                 if dispatched_at is not None:

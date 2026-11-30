@@ -107,6 +107,8 @@ class BgeQueue:
             if 'provider_version' not in {row['name'] for row in db.execute('pragma table_info(runs)')}:
                 db.execute('alter table runs add column provider_version integer')
             columns={row['name'] for row in db.execute('pragma table_info(runs)')}
+            if 'role' not in columns:
+                db.execute("ALTER TABLE runs ADD COLUMN role TEXT NOT NULL DEFAULT 'writer' CHECK(role IN ('writer','reader'))")
             for name,definition in (
                 ('launch_nonce','text'),
                 ('runtime_incarnation','text'),
@@ -128,7 +130,7 @@ class BgeQueue:
     def _schema_current(self):
         try:
             with self.connect(write=False) as db:
-                db.execute('select id,status,token_hash,started,heartbeat,useful,ready_at,provider_ref,launch_state,diagnostics,provider_version,launch_nonce,runtime_incarnation,connection_generation,channel_active,attachment_conflict,bootstrap_finalized_at from runs limit 0')
+                db.execute('select id,status,token_hash,started,heartbeat,useful,ready_at,provider_ref,launch_state,diagnostics,provider_version,launch_nonce,runtime_incarnation,connection_generation,channel_active,attachment_conflict,bootstrap_finalized_at,role from runs limit 0')
                 if db.execute('select current_run,successor,startup_ref,startup_state,startup_failures from control where id=1').fetchone() is None:
                     return False
                 db.execute('select run_id,receipt_json from bge_provider_terminal_receipts limit 0')
@@ -169,6 +171,30 @@ class BgeQueue:
         with os.fdopen(fd,'w') as file:file.write(token)
         db.execute('insert into runs(id,status,token_hash,started,heartbeat,useful) values(?,?,?,?,?,?)',
                    (run_id,'starting',hashlib.sha256(token.encode()).hexdigest(),now,now,now))
+        return run_id
+
+    def request_reader(self, *, provider_ref, expected):
+        """Trusted pool provisioning; readers never become a writer or rotation successor."""
+        from .kaggle_readiness import SearchRuntimeExpectation
+        if type(expected) is not SearchRuntimeExpectation or not isinstance(provider_ref,str) or provider_ref.count('/')!=1:
+            raise ValueError('configured reader target and typed runtime expectation required')
+        with self.connect() as db:
+            writer=db.execute("SELECT * FROM runs WHERE role='writer' AND ready_at IS NOT NULL ORDER BY rowid DESC LIMIT 1").fetchone()
+            baseline=self._runtime_row(db,writer['id']) if writer is not None else None
+            if baseline is None:raise ValueError('reader requires an existing verified database generation')
+            prior=self._runtime_expected(baseline)
+            if (expected.database_generation!=prior.database_generation or expected.schema_version!=prior.schema_version
+                    or any(expected.hashes[k]!=prior.hashes[k] for k in ('code','executed_source','dependency','model','schema'))
+                    or expected.min_data_seq<prior.min_data_seq):
+                raise ValueError('reader must preserve the current database and executable contract')
+            existing=db.execute("SELECT id FROM runs WHERE role='reader' AND provider_ref=? AND status IN ('starting','ready','draining') AND NOT EXISTS (SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=runs.id)",(provider_ref,)).fetchone()
+            if existing is not None:run_id=existing[0]
+            else:
+                readers=db.execute("SELECT count(*) FROM runs r WHERE role='reader' AND NOT EXISTS (SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=r.id)").fetchone()[0]
+                if readers>=4:raise ValueError('five runtime capacity includes the sole writer')
+                run_id=self._new_run(db,self.clock())
+                db.execute("UPDATE runs SET role='reader',provider_ref=? WHERE id=?",(provider_ref,run_id))
+        self.expect_search_runtime(run_id,expected)
         return run_id
 
     @staticmethod
@@ -238,7 +264,7 @@ class BgeQueue:
     def _runtime_rest_until(db):
         # Keep the latest productive runtime even before its terminal proof arrives.
         row=db.execute("SELECT p.receipt_json FROM runs r LEFT JOIN bge_provider_terminal_receipts p "
-            "ON p.run_id=r.id WHERE r.ready_at IS NOT NULL ORDER BY r.rowid DESC LIMIT 1").fetchone()
+            "ON p.run_id=r.id WHERE r.role='writer' AND r.ready_at IS NOT NULL ORDER BY r.rowid DESC LIMIT 1").fetchone()
         return (json.loads(row[0])['observed_at']+REST_SECONDS if row[0] else math.inf) if row else 0
 
     def _ensure(self, db, now, *, useful=True):
@@ -847,6 +873,12 @@ class BgeQueue:
             if generation is None:raise StaleAttachment('channel generation required')
             if self._run_expired(run,self.clock()):raise RevokedRun('stale BGE worker')
             owner=db.execute('select run_id,incarnation from bge_shared_admission where id=1').fetchone()
+            current=db.execute('select current_run from control where id=1').fetchone()
+            # One persistent resource/writer owner remains global. A distinct
+            # already-authenticated read worker gets only an ephemeral read slot;
+            # it never binds this owner or claims a durable document command.
+            writer_slot=(current is not None and current['current_run']==run_id
+                         or owner['run_id']==run_id)
             # One index seek per registered canonical actor. A legacy actor's
             # arbitrarily long pending tail cannot hide another actor's head.
             # No done journal or untrusted actor enumeration is necessary.
@@ -869,7 +901,9 @@ class BgeQueue:
             resumed=db.execute("select * from jobs where state='claimed' and kind in ('document','source_command','recovery_phase') and run_id=? and lease_until>? limit 1",(run_id,self.clock())).fetchone()
             runtime=self._runtime_row(db,run_id)
             projected={**dict(run),'runtime_required':runtime is not None,
-                       'runtime_verified':runtime is not None and runtime['accepted_generation']==generation}
+                       'runtime_verified':runtime is not None and runtime['accepted_generation']==generation,
+                       'writer_slot':bool(writer_slot and run['role']=='writer'),
+                       'reader_slot':run['role']=='reader'}
             return projected,dict(owner),rows,dict(resumed) if resumed else None
 
     def _admission_bind(self, run_id, token, generation, incarnation):
@@ -1054,6 +1088,8 @@ class BgeQueue:
             if self._run_expired(run, now) and not idle_due:
                 return False
             current = db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
+            if run['role']=='reader' and not idle_due and run['status']!='draining' and now-run['started']<9*3600:
+                return False
             if not idle_due and current == run_id and run['status']!='draining' and now - run['started'] < 9 * 3600:
                 return False
             if pending(db, run_id):
@@ -1266,6 +1302,7 @@ class BgeQueue:
     def _provider_owner_ids(db):
         control=db.execute('select current_run,successor from control where id=1').fetchone()
         owners={value for value in control if value is not None}
+        owners.update(r[0] for r in db.execute("SELECT r.id FROM runs r WHERE role='reader' AND NOT EXISTS (SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=r.id)"))
         if db.execute("select 1 from sqlite_master where type='table' and name='bge_shared_admission'").fetchone():
             owners.update(r[0] for r in db.execute('select run_id from bge_shared_admission where run_id is not null'))
         if db.execute("select 1 from sqlite_master where type='table' and name='rkb_writer_control'").fetchone():
@@ -1281,11 +1318,14 @@ class BgeQueue:
         with self.connect() as db:
             row=db.execute('select * from runs where id=?',(run_id,)).fetchone()
             if not row or row['status']!='starting' or row['launch_state']!='pending':return None
-            if self.clock()<self._runtime_rest_until(db):return None
+            if row['role']=='writer' and self.clock()<self._runtime_rest_until(db):return None
             # The current request is claimed once. Historical run rows retain
             # their original outcomes but do not reserve new development work.
             control=db.execute('select current_run,successor from control where id=1').fetchone()
-            if run_id not in tuple(control):return None
+            if row['role']=='reader':
+                if run_id in tuple(control) or self._runtime_row(db,run_id) is None:return None
+                if provider_ref is not None and provider_ref!=row['provider_ref']:raise ValueError('reader target differs')
+            elif run_id not in tuple(control):return None
             # Claim once. An ambiguous provider response is reconciled by its
             # stable notebook slug, never retried as an unknown second launch.
             db.execute("update runs set launch_state='dispatching',provider_ref=coalesce(provider_ref,?),started=? where id=?",(provider_ref,self.clock(),run_id))
