@@ -266,7 +266,8 @@ async def test_writer_handover_fences_old_executor_but_replays_old_accepted_comm
 
 @PG
 @pytest.mark.asyncio
-async def test_commit_ack_loss_reconciles_saved_exact_outcome_on_new_connection(env, monkeypatch):
+@pytest.mark.parametrize("error_type", [psycopg.OperationalError, psycopg.errors.QueryCanceled])
+async def test_commit_ack_loss_reconciles_saved_exact_outcome_on_new_connection(env, monkeypatch, error_type):
     connection = await connect()
     original = connection._exec_command
     dropped = False
@@ -276,7 +277,7 @@ async def test_commit_ack_loss_reconciles_saved_exact_outcome_on_new_connection(
         yield from original(statement, *args, **kwargs)
         if statement == b"COMMIT" and not dropped:
             dropped = True
-            raise psycopg.OperationalError("synthetic lost commit response")
+            raise error_type("synthetic lost commit response")
 
     monkeypatch.setattr(connection, "_exec_command", lose_ack)
     cmd = item()
@@ -469,3 +470,25 @@ async def test_fresh_restore_rejection_keeps_original_journal_outcome(env, monke
     await env['journal'].record_outcome(seal, command=cmd, database_generation=env['generation'],
                                       outcome=replayed.outcome, writer_generation='writer-1')
     assert await facts(env['connection']) == ((1, 's1', 'f1', 'e1'), 1, 0, [])
+
+
+@PG
+@pytest.mark.asyncio
+async def test_effect_timeout_with_completed_rollback_is_not_commit_unknown(env):
+    connection = env['connection']
+    async with connection.transaction():
+        definition = (await (await connection.execute(
+            "SELECT pg_get_functiondef('rkb_v4.apply_item_v1(bytea,jsonb,jsonb,text)'::regprocedure)"
+        )).fetchone())[0]
+        await connection.execute(definition.replace('BEGIN', 'BEGIN PERFORM pg_sleep(3);', 1))
+    env['registry'] = HandlerRegistry([HandlerSpec('domain_command', 'fixture.item', V1,
+        await pinned(connection, 'check_item_v1'), await pinned(connection, 'apply_item_v1'),
+        frozenset({'revision'}))])
+    cmd = item()
+    seal = await accepted(env, cmd)
+    with pytest.raises(ApplyExecutionError):
+        await apply(env, cmd, seal)
+    assert connection.info.transaction_status == TransactionStatus.IDLE
+    async with connection.transaction():
+        assert (await (await connection.execute('SELECT count(*) FROM rkb_v4.apply_fixture_items')).fetchone()) == (0,)
+        assert (await (await connection.execute('SELECT count(*) FROM rkb_v4.applied_ops')).fetchone()) == (0,)
