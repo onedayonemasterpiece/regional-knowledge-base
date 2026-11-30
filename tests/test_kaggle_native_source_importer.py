@@ -2299,8 +2299,9 @@ async def test_start_caption_marker_keeps_telegram_utf16_limit(native_intake):
 
 
 @pytest.mark.asyncio
-async def test_completed_text_allows_semantic_correction_after_rejected_corrective_text(native_intake):
-    s=native_intake;book=await start(s,page_count=1)
+@pytest.mark.parametrize('page_count',[1,2])
+async def test_completed_text_allows_semantic_correction_after_rejected_corrective_text(native_intake,page_count):
+    s=native_intake;book=await start(s,page_count=page_count)
     payload=batch(s,book,count=1)
     await stage(s,book,payload)
     for _ in ('stage','text','semantic'):
@@ -2326,6 +2327,10 @@ async def test_completed_text_allows_semantic_correction_after_rejected_correcti
     assert (await s.spool.get(rejected.command.operation_key)).apply_state=='REJECTED_PRECONDITION'
     for _ in ('stage','text','semantic'):
         await finish(s,book);await call(s,book,'status')
+    if page_count>1:
+        await stage(s,book,batch(s,book,first=1,count=1))
+        for _ in ('stage','text','semantic'):
+            await finish(s,book);await call(s,book,'status')
     await call(s,book,'finalize');await finish(s,book)
     assert (await call(s,book,'status')).state=='finalized'
 
