@@ -166,15 +166,7 @@ def reconcile_provider_history(api, queue, *, limit=2, current_only=False):
     """
     from regional_knowledge.kaggle_provider_terminal import observe_version_terminal
     retired=0
-    if current_only:
-        if type(limit) is not int or not 1<=limit<=8:raise ValueError('bounded owner page required')
-        owners=sorted(queue.provider_owned_run_ids())
-        with queue.connect(write=False) as db:
-            marks=','.join('?' for _ in owners)
-            runs=[dict(r) for r in db.execute(
-                f"select rowid as _cursor,* from runs where id in ({marks}) and launch_state in ('dispatching','dispatched') limit ?",
-                (*owners,limit))] if owners else []
-    else:runs=queue.provider_reconciliation_page(limit=limit)
+    runs=queue.provider_reconciliation_page(limit=limit,owned_only=current_only)
     for run in runs:
         try:
             if (type(run['provider_version']) is int and run['provider_ref']
@@ -195,7 +187,7 @@ def reconcile_provider_history(api, queue, *, limit=2, current_only=False):
             if facts.get('http_status') in (401,403):
                 raise SystemExit(77) from None
         finally:
-            if not current_only:queue.advance_provider_reconciliation(run['_cursor'])
+            queue.advance_provider_reconciliation(run['_cursor'])
     return retired
 
 
@@ -264,6 +256,28 @@ def worker_source(template, queue, run_id, token, broker, *, transport='http', t
         return compose_target(template,config,target,queue=queue,repository=Path(__file__).resolve().parents[2])
     return template.replace('RUN_CONFIG = {}','RUN_CONFIG = '+repr(config),1)
 
+def ensure_search_readers(queue, target, state):
+    """Provision the existing four private search slots without changing the writer pointer."""
+    if target is None or target.database.mode!='VERIFIED_INITIALIZED' or target.dataset_checkpoint is None:return
+    with queue.connect(write=False) as db:
+        writer=db.execute("SELECT * FROM runs WHERE role='writer' AND ready_at IS NOT NULL ORDER BY rowid DESC LIMIT 1").fetchone()
+        if writer is None:return
+        runtime=queue._runtime_row(db,writer['id'])
+        if runtime is None or runtime['observed_json'] is None:return
+        active=db.execute("SELECT max(useful) FROM runs WHERE role='reader' AND status IN ('starting','ready','draining')").fetchone()[0]
+        demand=db.execute('SELECT startup_state FROM control WHERE id=1').fetchone()[0]
+        if demand!='pending' and queue.clock()-max(writer['useful'],active or 0)>=1800:return
+        expected=queue._runtime_expected(runtime)
+        ref=notebook_ref(dict(writer),state)
+    owner,slug=ref.split('/',1)
+    # These stable slots reuse provider versions; no slug is minted per request.
+    for slot in range(1,5):
+        try:queue.request_reader(provider_ref=owner+'/'+slug+'-search-'+str(slot),expected=expected)
+        except ValueError as error:
+            if str(error)=='five runtime capacity includes the sole writer':return
+            raise
+
+
 def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
     logging.basicConfig(level=logging.INFO)
     target_config_path=target_config_path or os.getenv('RKB_BGE_TARGET_CONFIG','').strip()
@@ -305,6 +319,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
     while True:
         reconcile_provider_history(api,queue,current_only=True)
         try:
+            ensure_search_readers(queue,target_spec,state)
             runs=queue.maintenance()
         except Exception as error:
             retry=(isinstance(error,sqlite3.OperationalError)
@@ -320,6 +335,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
         owners=queue.provider_owned_run_ids()
         for run in runs:
             if run['id'] not in owners:continue
+            run_target=target_spec
             run_id=run['id'];ref=notebook_ref(run,state);slug=ref.rsplit('/',1)[-1]
             boundary='observation'
             preparation_step='not_started'  # Fixed, low-cardinality diagnostic only.
@@ -329,11 +345,11 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                             dataset_probe_at is None or time.monotonic()-dataset_probe_at>=30):
                         from deploy_story_registry import refresh_main_for_rotation
                         refresh_main_for_rotation()
-                    if target_spec is not None and target_spec.dataset_checkpoint is not None:
+                    if run_target is not None and run_target.dataset_checkpoint is not None:
                         from regional_knowledge.kaggle_launch_config import successor_target
-                        target_spec=successor_target(queue,target_spec.wire(),run_id)
-                    dataset_sources=(target_spec.stage0.dataset_sources
-                        if target_spec is not None and target_spec.stage0 is not None else ())
+                        run_target=successor_target(queue,run_target.wire(),run_id)
+                    dataset_sources=(run_target.stage0.dataset_sources
+                        if run_target is not None and run_target.stage0 is not None else ())
                     if dataset_sources:
                         # Dataset publication/indexing must finish BEFORE any
                         # launch claim or private notebook/provider submission.
@@ -342,7 +358,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                         if dataset_probe_at is None or now-dataset_probe_at>=30:
                             from regional_knowledge.kaggle_stage0_dataset import probe_stage0_datasets
                             dataset_probe_at=now
-                            try:dataset_probe=probe_stage0_datasets(api,target_spec.stage0)
+                            try:dataset_probe=probe_stage0_datasets(api,run_target.stage0)
                             except Exception as error:
                                 dataset_probe=None
                                 logging.warning(json.dumps({'event':'bge_dataset_preflight_failed',
@@ -358,24 +374,24 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                     boundary='launch_preparation'
                     preparation_step='create_private_folder'
                     folder=state/run_id;folder.mkdir(mode=0o700,exist_ok=True)
-                    if target_spec is not None and target_spec.database.mode=='NEW_EMPTY_GENERATION':
+                    if run_target is not None and run_target.database.mode=='NEW_EMPTY_GENERATION':
                         preparation_step='verify_empty_journal_intent'
                         import asyncio
                         from regional_knowledge.kaggle_target_launch import persist_empty_intent
                         nonce=queue.prepare_channel(run_id)
-                        asyncio.run(persist_empty_intent(queue,run_id,target_spec,launch_nonce=nonce,
+                        asyncio.run(persist_empty_intent(queue,run_id,run_target,launch_nonce=nonce,
                             recovery_journal=recovery_journal,
-                            sql_hashes=target_sql_hashes(target_spec,Path(__file__).resolve().parents[2])))
-                    if target_spec is not None and target_spec.database.mode=='VERIFIED_INITIALIZED':
+                            sql_hashes=target_sql_hashes(run_target,Path(__file__).resolve().parents[2])))
+                    if run_target is not None and run_target.database.mode=='VERIFIED_INITIALIZED':
                         # A restore target pins one writer generation minted for
                         # one run. A successor created by later demand (reboot,
                         # retire) cannot adopt a generation already used by that
                         # run; pushing would only burn a Kaggle session.
                         preparation_step='verify_writer_binding'
-                        require_writer_binding(queue,run_id,target_spec.database.writer_generation)
+                        require_writer_binding(queue,run_id,run_target.database.writer_generation)
                     preparation_step='compose_notebook_source'
                     source=worker_source(template,queue,run_id,token,broker,
-                                         transport=os.getenv('RKB_BGE_TRANSPORT','http'),target=target_spec,provider_image=image)
+                                         transport=os.getenv('RKB_BGE_TRANSPORT','http'),target=run_target,provider_image=image)
                     preparation_step='write_private_notebook'
                     (folder/'main.py').write_text(source);(folder/'main.py').chmod(0o600)
                     metadata={'id':ref,'title':slug,'code_file':'main.py','language':'python','kernel_type':'script','is_private':True,'enable_gpu':False,'enable_tpu':False,'enable_internet':True,'dataset_sources':[],'competition_sources':[],'kernel_sources':[]}

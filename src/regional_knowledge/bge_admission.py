@@ -97,6 +97,7 @@ class _ReaderLane:
     On controller restart this slot is UNKNOWN until the same worker supplies
     its actual current state or a fresh resource probe.
     """
+    recovery: object | None = None
     attachment: tuple | None = None
     state: str = 'unknown'
     work: ChannelWork | None = None
@@ -581,15 +582,36 @@ class SharedReadAdmission:
     def require_durable_resource(self,run_id,incarnation,generation,job_id,compute_claim,dispatch_generation):
         self._active()
         descriptor=self._descriptor(run_id,incarnation,generation,'document',job_id,compute_claim,dispatch_generation)
-        if descriptor not in self._last_release and not (self._work is not None and self._sent and self._work.resource==descriptor):
+        lane=self._reader_lanes.get(run_id)
+        reader_owned=lane is not None and (lane.last_release==descriptor or lane.sent and lane.work is not None and lane.work.resource==descriptor)
+        if not reader_owned and descriptor not in self._last_release and not (self._work is not None and self._sent and self._work.resource==descriptor):
             raise StaleAttachment('source receipt has no actual admitted resource binding')
 
-    async def _next_reader_work(self, run, generation):
+    async def _next_reader_work(self, run, generation, token, docs, resumed):
         # Already-authenticated and runtime-verified *read-only* run.
         # No document/source/recovery durable job is selectable on this path.
         run_id=run['id'];lane=self._reader_lanes[run_id]
         if (lane.attachment!=(run_id,generation,run['runtime_incarnation'])
                 or lane.state!='idle' or lane.work is not None):return None
+        maintenance=lane.recovery
+        if maintenance is not None:
+            for doc in ([resumed] if resumed else docs):
+                if doc['kind']!='recovery_phase' or not maintenance.eligible(doc,run,generation):continue
+                resource=ResourceClaim(run_id,run['runtime_incarnation'],secrets.token_urlsafe(24),
+                    generation,'document',doc['id'])
+                lane.work=ChannelWork(resource);lane.state='reserving';lane.sent=False
+                lane.slot_version=object();lane.probe=None
+                try:
+                    payload=await asyncio.to_thread(self.queue._claim_specific,run_id,token,generation,doc['id'])
+                    if payload is None:
+                        lane.work=None;lane.state='idle';return None
+                    payload=await maintenance.dispatch_payload(doc['id'],run_id=run_id,token=token,generation=generation)
+                except BaseException:
+                    lane.state='unknown';raise
+                lane.work=ChannelWork(resource,document_payload=MappingProxyType(payload))
+                lane.state='reserved'
+                return lane.work
+        if run['status']!='ready' or not run['runtime_verified']:return None
         now=self.clock()
         for key,read in tuple(self._reads.items()):
             if read.deadline<=now or read.ticket.result.done():self._cancel(key)
@@ -650,8 +672,8 @@ class SharedReadAdmission:
         async with self._lock:
             run,owner,docs,resumed=await self._snapshot(run_id,token,connection_generation)
             if not run['writer_slot']:
-                if not run['runtime_verified'] or run['id'] not in self._reader_lanes:return None
-                return await self._next_reader_work(run,connection_generation)
+                if run['id'] not in self._reader_lanes:return None
+                return await self._next_reader_work(run,connection_generation,token,docs,resumed)
             if (self._state in ('unknown','reserving')
                     or (owner['run_id'],owner['incarnation'])!=(run_id,run['runtime_incarnation'])):return None
             ready=(run['status']=='ready' and run['provider_version'] is not None
@@ -765,18 +787,19 @@ class SharedReadAdmission:
         self._active()
         reader_lane=self._reader_lanes.get(work.resource.run_id)
         if reader_lane is not None and reader_lane.work is work:
-            if reader_lane.state!='reserved' or reader_lane.sent or work.query is None:
+            if reader_lane.state!='reserved' or reader_lane.sent:
                 raise StaleAttachment('stale reader work reservation')
-            key=(work.resource.run_id,work.dispatch_generation,work.resource.resource_id)
-            read=self._reads.get(key)
-            if read is None or read.deadline<=self.clock():
-                raise StaleAttachment('reader consumer no longer active')
-            read.dispatched=work.resource
+            if work.query is not None:
+                key=(work.resource.run_id,work.dispatch_generation,work.resource.resource_id)
+                read=self._reads.get(key)
+                if read is None or read.deadline<=self.clock():
+                    raise StaleAttachment('reader consumer no longer active')
+                read.dispatched=work.resource
+                if read.on_dispatch is not None:
+                    try:read.on_dispatch(work.resource)
+                    except Exception:_LOG.warning('bge_read_dispatch_diagnostic_failed')
             reader_lane.sent=True;reader_lane.state='busy'
             reader_lane.slot_version=object();reader_lane.probe=None
-            if read.on_dispatch is not None:
-                try:read.on_dispatch(work.resource)
-                except Exception:_LOG.warning('bge_read_dispatch_diagnostic_failed')
             self._event.set()
             return
         if ((work.query is not None and self._read_work.get(work.compute_claim)!=(work,False))
@@ -819,7 +842,7 @@ class SharedReadAdmission:
 
     def dispatched_reads(self):
         return (tuple(w for w,sent in self._read_work.values() if sent)
-                +tuple(lane.work for lane in self._reader_lanes.values() if lane.sent and lane.work is not None))
+                +tuple(lane.work for lane in self._reader_lanes.values() if lane.sent and lane.work is not None and lane.work.query is not None))
 
     def read_consumer_active(self, work):
         """Cancellation observation only; never releases actual compute."""

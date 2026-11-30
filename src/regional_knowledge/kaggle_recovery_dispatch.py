@@ -12,7 +12,7 @@ import logging
 import uuid
 
 from .bge_queue import StaleClaim
-from .kaggle_recovery_phases import PHASES,b64,bounded,MAX_PHASE_RESULT_BYTES
+from .kaggle_recovery_phases import PHASES,REPLICA_PHASES,b64,bounded,MAX_PHASE_RESULT_BYTES
 from .kaggle_pg_snapshot_native import SnapshotError,encode,sha
 from .original_intake import TERMINAL_REJECTIONS
 
@@ -23,11 +23,13 @@ _LOG=logging.getLogger(__name__)
 
 class RecoveryPhaseDispatch:
     def __init__(self,queue,*,database,identity,binding_current,timeout_seconds=900,snapshot_tickets=None,dataset_checkpoint=None,rebind_current=None):
-        if (queue._shared_reads is None or getattr(queue,'_recovery_phases',None) is not None
+        if (queue._shared_reads is None
                 or not callable(binding_current) or rebind_current is not None and not callable(rebind_current)
                 or not isinstance(identity,tuple) or len(identity)!=3
                 or type(timeout_seconds) not in (int,float) or not 0<timeout_seconds<=900):
             raise TypeError('configured current maintenance owner required')
+        if queue.recovery_dispatch(identity[0]) is not None:
+            raise TypeError('one retained maintenance owner per runtime required')
         self.queue,self.database,self.identity=queue,database,identity
         self.binding_current,self.timeout=binding_current,timeout_seconds
         self.snapshot_tickets=snapshot_tickets
@@ -35,10 +37,21 @@ class RecoveryPhaseDispatch:
         self.schema_context=None
         self.rebind_current=rebind_current
         self._bindings={};self._attachment_binding=None;self.closed=False
-        queue._recovery_phases=self
+        with queue.connect(write=False) as db:
+            run=db.execute('SELECT role FROM runs WHERE id=?',(identity[0],)).fetchone()
+        if run is None:raise ValueError('registered recovery runtime required')
+        self.reader=run['role']=='reader'
+        if self.reader:
+            from .bge_admission import _ReaderLane,_MAX_READER_LANES
+            queue.shared_reads._prune_terminal_reader_lanes()
+            if identity[0] not in queue.shared_reads._reader_lanes and len(queue.shared_reads._reader_lanes)>=_MAX_READER_LANES:
+                raise ValueError('unreconciled reader lane capacity exhausted')
+            lane=queue.shared_reads._reader_lanes.setdefault(identity[0],_ReaderLane())
+            lane.recovery=self
+        else:queue._recovery_phases=self
 
     def current(self,binding):
-        return (not self.closed and self.queue._recovery_phases is self and self.binding_current(binding))
+        return (not self.closed and self.queue.recovery_dispatch(self.identity[0]) is self and self.binding_current(binding))
 
     def bind_attachment(self,binding):
         if not self.current(binding):raise PermissionError('current maintenance binding required')
@@ -49,7 +62,7 @@ class RecoveryPhaseDispatch:
         q=self.queue;run=q._authorize(db,run_id,token,q.clock());q._dispatch_authorize(run,generation)
         if (run_id,run['launch_nonce'],run['runtime_incarnation'])!=self.identity:
             raise PermissionError('recovery run identity changed')
-        if db.execute('select current_run from control where id=1').fetchone()[0]!=run_id:
+        if (run['role']!='reader' and db.execute('select current_run from control where id=1').fetchone()[0]!=run_id):
             raise PermissionError('recovery requires owned current run')
         return run
 
@@ -67,7 +80,8 @@ class RecoveryPhaseDispatch:
                     valid=(job['kind']=='recovery_phase' and job['actor']=='maintenance:'+self.identity[0]
                         and retained==self.identity and identity['database_generation']==self.database.database_generation
                         and identity['writer_generation']==self.database.writer_generation
-                        and identity['phase'] in PHASES and job['idempotency']=='recovery:'+identity['operation_key']
+                        and identity['phase'] in PHASES and (not self.reader or identity['phase'] in REPLICA_PHASES)
+                        and job['idempotency']=='recovery:'+identity['operation_key']
                         and identity['request_sha256']==sha(encode(dict(phase=identity['phase'],arguments=identity['arguments']))))
                 except (KeyError,TypeError,ValueError):valid=False
                 if valid:
@@ -119,6 +133,8 @@ class RecoveryPhaseDispatch:
         # eligible() validates each immutable persisted job; admission still
         # reconciles its actual compute claim before any resend.
         self.bind_attachment(binding)
+        if self.reader and phase not in REPLICA_PHASES:
+            raise PermissionError('reader maintenance cannot publish or own original acquisition')
         if phase not in PHASES or not isinstance(operation_key,str) or not 1<=len(operation_key.encode())<=256:
             raise SnapshotError('recovery_phase_contract')
         if page_read is not None and phase!='original_pages':raise SnapshotError('recovery_phase_contract')
@@ -145,10 +161,11 @@ class RecoveryPhaseDispatch:
             if phase=='original_acquire' and (value.get('terminal') is True or value.get('error') in TERMINAL_REJECTIONS
                     or value.get('error') in ('original_telegram_scope_denied','original_telegram_document_changed',
                         'original_restore_receipt_mismatch','original_acquire_contract','original_telegram_spec_changed')):break
-            retryable=value.get('retryable',(phase=='original_acquire' and value.get('error') in _RETRYABLE_TELEGRAM_ACQUIRE)
+            rollback=(phase=='apply' and value=={'status':'rejected','reason':'native_apply_rolled_back'})
+            retryable=rollback or value.get('retryable',(phase=='original_acquire' and value.get('error') in _RETRYABLE_TELEGRAM_ACQUIRE)
                 or (phase=='original_caption' and value.get('error') in ('original_telegram_binding_required','original_telegram_lease_changed')
                     and value.get('terminal') is not True))
-            if not retryable or not (value.get('error') or
+            if not retryable or not (rollback or value.get('error') or
                     phase=='schema_migrate' and value.get('status')=='rejected'):break
             _LOG.info('recovery_phase_retry run_id=%s phase=%s attempt=%s',
                 self.identity[0],phase,attempt+1)
@@ -281,6 +298,32 @@ class RecoveryPhaseDispatch:
             if (not isinstance(receipt,dict) or set(receipt)!={'phase','request_sha256','value'}
                     or receipt['phase']!=identity['phase'] or receipt['request_sha256']!=identity['request_sha256']):
                 raise SnapshotError('recovery_receipt_request_changed')
+            if self.reader and identity['phase']=='apply':
+                value=receipt['value']
+                rolled_back=value=={'status':'rejected','reason':'native_apply_rolled_back'}
+                if not rolled_back:
+                    import base64
+                    from .kaggle_source_commands import decode_receipt
+                    applied,_=decode_receipt(value)
+                    original=db.execute('SELECT command_sha256,apply_bytes FROM rkb_control_operations WHERE operation_key=?',
+                        (applied.operation_key,)).fetchone()
+                    expected_hash=sha(base64.b64decode(identity['arguments']['command_b64'],validate=True))
+                    if original is None or original['apply_bytes'] is None or original['command_sha256']!=expected_hash:
+                        raise SnapshotError('reader_requires_canonical_writer_outcome')
+                    canonical=json.loads(bytes(original['apply_bytes']))
+                    if any(canonical[key]!=getattr(applied,key) for key in canonical):
+                        raise SnapshotError('reader_outcome_differs_from_writer')
+            if 'runtime_readiness' in frame:
+                if not self.reader or not self.queue._runtime_check(db,run,generation,frame['runtime_readiness']).ok:
+                    raise SnapshotError('reader_frontier_proof_changed')
+                retained=self.queue._runtime_row(db,run_id)
+                old=json.loads(retained['observed_json']) if retained['observed_json'] else None
+                fresh=frame['runtime_readiness']
+                # A duplicate RESULT may carry its older observation. It must
+                # not roll back a newer authenticated cursor on this runtime.
+                if old is None or all(fresh[k]>=old[k] for k in ('applied_seq','projection_seq','visibility_epoch')):
+                    db.execute('UPDATE bge_runtime_expectations SET observed_json=?,accepted_generation=? WHERE run_id=?',
+                        (encode(fresh).decode(),generation,run_id))
             encoded=encode(receipt).decode();status='accepted'
             if job['state']=='done':
                 if job['result']!=encoded:raise SnapshotError('recovery_receipt_changed')
@@ -325,7 +368,10 @@ class RecoveryPhaseDispatch:
 
     async def aclose(self):
         self.closed=True
-        if self.queue._recovery_phases is self:self.queue._recovery_phases=None
+        if self.reader:
+            lane=self.queue.shared_reads._reader_lanes.get(self.identity[0])
+            if lane is not None and lane.recovery is self:lane.recovery=None
+        elif self.queue._recovery_phases is self:self.queue._recovery_phases=None
 
 
 class WssSnapshotPhases:

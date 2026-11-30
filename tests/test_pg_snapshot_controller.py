@@ -196,3 +196,48 @@ async def test_s3_blob_verification_streams_and_rejects_hash_version_and_private
     client.get_failure=BotoFailure('AccessDenied',403)
     with pytest.raises(Exception) as caught:await transport.verify(ref)
     assert 'do-not-echo-provider-message' not in str(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('known',[False,True])
+async def test_replica_restore_reuses_verified_phases_without_canonical_journal_or_job_mutation(env,monkeypatch,known):
+    pg=Pg();b=binding();history=verifier(env,pg,b,monkeypatch)
+    await history.establish_genesis(b)
+    blob=BlobRef(env.journal.prefix+'/snapshots/blobs/'+'a'*64,123,'a'*64,'"native-version-1"')
+    class ReplicaNative(Native):
+        async def prepare(self,b,**kwargs):
+            self.events.append('prepare');self.database=kwargs['database'];return 'retained-native-session'
+        async def finish(self,b,handle,**kwargs):
+            self.events.append('rollover-and-readiness');self.final=json.loads(kwargs['control_bytes'])
+            return 'opaque-native-capability-reference'
+        async def verify_initialized(self,b,reference):
+            return dict(database=self.database,identity=['run','nonce','inc'],applied_sequence=self.final['sequence'],schema_version=self.database['schema_version'])
+    native=ReplicaNative(env,blob)
+    controller=PhysicalSnapshotRecovery(env.journal,Transport(blob),native,registry=env.registry,
+        history_verifier=history,maintenance_guard=guard,current=lambda value:value is b,
+        private_storage_current=lambda:True)
+    base=await controller.create_base(b,versions=versions(),writer_generation='writer-1')
+    await accept(env)
+    if known:
+        from test_control_spool import receipt
+        body=b'exact synthetic committed native outcome'
+        original=replace(receipt(env.cmd,status='rejected_precondition'),outcome=body,outcome_sha256=sha(body))
+        await env.spool.mark_apply_sent(env.cmd.operation_key)
+        await env.spool.record_apply(env.cmd.operation_key,original)
+        native.retained=True
+    before=dict(env.store.objects)
+    with env.q.connect(write=False) as db:
+        row_before=tuple(db.execute('SELECT * FROM rkb_control_operations WHERE operation_key=?',(env.cmd.operation_key,)).fetchone())
+    database=OwnedDatabase(mode='VERIFIED_INITIALIZED',database_generation='db-source',writer_generation='reader-one',
+        socket='/kaggle/temp/restore/socket',dbname='rkb',schema_version=16,ownership_evidence='synthetic-private-replica')
+    from regional_knowledge.kaggle_source_commands import receipt_wire
+    monkeypatch.setitem(sys.modules,'regional_knowledge.kaggle_source_commands',SimpleNamespace(decode_receipt=decoder,receipt_wire=receipt_wire))
+    proof=await controller.recover_replica(base,b,database=database,expected_versions=versions(),
+        identity=('run','nonce','inc'),operation_key='same-replica-restore')
+    assert proof.applied_sequence==int(known) and env.store.objects==before
+    with env.q.connect(write=False) as db:
+        assert tuple(db.execute('SELECT * FROM rkb_control_operations WHERE operation_key=?',(env.cmd.operation_key,)).fetchone())==row_before
+    assert native.events==['capture','prepare']+(['apply'] if known else [])+['rollover-and-readiness']
+    with pytest.raises(SnapshotError,match='replica_cannot_promote_writer'):
+        await controller.promote(proof,b,expected_token=None)
+    assert env.store.objects==before

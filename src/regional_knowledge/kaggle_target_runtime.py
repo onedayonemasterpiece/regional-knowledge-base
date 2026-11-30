@@ -41,8 +41,13 @@ class TargetLaunchSpec:
     recovery: object = None
     dataset_checkpoint: object = None
     telegram_runtime: bool = False
+    runtime_role: str = 'writer'
 
     def __post_init__(self):
+        if self.runtime_role not in ('writer','reader'):
+            raise ValueError('configured writer or reader role required')
+        if self.runtime_role=='reader' and (self.database.mode!='VERIFIED_INITIALIZED' or self.telegram_runtime or self.original_intake is not None):
+            raise ValueError('reader requires a restored private copy without Telegram or original ownership')
         object.__setattr__(self,'schema_sha256',None)
         if type(self.database) is not OwnedDatabase:
             raise TypeError('typed owned database required')
@@ -174,6 +179,7 @@ class TargetLaunchSpec:
             native_bundle=self.native_bundle.wire() if self.native_bundle is not None else None,
             bootstrap_only=self.bootstrap_only,bootstrap_seconds=self.bootstrap_seconds,
             telegram_runtime=self.telegram_runtime,
+            **(dict(runtime_role=self.runtime_role) if self.runtime_role!='writer' else {}),
             original_intake=self.original_intake.wire() if self.original_intake is not None else None,
             **(dict(recovery=self.recovery.wire()) if self.recovery is not None else {}),
             **(dict(dataset_checkpoint=self.dataset_checkpoint.wire()) if self.dataset_checkpoint is not None else {}))
@@ -318,6 +324,7 @@ class TargetRuntime:
             native_gid=native_gid,current=current,workspace_private_current=workspace_private_current,
             upload=upload,download=download,workspace=workspace,limits=limits,
             ticket_channel=ticket_channel,transfer=transfer,acquire=acquire,model_pins=model_pins,
+            runtime_role=self.target.get('runtime_role','writer'),
             **({'dataset_checkpoint':self.target['dataset_checkpoint']} if self.target.get('dataset_checkpoint') is not None else {}),
             source_materializer=self._native_source_materializer(encoder))
         if self.database.mode=='NEW_EMPTY_GENERATION' and getattr(worker,'factory',None) is not None:
@@ -370,6 +377,17 @@ class TargetRuntime:
             self.read_handler_slot._compatibility=replace(self.read_handler_slot._compatibility,schema_version=version)
         hashes=dict(self.prepared.readiness.hashes);hashes['schema']=sha(canonical(version))
         self.prepared.readiness=CandidateReadiness(hashes=hashes,**fields)
+        return self.prepared.readiness.to_wire()
+
+    async def _refresh_reader_readiness(self):
+        from .kaggle_bootstrap import CandidateReadiness
+        if self.closed or self.target.get('runtime_role')!='reader' or self.prepared is None:
+            raise BootstrapUnavailable('reader_runtime_unavailable')
+        _,fields=await self._probe_database(acquire=self.pool.connection)
+        refreshed=CandidateReadiness(hashes=dict(self.prepared.readiness.hashes),**fields)
+        if not refreshed.text_search_ready or not refreshed.dense_search_ready:
+            raise BootstrapUnavailable('reader_frontier_pending')
+        self.prepared.readiness=refreshed
         return self.prepared.readiness.to_wire()
 
     async def recovery(self,frame):
@@ -469,7 +487,7 @@ class TargetRuntime:
             with bind_read_runtime(ReadRuntime(run_id,runtime_incarnation)):
                 return await self.read_handler_slot(frame,encode=encode,lease_current=lease_current)
         source_handler=None;history_handler=None
-        if self.target.get('registry_sha256'):
+        if self.target.get('registry_sha256') and self.target.get('runtime_role','writer')!='reader':
             from .kaggle_source_commands import WorkerSourceExecutor
             from .kaggle_current_registry import current_registry
             self.writer_pool=self.pool_factory(kwargs={**self.database.connection(),'user':'rkb_writer'},
@@ -520,6 +538,7 @@ class TargetRuntime:
                     dependency_current=lambda:self.prepared is not None and not self.closed)
 
         self.prepared = PreparedRuntime(invoke,readiness,source_handler,observation,history_handler,original_handler)
+        if self.target.get('runtime_role')=='reader':self.prepared.readiness_refresh=self._refresh_reader_readiness
         self._bind_read_handler_maintenance()
         return self.prepared
 

@@ -187,3 +187,30 @@ def test_capture_workspace_budget_depends_on_cluster_not_capacity_ceiling(tmp_pa
     (root/'relation').write_bytes(b'x'*10000)
     assert backup_workspace_bytes(root)==2*(10003+8192)+10240
     assert SnapshotLimits().max_archive_bytes==200_000_000_000
+
+
+@pytest.mark.asyncio
+async def test_reader_catch_up_uses_the_initialized_private_copy_and_rejects_capture():
+    from regional_knowledge.kaggle_pg_snapshot_native import NativeSnapshotFactory
+    from regional_knowledge.kaggle_recovery_phases import WorkerRecoveryPhases
+    from test_kaggle_recovery_phases import database
+    factory=object.__new__(NativeSnapshotFactory)
+    factory.database=database();factory.identity=('reader','nonce','inc')
+    factory.runtime_role='reader';factory._current=lambda binding:None
+    class Session:
+        binding=object()
+        candidate=SimpleNamespace(acquire=object())
+    session=Session();factory._sessions={session};factory._completed={session:object()}
+    calls=[]
+    def executor_factory(**kwargs):
+        assert kwargs['database'] is factory.database
+        assert kwargs['acquire'] is session.candidate.acquire
+        async def execute(frame,**retained):calls.append(frame);return {'same-canonical-receipt':True}
+        return execute
+    factory.executor_factory=executor_factory;factory.registry=object()
+    frame={'existing-accepted-command-proof':True}
+    assert await factory.apply(session,frame)=={'same-canonical-receipt':True}
+    assert calls==[frame]
+    worker=WorkerRecoveryPhases(factory=factory,download=lambda *_:None,workspace=lambda *_:None)
+    with pytest.raises(SnapshotError,match='reader_phase_denied'):
+        await worker({'phase':'capture'})

@@ -602,6 +602,10 @@ class NativeSnapshotFactory:
     async def apply(self,session,frame,*,retained_rejection=None):
         if session not in self._sessions:raise SnapshotError('native_restore_session_unknown')
         self._current(session.binding)
+        if session in self._completed and getattr(self,'runtime_role','writer')=='reader':
+            executor=self.executor_factory(acquire=session.candidate.acquire,registry=self.registry,database=self.database,
+                run_id=self.identity[0],launch_nonce=self.identity[1],runtime_incarnation=self.identity[2])
+            return await executor(frame,**({'retained_rejection':retained_rejection} if retained_rejection is not None else {}))
         receipt=await session.executor(frame,**(
             {'retained_rejection':retained_rejection} if retained_rejection is not None else {}))
         item=(receipt['sequence'],receipt['command_sha256'],receipt['outcome_sha256'])
@@ -707,9 +711,11 @@ class NativeSnapshotFactory:
             raise SnapshotError('native_restore_capability_unknown')
         self._current(cap._binding)
         catalog,fields=await self.probe(acquire=cap._candidate.acquire)
+        frontier=fields['applied_seq']
+        matches=(frontier>=cap.applied_sequence if getattr(self,'runtime_role','writer')=='reader' else frontier==cap.applied_sequence)
         if (fields['schema_version']!=json.loads(cap.control)['schema_version'] or fields['database_generation']!=database.database_generation
-                or fields['applied_seq']!=cap.applied_sequence
-                or fields['projection_seq']!=cap.applied_sequence or not fields['text_search_ready'] or not fields['dense_search_ready']):
+                or not matches
+                or fields['projection_seq']!=frontier or not fields['text_search_ready'] or not fields['dense_search_ready']):
             raise SnapshotError('native_restore_adoption_state_changed')
         async with cap._candidate.acquire() as connection:
             cursor=await connection.execute('SELECT writer_generation FROM rkb_v4.recovery_state WHERE singleton')

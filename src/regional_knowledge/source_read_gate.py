@@ -434,7 +434,8 @@ class SourceReadGate:
         """Controller cancellation/timeout releases the original permit immediately."""
         self._permits.pop(permit, None)
 
-    def invalidate(self):
-        self._permits.clear()
-        self._tickets.clear()
+    def invalidate(self,*,run_id=None):
+        for retained in (self._permits,self._tickets):
+            for token,read in tuple(retained.items()):
+                if run_id is None or read.binding.run_id==run_id:del retained[token]
         self.spool.invalidate_source_history()

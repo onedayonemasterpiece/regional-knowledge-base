@@ -23,7 +23,7 @@ def _object(pairs):
 
 
 def target_launch_from_wire(value):
-    optional={'recovery','dataset_checkpoint','schema_sha256'}
+    optional={'recovery','dataset_checkpoint','schema_sha256','runtime_role'}
     required={field.name for field in fields(TargetLaunchSpec)}-optional
     if type(value) is not dict or not required<=set(value) or set(value)-required-optional:
         raise ValueError('exact target launch configuration fields required')
@@ -87,7 +87,9 @@ def successor_target(queue, value, run_id):
         return target_launch_from_wire(value)
     with queue.connect(write=False) as db:
         run=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
-        if run is None or run_id not in tuple(run):raise ValueError('current successor required')
+        replica=db.execute("SELECT role FROM runs WHERE id=?",(run_id,)).fetchone()
+        reader=replica is not None and replica['role']=='reader'
+        if run is None or not reader and run_id not in tuple(run):raise ValueError('current successor or registered reader required')
         rows=db.execute('SELECT checkpoint_json,latest_json FROM rkb_dataset_recovery_store').fetchall()
     if len(rows)!=1:raise ValueError('one verified Dataset recovery store required')
     checkpoint=json.loads(rows[0]['latest_json'] or rows[0]['checkpoint_json'])
@@ -101,6 +103,7 @@ def successor_target(queue, value, run_id):
             or checkpoint['base_sequence']<previous['base_sequence']
             or (checkpoint['owner_slug'],checkpoint['dataset_slug'])!=(previous['owner_slug'],previous['dataset_slug'])):
         raise ValueError('verified Saved must extend the same restore base')
+    if reader:value.update(runtime_role='reader',telegram_runtime=False,original_intake=None)
     value['database'].update(writer_generation=run_id,schema_version=latest_schema_version())
     value.update(dataset_checkpoint=checkpoint,min_data_seq=checkpoint['base_sequence'],registry_sha256=registry_sha256())
     target=target_launch_from_wire(value)

@@ -71,6 +71,11 @@ class ControllerRecoveryProof:
         return await self._factory.verify_initialized(self,database_spec,(run_id,launch_nonce,runtime_incarnation))
 
 
+@dataclass(frozen=True,eq=False)
+class ReplicaRecoveryProof(ControllerRecoveryProof):
+    """Verified private copy, with no authority to promote the canonical writer pointer."""
+
+
 class PhysicalSnapshotRecovery:
     """Existing authority + journal; native methods are fixed typed WSS phases."""
     def __init__(self,journal,transport,native,*,registry,history_verifier,
@@ -128,8 +133,14 @@ class PhysicalSnapshotRecovery:
             sha(data),proof.applied_sequence,blob.size,self.limits.max_archive_bytes,blob.size/self.limits.max_archive_bytes)
         return ObjectRef(key,sha(data),len(data),proof.applied_sequence)
 
-    async def recover(self,manifest_ref,binding,*,database,expected_versions,identity,operation_key,
-                      expected_schema_version=None):
+    async def recover(self,manifest_ref,binding,**kwargs):
+        return await self._recover(manifest_ref,binding,canonical=True,**kwargs)
+
+    async def recover_replica(self,manifest_ref,binding,**kwargs):
+        return await self._recover(manifest_ref,binding,canonical=False,**kwargs)
+
+    async def _recover(self,manifest_ref,binding,*,database,expected_versions,identity,operation_key,
+                       expected_schema_version=None,canonical):
         from .kaggle_pg_snapshot_native import compatible_versions
         self._authority(binding);validate_versions(expected_versions)
         expected_schema_version=database.schema_version if expected_schema_version is None else expected_schema_version
@@ -153,15 +164,20 @@ class PhysicalSnapshotRecovery:
                 raise SnapshotError('snapshot_source_control_binding')
             intent=encode({'codec':'rkb.physical-recovery-intent.v1','stream':self.journal.stream,
                 'operation_key':operation_key,'manifest':manifest_ref.wire(),'database':database.wire(),'identity':identity})
-            await self.journal._fenced_exact(self.journal.prefix+'/snapshots/recovery-intents/'+sha(operation_key.encode()),
-                intent,expected_token=None,writer_generation=database.writer_generation,limit=self.limits.max_control_bytes)
+            if canonical:
+                await self.journal._fenced_exact(self.journal.prefix+'/snapshots/recovery-intents/'+sha(operation_key.encode()),
+                    intent,expected_token=None,writer_generation=database.writer_generation,limit=self.limits.max_control_bytes)
             handle=await self.native.prepare(binding,operation_key=operation_key,
                 manifest_bytes=encode(manifest),manifest_ref=manifest_ref.wire(),
                 blob=asdict(blob),control_bytes=control_bytes,expected_versions=expected_versions,
                 database=database.wire(),identity=identity)
             head=await self.journal.head()
+            from .recovery_journal import VerifiedHead
+            replica_head=VerifiedHead(boundary,'replica-read-only') if boundary else None
+            replica_sequence=manifest['applied_sequence']
             heads={row[0]:row for row in control['heads']};receipts=[];replayed=[]
             async for command,seal in self._tail(head,boundary,manifest['applied_sequence']):
+                if not canonical and not self.replica_outcome_known(command):break
                 self._authority(binding)
                 handler=self.registry.resolve(command);dep=handler.dependency
                 # Same closed route/dependency classification as native history;
@@ -189,23 +205,29 @@ class PhysicalSnapshotRecovery:
                 if ((receipt.database_generation,receipt.operation_key,receipt.sequence,receipt.command_sha256)
                         !=(database.database_generation,command.operation_key,command.sequence,sha(command.encode()))):
                     raise SnapshotError('snapshot_native_replay_receipt_changed')
-                try:
-                    remote=await self.journal.record_outcome(seal,command=command,database_generation=database.database_generation,
-                        outcome=receipt.outcome,writer_generation=database.writer_generation)
-                except Exception as exc:
-                    from .dataset_recovery_store import DatasetRecoveryStore
-                    from .recovery_journal import JournalUnknown
-                    if (type(self.journal.store) is not DatasetRecoveryStore or type(exc) is not JournalUnknown
-                            or exc.args!=('outcome_pending_dataset_checkpoint',)):raise
-                    remote=None  # Replayed locally; still pending until the next Dataset.
+                remote=None
+                if canonical:
+                    try:
+                        remote=await self.journal.record_outcome(seal,command=command,database_generation=database.database_generation,
+                            outcome=receipt.outcome,writer_generation=database.writer_generation)
+                    except Exception as exc:
+                        from .dataset_recovery_store import DatasetRecoveryStore
+                        from .recovery_journal import JournalUnknown
+                        if (type(self.journal.store) is not DatasetRecoveryStore or type(exc) is not JournalUnknown
+                                or exc.args!=('outcome_pending_dataset_checkpoint',)):raise
+                        remote=None  # Replayed locally; still pending until the next Dataset.
                 replayed.append((receipt,remote))
                 receipts.append((receipt.sequence,receipt.command_sha256,receipt.outcome_sha256))
+                if not canonical:
+                    replica_head=VerifiedHead(seal.manifest,'replica-read-only')
+                    replica_sequence=command.sequence
 
                 if dep is not None and dep.scope_class=='public_source':
                     source=command.ids['source_id'];old=heads.get(source)
                     heads[source]=[source,command.sequence,sha(command.encode()),int(dep.restriction or old is not None and old[3]),0,0]
-            if await self.journal.head()!=head:raise SnapshotError('snapshot_tail_changed_before_rollover')
-            sequence=head.reference.last_sequence if head else manifest['applied_sequence']
+            if canonical and await self.journal.head()!=head:raise SnapshotError('snapshot_tail_changed_before_rollover')
+            if not canonical:head=replica_head
+            sequence=(head.reference.last_sequence if head else manifest['applied_sequence']) if canonical else replica_sequence
             for legacy_field in ('catalog_sha256','acl_sha256','closure_transitions'):
                 control.pop(legacy_field,None)
             control.update(sequence=sequence,journal_head=head.reference.wire() if head else None,
@@ -216,16 +238,16 @@ class PhysicalSnapshotRecovery:
             native_ref=await self.native.finish(binding,handle,expected_tail=tuple(receipts),
                 final_head=head.reference.wire() if head else None,control_bytes=final_control,
                 expected_schema_version=expected_schema_version)
-            if await self.journal.head()!=head:raise SnapshotError('snapshot_tail_changed_after_readiness')
+            if canonical and await self.journal.head()!=head:raise SnapshotError('snapshot_tail_changed_after_readiness')
             self._authority(binding)
-            proof=ControllerRecoveryProof(self,native_ref,database,identity,manifest_ref,head,sequence,final_control,binding)
+            proof=(ControllerRecoveryProof if canonical else ReplicaRecoveryProof)(self,native_ref,database,identity,manifest_ref,head,sequence,final_control,binding)
             self._proofs.add(proof)
             await self.verify_initialized(proof,database,identity)
             # Recovered commands already have exact native and remote outcomes.
             # Reconcile retained local jobs before ordinary dispatch can select
             # their original writer identities on the new executor.
             spool=self.history.spool
-            for receipt,remote in replayed:
+            for receipt,remote in (replayed if canonical else ()):
                 with spool.queue.connect(write=False) as db:
                     retained=db.execute('select 1 from rkb_control_operations where operation_key=?',
                                         (receipt.operation_key,)).fetchone()
@@ -242,7 +264,7 @@ class PhysicalSnapshotRecovery:
             return proof
 
     async def verify_initialized(self,proof,database,identity):
-        if (type(proof) is not ControllerRecoveryProof or proof not in self._proofs
+        if (type(proof) not in (ControllerRecoveryProof,ReplicaRecoveryProof) or proof not in self._proofs
                 or proof.database!=database or proof.identity!=identity):
             raise SnapshotError('controller_recovery_proof_unknown')
         self._authority(proof._binding)
@@ -255,19 +277,20 @@ class PhysicalSnapshotRecovery:
 
     async def rebind(self,proof,binding):
         """Reconcile the same retained recovery after control reconnection."""
-        if type(proof) is not ControllerRecoveryProof or proof not in self._proofs:
+        if type(proof) not in (ControllerRecoveryProof,ReplicaRecoveryProof) or proof not in self._proofs:
             raise SnapshotError('controller_recovery_proof_unknown')
         self._authority(binding)
         observed=await self.native.verify_initialized(binding,proof.native_reference)
         if (observed.get('database')!=proof.database.wire() or tuple(observed.get('identity',()))!=proof.identity
                 or observed.get('applied_sequence')!=proof.applied_sequence
                 or observed.get('schema_version')!=json.loads(proof.control)['schema_version']
-                or await self.journal.head()!=proof.journal_head):
+                or type(proof) is ControllerRecoveryProof and await self.journal.head()!=proof.journal_head):
             raise SnapshotError('controller_recovery_rebind_changed')
         self._authority(binding);object.__setattr__(proof,'_binding',binding)
         return proof
 
     async def promote(self,proof,binding,*,expected_token):
+        if type(proof) is not ControllerRecoveryProof:raise SnapshotError('replica_cannot_promote_writer')
         self._authority(binding);await self.verify_initialized(proof,proof.database,proof.identity)
         if await self.journal.head()!=proof.journal_head:raise SnapshotError('snapshot_pointer_tail_changed')
         data=encode({'codec':'rkb.verified-snapshot-pointer.v1','stream':self.journal.stream,
@@ -351,6 +374,22 @@ class PhysicalSnapshotRecovery:
                     or type(control['length']) is not int or not 0<control['length']<=self.limits.max_control_bytes):raise ValueError
         except (ValueError,TypeError,KeyError):raise SnapshotError('snapshot_manifest_invalid') from None
         return m,blob,boundary
+    def replica_outcome_known(self,command):
+        with self.history.spool.queue.connect(write=False) as db:
+            known=db.execute("SELECT apply_state FROM rkb_control_operations WHERE operation_key=?",
+                (command.operation_key,)).fetchone()
+        return known is not None and known[0] in ('APPLIED','REJECTED_PRECONDITION')
+
+    async def replica_head(self,head,base,sequence):
+        # ControlSpool seals exactly one canonical command per segment. Stop
+        # before an unknown writer outcome; no synthetic partial journal head.
+        from .recovery_journal import VerifiedHead
+        async for command,seal in self._tail(head,base,sequence):
+            if not self.replica_outcome_known(command):
+                previous,_=await self.journal.read_segment(seal.manifest)
+                return VerifiedHead(previous,'replica-read-only') if previous else None
+        return head
+
     async def _tail(self,head,base,sequence):
         # Validate the entire immutable ancestry before applying any command.
         # Retain only segment refs; replay one segment at a time, in journal order.
