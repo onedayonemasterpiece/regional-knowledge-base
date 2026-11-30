@@ -46,7 +46,9 @@ class Native:
     async def apply(self,b,handle,**kwargs):
         assert handle=='retained-native-session' and kwargs['command_bytes']==self.e.cmd.encode()
         assert kwargs['original_pg_writer']=='writer-1'
-        assert set(kwargs)=={'command_bytes','accepted','handler_sha256','original_pg_writer'}
+        assert set(kwargs)=={'command_bytes','accepted','handler_sha256','original_pg_writer'}|(
+            {'retained_rejection'} if getattr(self,'retained',False) else set())
+        if getattr(self,'retained',False):assert kwargs['retained_rejection']['outcome_b64']==base64.b64encode(b'exact synthetic committed native outcome').decode()
         self.events.append('apply');body=b'exact synthetic committed native outcome'
         c=self.e.cmd
         return dict(database_generation='db-source',operation_key=c.operation_key,sequence=c.sequence,
@@ -89,7 +91,8 @@ async def test_snapshot_capture_reports_archive_capacity(env,monkeypatch,caplog,
 
 
 @pytest.mark.asyncio
-async def test_snapshot_manifest_tail_remote_outcome_rollover_pointer_order(env,monkeypatch):
+@pytest.mark.parametrize('retained',[False,True])
+async def test_snapshot_manifest_tail_remote_outcome_rollover_pointer_order(env,monkeypatch,retained):
     pg=Pg();b=binding();history=verifier(env,pg,b,monkeypatch)
     await history.establish_genesis(b)
     blob=BlobRef(env.journal.prefix+'/snapshots/blobs/'+'a'*64,123,'a'*64,'"native-version-1"')
@@ -106,7 +109,15 @@ async def test_snapshot_manifest_tail_remote_outcome_rollover_pointer_order(env,
             ('old-accepted-job',env.cmd.person_id,'source-command:'+env.cmd.operation_key,'source_command','[]',
              json.dumps(old_identity),'pending',1.,1.,1))
     await env.spool.mark_apply_sent(env.cmd.operation_key)
-    monkeypatch.setitem(sys.modules,'regional_knowledge.kaggle_source_commands',SimpleNamespace(decode_receipt=decoder))
+    native.retained=retained
+    if retained:
+        from test_control_spool import receipt
+        original=receipt(env.cmd,status='rejected_precondition')
+        original=replace(original,outcome=b'exact synthetic committed native outcome',
+            outcome_sha256=sha(b'exact synthetic committed native outcome'))
+        await env.spool.record_apply(env.cmd.operation_key,original)
+    from regional_knowledge.kaggle_source_commands import receipt_wire
+    monkeypatch.setitem(sys.modules,'regional_knowledge.kaggle_source_commands',SimpleNamespace(decode_receipt=decoder,receipt_wire=receipt_wire))
     database=OwnedDatabase('VERIFIED_INITIALIZED', 'db-source', 'writer-2', '/kaggle/temp/restore/socket', 'rkb', ownership_evidence='synthetic-owned-restore')
     proof=await controller.recover(base, b, database=database, expected_versions=versions(), identity=('run', 'nonce', 'inc'), operation_key='recovery-1')
     assert native.events==['capture','prepare','apply','rollover-and-readiness']
