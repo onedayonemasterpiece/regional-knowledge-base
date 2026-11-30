@@ -105,9 +105,14 @@ async def test_only_exact_remote_accepted_source_enters_durable_queue(accepted):
 
 
 @pytest.mark.asyncio
-async def test_worker_uses_captured_proof_and_fixed_registry_without_encode(accepted,monkeypatch):
+@pytest.mark.parametrize('retained',[False,True])
+async def test_worker_uses_captured_proof_and_fixed_registry_without_encode(accepted,monkeypatch,retained):
     e=accepted;_,work,frame=await dispatch(e);calls=[]
     database=spec().database
+    original=native_receipt(e.command,e.handler)
+    body=json.loads(original.outcome);body['status']='rejected_precondition';body=canonical(body)
+    original=replace(original,status='rejected_precondition',outcome=body,outcome_sha256=digest(body))
+    options={'retained_rejection':receipt_wire(original)} if retained else {}
     @asynccontextmanager
     async def acquire():
         calls.append('acquire');yield object()
@@ -116,16 +121,20 @@ async def test_worker_uses_captured_proof_and_fixed_registry_without_encode(acce
         with pytest.raises(PermissionError):
             await kwargs['journal'].verify_accepted(kwargs['seal'],replace(e.command,logical_time='changed'))
         calls.append('apply')
-        return native_receipt(e.command,e.handler)
+        assert kwargs['retained_rejection']==(original if retained else None)
+        return original if retained else native_receipt(e.command,e.handler)
     monkeypatch.setattr('regional_knowledge.kaggle_source_commands.apply_accepted',apply)
     executor=WorkerSourceExecutor(acquire=acquire,registry=e.registry,database=database,
         run_id=e.s.run,launch_nonce=e.s.nonce,runtime_incarnation='incarnation-a')
-    receipt,_=decode_receipt(await executor(frame))
+    receipt,_=decode_receipt(await executor(frame,**options))
     assert receipt.command_sha256==digest(e.command.encode()) and calls==['acquire','apply']
     for changes in (dict(command_sha256='f'*64),dict(writer_generation='stale-writer'),
                     dict(handler_sha256='f'*64),dict(runtime_incarnation='forged'),dict(sql='DROP DATABASE rkb')):
         with pytest.raises((ValueError,PermissionError)):
-            await executor(frame|changes)
+            await executor(frame|changes,**options)
+    if retained:
+        with pytest.raises(PermissionError):
+            await executor(frame,retained_rejection=receipt_wire(native_receipt(e.command,e.handler)))
     assert calls==['acquire','apply']
 
 

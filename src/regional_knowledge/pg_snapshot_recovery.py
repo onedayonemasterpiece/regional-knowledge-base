@@ -173,9 +173,17 @@ class PhysicalSnapshotRecovery:
                     raise SnapshotError('snapshot_exact_acceptance_changed')
                 # Adapter reuses the existing claimed accepted-command DISPATCH;
                 # the worker receives this exact proof, never cloud credentials.
+                retained={}
+                with self.history.spool.queue.connect(write=False) as db:
+                    known=db.execute('SELECT 1 FROM rkb_control_operations WHERE operation_key=? AND apply_state=?',
+                        (command.operation_key,'REJECTED_PRECONDITION')).fetchone()
+                if known:
+                    from .kaggle_source_commands import receipt_wire
+                    original=await self.history.spool.get(command.operation_key)
+                    retained['retained_rejection']=receipt_wire(original.apply_receipt)
                 wire=await self.native.apply(binding,handle,command_bytes=command.encode(),
                     accepted={'manifest':seal.manifest.wire(),'command_hashes':list(seal.command_hashes)},
-                    handler_sha256=handler.fingerprint,original_pg_writer=manifest['writer_generation'])
+                    handler_sha256=handler.fingerprint,original_pg_writer=manifest['writer_generation'],**retained)
                 from .kaggle_source_commands import decode_receipt
                 receipt,_=decode_receipt(wire)
                 if ((receipt.database_generation,receipt.operation_key,receipt.sequence,receipt.command_sha256)

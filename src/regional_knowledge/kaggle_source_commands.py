@@ -213,7 +213,7 @@ class WorkerSourceExecutor:
         self.materializer=materializer
         self.identity=(run_id,launch_nonce,runtime_incarnation)
 
-    async def __call__(self,frame):
+    async def __call__(self,frame,*,retained_rejection=None):
         if (set(frame)!={'type','protocol_version','connection_generation','id','claim','kind','run_id',
                 'launch_nonce','runtime_incarnation','database_generation','writer_generation','command_sha256',
                 'handler_sha256','command_b64','accepted','compute_claim','dispatch_generation'}
@@ -234,9 +234,15 @@ class WorkerSourceExecutor:
         handler=self.registry.resolve(command)
         if frame.get('handler_sha256')!=handler.fingerprint:
             raise PermissionError('source registry binding mismatch')
+        if retained_rejection is not None:
+            retained_rejection,_=decode_receipt(retained_rejection)
+            if (retained_rejection.status!='rejected_precondition'
+                    or retained_rejection.database_generation!=self.database.database_generation
+                    or not verify_historical_receipt(command,handler.fingerprint,retained_rejection)):
+                raise PermissionError('restore rejection differs from exact accepted command')
         reject_reason=None
         reject_error=None
-        if command.schema_revision=='rkb-v4-sql001-014-v1' and command.route in ('source.materialize.v1','source.stage.seal.v1','source.batch.v1'):
+        if retained_rejection is None and command.schema_revision=='rkb-v4-sql001-014-v1' and command.route in ('source.materialize.v1','source.stage.seal.v1','source.batch.v1'):
             if self.materializer is None:raise ValueError('native source materializer unavailable')
             # Verify this captured authenticated accepted intent BEFORE private
             # candidate effects, then apply canonical outcome in its own tx.
@@ -304,7 +310,7 @@ class WorkerSourceExecutor:
                 async with self.acquire() as connection:
                     options=dict(journal=proof,seal=seal,command=command,
                         database_generation=self.database.database_generation,writer_generation=self.database.writer_generation,
-                        registry=self.registry,max_outcome_bytes=8192)
+                        registry=self.registry,max_outcome_bytes=8192,retained_rejection=retained_rejection)
                     try:
                         receipt=await apply_accepted(connection,**options,
                             **({'reject_reason':reject_reason,'reject_error':reject_error} if reject_reason is not None else {}))
