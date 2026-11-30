@@ -332,12 +332,14 @@ class TargetServiceStartup:
 
     def binding_current(self,binding,*,allow_draining=False):
         try:
-            return (not self.closed and type(binding) is TargetReadBinding
-                and (current_binding(self.config.queue,allow_draining=True)==binding if allow_draining
-                     else binding_is_current_reader(self.config.queue,binding))
-                and (not allow_draining and binding.run_id!=self.config.writer_generation
-                     or self.config.writer_current(database_generation=binding.database_generation,
-                        writer_generation=self.config.writer_generation)))
+            if self.closed or type(binding) is not TargetReadBinding:return False
+            with self.config.queue.connect(write=False) as db:
+                run=db.execute('SELECT role FROM runs WHERE id=?',(binding.run_id,)).fetchone()
+            if run is not None and run['role']=='reader':
+                return not allow_draining and binding_is_current_reader(self.config.queue,binding)
+            return (current_binding(self.config.queue,allow_draining=allow_draining)==binding
+                and self.config.writer_current(database_generation=binding.database_generation,
+                    writer_generation=self.config.writer_generation))
         except Exception:return False
 
     def command_binding_current(self,*,run_id,runtime_incarnation,connection_generation,
