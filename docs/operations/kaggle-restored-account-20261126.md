@@ -1098,3 +1098,44 @@ pages remain in the accepted journal. Final PR908 CI is still running; the
 release helper has not run. Native wait0121d6f8 is pending for02:39:00 Kaliningrad
 to inspect exact CI and deliver the compatible API fix. Pending is not a delivery
 guarantee.
+
+## 30 November, 03:04 Kaliningrad: deployed correction and snapshot reconnect fix
+
+PR908 exact full CI on both Python versions and envelope passed, merged as
+511aaa36. Compatible cda2a3ea/compiler72 is live in API463670 since02:52:56.
+Controller, runtime314 and PG were not restarted. Eighteen old publishing
+intents remain; provider mutations were0. Hagen still needs actual ordinary
+author correction and new pages; it remained at31/31 at02:58.
+
+Release preflight initially mistook abandoned pre-upload capture handles for
+active host waiters. Targeted logs and immutable jobs showed the single refresh
+owner had already failed with PermissionError and moved to later rejected
+captures, with no capture_upload for the old handle. The temporary release
+script now permits this evidenced abandoned pre-upload case. It preserves all
+handles and unknown packages; it does not abandon an active uploader.
+
+The underlying host bug is reproduced on actual queue/admission/WSS receipts:
+individual retained status jobs rebind on reconnect, but the outer pending
+snapshot loop keeps its old binding and fails on the next request. PR909 reuses
+the existing attachment refresh in that loop, keeping the same capture. Owned
+reconnect succeeds once, revoked authority and another runtime remain rejected.
+Production net+3/budget4; no new state, retry, queue, timer, SQL or worker code.
+
+Initial full CI46331087687 failed three minimal test doubles at4488PASS/42SKIP.
+The refined code leaves private page callbacks on their existing authorization
+path and updates the snapshot cadence fixture. The three failed cases plus the
+owned reconnect case and an integration cadence case passed. Final exact
+integration edd58dea/fullCI46332229679 is running; envelope46332229789 passed.
+Compatible65ab102c/compiler72 is prepared, not deployed.
+
+The second full interval01:41:30–02:57:38 Kaliningrad contains128 new complete
+physical pages over76.134 minutes:127 Launcher and1 dot,100.874 combined pages
+per hour. Launcher capacity stays5, with Schumann-to-Stein transition counted
+serially; Stein contributed21 new pages. All waits, pauses, delivery delays,
+host releases and capture delays are included. Earlier semantic corrections
+are excluded.31 of128 are in Saved609/base29166;97 remained in the accepted
+journal at the cut. This is not a causal speedup claim.
+
+Dot was explicitly asked to continue Wollenberg from32 without ending on an
+ack/report. It acknowledged continuation in the same working run. New pages
+after that acknowledgment still need readback. No second dot book was assigned.
