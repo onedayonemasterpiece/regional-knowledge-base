@@ -194,6 +194,9 @@ class RecoveryPhaseDispatch:
             if not isinstance(handle,str):raise SnapshotError('snapshot_io_receipt_invalid')
             async with asyncio.timeout(self.timeout):
                 while True:
+                    if page_read is None and not self.current(binding):
+                        if self.rebind_current is not None:self.rebind_current()
+                        binding=self._attachment_binding or binding
                     status=(await page_read(arguments,handle) if page_read is not None else
                         await self.request(binding,'snapshot_status',dict(handle=handle),
                             operation_key=sha(encode([operation_key,'status',uuid.uuid4().hex]))))

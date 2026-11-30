@@ -5,10 +5,61 @@ from dataclasses import replace
 from types import SimpleNamespace
 import pytest
 from regional_knowledge.kaggle_recovery_dispatch import RecoveryPhaseDispatch
+from regional_knowledge.kaggle_pg_snapshot_native import SnapshotError
 from regional_knowledge.kaggle_restore_startup import PreReadyRecoveryBinding,SourceRestoreCoordinator
-from test_bge_admission import state,auth,people
+from test_bge_admission import state,auth,people,release
 from test_kaggle_recovery_phases import database,response
 from test_kaggle_public_backend import target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('after',['valid','revoked','different_run'])
+async def test_pending_capture_status_loop_survives_only_owned_reconnect(state,after):
+    s=state;db=database()
+    old=PreReadyRecoveryBinding(s.run,'incarnation-a',s.generation,db.database_generation,db.writer_generation)
+    current=[old]
+    restorer=object.__new__(SourceRestoreCoordinator)
+    restorer.queue=s.q
+    restorer.startup=SimpleNamespace(schema_migrations=SimpleNamespace(resume_attachment=lambda:False))
+    restorer._observe=lambda:(current[0],s.nonce)
+    bridge=RecoveryPhaseDispatch(s.q,database=db,identity=(s.run,s.nonce,'incarnation-a'),
+        binding_current=lambda b:b is not None and b==current[0],timeout_seconds=8,
+        rebind_current=lambda:False if current[0] is None else restorer.resume_attachment())
+    restorer.dispatch=bridge
+    task=asyncio.create_task(bridge.request(old,'capture',dict(versions={},expected_sequence=0),operation_key='one-capture'))
+    phases=[]
+    async def reply(value):
+        async with asyncio.timeout(5):
+            while True:
+                if task.done():return await task
+                work=await s.a.next_channel_work(s.run,s.token,s.generation)
+                if work is not None:break
+                await asyncio.sleep(.001)
+        phases.append(work.document_payload['phase'])
+        s.a.mark_work_sent(work)
+        frame=dict(type='DISPATCH',protocol_version=2,connection_generation=s.generation,
+            **dict(work.document_payload),compute_claim=work.compute_claim,dispatch_generation=work.dispatch_generation)
+        await bridge.receive(response(s,frame,value),run_id=s.run,token=s.token,generation=s.generation)
+        await release(s,work)
+    try:
+        await reply(dict(status='pending',handle='retained-capture'))
+        await reply(dict(status='pending',handle='retained-capture'))
+        await asyncio.sleep(.01)
+        s.generation=s.q.attach_channel(s.run,s.token,s.nonce,'incarnation-a')['connection_generation']
+        current[0]=replace(old,connection_generation=s.generation)
+        s.q.heartbeat(s.run,s.token,ready=True,connection_generation=s.generation)
+        await s.a.resource_state(s.run,s.token,s.generation,runtime_incarnation='incarnation-a',state='idle')
+        if after!='valid':current[0]=None if after=='revoked' else replace(current[0],run_id='different-run')
+        if after=='valid':
+            await reply(dict(status='complete',value=dict(blob='same-capture')))
+            assert await task==dict(blob='same-capture')
+        else:
+            with pytest.raises(PermissionError if after=='revoked' else SnapshotError):await task
+        assert phases.count('capture')==1
+    finally:
+        if not task.done():task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+        await bridge.aclose()
 
 
 @pytest.mark.asyncio
