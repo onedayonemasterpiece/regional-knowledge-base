@@ -88,7 +88,7 @@ def test_search_evidence_and_exact_fetch_share_catalog_title_without_changing_lo
     assert thin.url == evidence.url == fetched.url == 'urn:rkb:passage:' + PASSAGE
     assert fetched.text == evidence.text == thin.text == row.text
     assert thin.incomplete is False and thin.next_id is None
-    assert thin.metadata['continuation_complete'] is True
+    assert all(hit.metadata['continuation_complete'] for hit in (thin, evidence, fetched))
     assert thin.metadata['source_provenance'] == row.metadata.source_provenance
     assert evidence.metadata.get('source_provenance') == row.metadata.source_provenance
     assert thin.metadata['source_revisions'] == fetched.metadata['source_revisions'] == [loc.source.model_dump()]
@@ -125,6 +125,9 @@ def test_inline_search_k3_marks_partial_and_exposes_exact_fetch_next_id():
     assert second['text'] == third['text'] == 'short'
     assert second['incomplete'] is False and second['next_id'] is None
     assert second['metadata']['continuation_complete'] is True
+    evidence = KaggleSourceBackend._render(search, evidence=True, attempt=ReadAttempt('c' * 32)).evidence
+    assert [hit.metadata['continuation_complete'] for hit in evidence] == [False, True, True]
+    assert evidence[0].metadata['next_id'] == first['next_id']
 
 
 def test_inline_search_without_continuation_keeps_incomplete_hit_and_other_results():
