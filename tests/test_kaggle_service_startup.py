@@ -465,6 +465,18 @@ async def test_ordinary_startup_refresh_never_reconstructs_geo_manifest(service)
 
 
 @pytest.mark.asyncio
+async def test_reader_retirement_never_requests_a_canonical_writer_checkpoint(tmp_path):
+    from regional_knowledge.bge_queue import BgeQueue
+    queue=BgeQueue(tmp_path/'reader-stop.sqlite',clock=lambda:100.)
+    with queue.connect() as db:
+        run=queue._new_run(db,100.)
+        db.execute("UPDATE runs SET role='reader' WHERE id=?",(run,))
+    fake=SimpleNamespace(dataset_checkpoints=object(),binding=None,restorer=None,
+        config=SimpleNamespace(queue=queue))
+    assert await TargetServiceStartup.before_planned_stop(fake,run,1) is None
+
+
+@pytest.mark.asyncio
 async def test_existing_planned_stop_waits_for_checkpoint_outcome_before_nine_hours(tmp_path,monkeypatch):
     from regional_knowledge.bge_queue import BgeQueue
     now=[100.]
