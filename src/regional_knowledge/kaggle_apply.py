@@ -361,7 +361,8 @@ async def apply_accepted(connection, *, journal: RecoveryJournal, seal: Accepted
                          writer_generation: str, registry: HandlerRegistry,
                          max_command_bytes: int = 1048576,
                          max_outcome_bytes: int = 1048576,
-                         reject_reason: str | None = None, reject_error: Exception | None = None) -> ApplyReceipt:
+                         reject_reason: str | None = None, reject_error: Exception | None = None,
+                         retained_rejection: ApplyReceipt | None = None) -> ApplyReceipt:
     """Verify remote acceptance before TX, then atomically apply a trusted PG handler.
 
     Functions and registry are trusted deployment artifacts. Both functions must
@@ -379,6 +380,12 @@ async def apply_accepted(connection, *, journal: RecoveryJournal, seal: Accepted
     if type(max_outcome_bytes) is not int or not 1 <= max_outcome_bytes <= 1048576:
         raise ValueError("outcome cap must be 1..1048576 bytes")
     command, encoded = _snapshot(command, max_command_bytes)
+    if retained_rejection is not None:
+        from .kaggle_source_commands import verify_historical_receipt
+        if (retained_rejection.status!='rejected_precondition'
+                or retained_rejection.database_generation!=database_generation
+                or not verify_historical_receipt(command,registry.resolve(command).fingerprint,retained_rejection)):
+            raise ApplyConflict('restore rejection differs from exact accepted command')
     async with _exclusive(connection):
         # Provider I/O happens with an idle connection and no PostgreSQL lock.
         command_hash = await journal.verify_accepted(seal, command)
@@ -427,7 +434,7 @@ async def apply_accepted(connection, *, journal: RecoveryJournal, seal: Accepted
                     # Only the trusted native source executor supplies this
                     # after content rejection or a confirmed rollback. Verify acceptance,
                     # writer, exact sequence and duplicate outcomes above.
-                    checked = ((False,) if reject_reason is not None else
+                    checked = ((False,) if reject_reason is not None or retained_rejection is not None else
                         await (await connection.execute(sql.SQL("SELECT ") + _call(handler.check), args)).fetchone())
                     if checked is None or type(checked[0]) is not bool:
                         raise ApplyConflict("precondition function must return one boolean")
@@ -450,6 +457,7 @@ async def apply_accepted(connection, *, journal: RecoveryJournal, seal: Accepted
                         "route": command.route, "logical_time": command.logical_time,
                         "before": before, "after": after, "handler_sha256": handler.fingerprint,
                         "result_b64": base64.b64encode(result).decode(), "result_sha256": _hash(result)})
+                    if retained_rejection is not None:outcome=retained_rejection.outcome
                     if len(outcome) > max_outcome_bytes:
                         raise ApplyLimit("canonical outcome exceeds byte budget")
                     digest = _hash(outcome)

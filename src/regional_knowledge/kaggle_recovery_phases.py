@@ -337,7 +337,8 @@ class WorkerRecoveryPhases:
             'apply':{'handle','command_b64','accepted','handler_sha256','original_pg_writer'},
             'finish':{'handle','expected_tail','final_head','control_b64','expected_schema_version'},
             'verify':{'reference'}}[phase]
-        if set(args)!=expected:raise SnapshotError('recovery_phase_arguments')
+        if set(args)!=expected and not (phase=='apply' and set(args)==expected|{'retained_rejection'}):
+            raise SnapshotError('recovery_phase_arguments')
         if phase=='capture':
             if self.snapshot_io is not None:
                 return self.snapshot_io.capture(key,binding,workspace=self.workspace(key,'capture'),**args)
@@ -405,7 +406,8 @@ class WorkerRecoveryPhases:
                 'run_id','launch_nonce','runtime_incarnation','database_generation','compute_claim','dispatch_generation')}
             inner.update(kind='source_command',writer_generation=args['original_pg_writer'],
                 command_b64=b64(command),command_sha256=sha(command),accepted=args['accepted'],handler_sha256=args['handler_sha256'])
-            return await self.factory.apply(session,inner)
+            return await self.factory.apply(session,inner,**(
+                {'retained_rejection':args['retained_rejection']} if 'retained_rejection' in args else {}))
         if phase=='finish':
             session=self._session(args,binding)
             cap=await self.factory.finish(session,expected_tail=args['expected_tail'],final_head=args['final_head'],

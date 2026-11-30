@@ -463,13 +463,16 @@ async def test_fresh_restore_rejection_keeps_original_journal_outcome(env, monke
     async with env['connection'].transaction():
         await env['connection'].execute('TRUNCATE rkb_v4.applied_ops')
         await env['connection'].execute('UPDATE rkb_v4.recovery_state SET applied_seq=0 WHERE singleton')
-    replayed = await apply(env, cmd, seal, reject_reason='native_source_sql_rolled_back',
-                           reject_error=ValueError('synthetic private input'))
+    # The old timeout does not recur on the restored database. The original
+    # rejection must win over today's successful precondition/effect.
+    replayed = await apply(env, cmd, seal, retained_rejection=original)
     assert not replayed.duplicate
     assert replayed.outcome == original.outcome
     await env['journal'].record_outcome(seal, command=cmd, database_generation=env['generation'],
                                       outcome=replayed.outcome, writer_generation='writer-1')
     assert await facts(env['connection']) == ((1, 's1', 'f1', 'e1'), 1, 0, [])
+    with pytest.raises(ApplyConflict,match='restore rejection differs'):
+        await apply(env, replace(cmd,logical_time='different'), seal, retained_rejection=original)
 
 
 @PG

@@ -599,10 +599,11 @@ class NativeSnapshotFactory:
                 or fields['applied_seq']<manifest['applied_sequence']):
             raise SnapshotError('native_restore_migrated_version_or_cursor')
 
-    async def apply(self,session,frame):
+    async def apply(self,session,frame,*,retained_rejection=None):
         if session not in self._sessions:raise SnapshotError('native_restore_session_unknown')
         self._current(session.binding)
-        receipt=await session.executor(frame)
+        receipt=await session.executor(frame,**(
+            {'retained_rejection':retained_rejection} if retained_rejection is not None else {}))
         item=(receipt['sequence'],receipt['command_sha256'],receipt['outcome_sha256'])
         expected=session.manifest['applied_sequence']+len(session.receipts)+1
         if item[0]<expected:
