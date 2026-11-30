@@ -381,3 +381,43 @@ async def test_sent_reader_unknown_compute_debt_survives_terminal_lane_prune(tar
         assert s.admission.status(reader)['state']=='busy'
     finally:
         s.auth.resolver.release(context)
+
+
+@pytest.mark.asyncio
+async def test_public_startup_status_reports_reader_sql_while_writer_is_off(target):
+    import json
+    from regional_knowledge.kaggle_protocol import SqlHealthRequest,decode_envelope
+    from regional_knowledge.kaggle_worker_query import KaggleWorkerQuery
+    from test_kaggle_health import Native
+    from test_kaggle_worker_query import pinned,forbidden_encode
+    s=target
+    ref=s.queue.request_startup()['startup_ref']
+    reader,token,generation=await attach_existing_reader(s)
+    await s.admission.resource_state(reader,token,generation,
+        runtime_incarnation='reader-incarnation',state='idle')
+    with s.queue.connect() as db:
+        db.execute("UPDATE runs SET status='expired',channel_active=0 WHERE id=?",(s.run,))
+        db.execute("UPDATE control SET current_run=NULL,startup_state='warming' WHERE id=1")
+    pending=asyncio.create_task(s.backend.startup_status(ref,s.principal))
+    work=None
+    for _ in range(150):
+        if pending.done():pytest.fail('status returned without a native reader health request')
+        work=await s.queue.next_channel_work(reader,token,generation)
+        if work is not None:break
+        await asyncio.sleep(.01)
+    if work is None:
+        pending.cancel()
+        await asyncio.gather(pending,return_exceptions=True)
+        pytest.fail('status waited for writer instead of probing the ready reader')
+    assert type(work.query) is SqlHealthRequest
+    s.admission.mark_work_sent(work)
+    native=Native()
+    wire=await KaggleWorkerQuery(acquire=native.acquire,tokenizer=pinned())(
+        json.loads(work.query.model_dump_json()),encode=forbidden_encode,lease_current=lambda:True)
+    assert await s.admission.finish_read(reader,token,generation,decode_envelope(json.dumps(wire).encode()))
+    await release(s,reader,token,generation,work)
+    result=await pending
+    assert result.status=='ready' and result.health['read_ready']
+    assert result.health['postgres']['sql_response']
+    with s.queue.connect(write=False) as db:
+        assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0] is None
