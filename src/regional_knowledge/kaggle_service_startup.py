@@ -593,6 +593,9 @@ class TargetServiceStartup:
         """
         checkpoint=self.dataset_checkpoints
         if checkpoint is None:return None
+        with self.config.queue.connect(write=False) as db:
+            run=db.execute('SELECT role FROM runs WHERE id=?',(run_id,)).fetchone()
+        if run is not None and run['role']=='reader':return None
         # During a normal successor rotation self.binding can already point
         # to the NEW run. Still await the exact existing old-run checkpoint
         # task; never use that old task to grant a new capture/promotion.

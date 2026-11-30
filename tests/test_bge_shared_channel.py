@@ -188,7 +188,7 @@ def test_query_result_does_not_wait_for_slow_recovery_receipt(peer, monkeypatch)
         finished.append(time.monotonic())
         return await finish_read(*args, **kwargs)
 
-    p.q._recovery_phases = SimpleNamespace(receive=slow_receive)
+    p.q._recovery_phases = SimpleNamespace(receive=slow_receive,identity=(p.run,'fixture-nonce','fixture-incarnation'))
     monkeypatch.setattr(p.a, 'finish_read', record_finish)
     with connect(p) as socket:
         generation = attach(p, socket)

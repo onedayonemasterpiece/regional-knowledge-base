@@ -188,6 +188,7 @@ async def test_private_retry_walks_existing_attempt_keys_across_requests_without
         return await original(*args)
     native.handler._render_original_page=fail_once
     bridge=object.__new__(RecoveryPhaseDispatch)
+    bridge.reader=False
     bridge.current=lambda binding:True;bridge.bind_attachment=lambda binding:None
     bridge.identity=('run','nonce','inc');bridge.timeout=2;bridge.queue=None  # No durable job may be admitted by this path.
     args=dict(handle=record['handle'],original_sha256=record['sha256'],index=0,cursor=dict(block=0,offset=0,text=0))
