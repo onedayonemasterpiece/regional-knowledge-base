@@ -98,3 +98,28 @@ def test_main_preserves_oserror_errno_and_source_site_without_error_payload(monk
     assert summary['error_file'] == Path(__file__).name
     assert summary['error_line'] == failing_transport.__code__.co_firstlineno + 1
     assert 'PRIVATE' not in raw and 'SECRET' not in raw
+
+
+def test_main_retains_suppressed_primary_pg_error_below_cleanup_failure(monkeypatch, tmp_path):
+    worker, path = configured_worker(monkeypatch, tmp_path)
+    class PgFailure(RuntimeError):
+        sqlstate = '25006'
+    primary = PgFailure('PRIVATE SQL token=SECRET')
+    def failing_transport(*args, **kwargs):
+        try:
+            try:
+                raise primary
+            except PgFailure:
+                raise ConnectionError('PRIVATE connection') from None
+        finally:
+            raise OSError(30, 'PRIVATE path token=SECRET')
+    monkeypatch.setattr(worker, 'run_wss_worker', failing_transport, raising=False)
+    with pytest.raises(OSError):
+        worker.main()
+    raw = path.read_text()
+    summary = json.loads(raw)
+    assert summary['error_errno'] == 30
+    assert [item['error_type'] for item in summary['error_chain']] == ['ConnectionError', 'PgFailure']
+    assert summary['error_chain'][-1]['sqlstate'] == '25006'
+    assert summary['error_chain'][-1]['error_file'] == Path(__file__).name
+    assert not any(secret in raw for secret in ('PRIVATE', 'SECRET', CONFIG['token'], CONFIG['channel']))
