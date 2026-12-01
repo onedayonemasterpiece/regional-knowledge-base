@@ -363,6 +363,11 @@ class BgeWssTransport:
                 pending = dict(job_id=job['id'], claim=job['claim'], receipt=receipt,
                     **{key:job[key] for key in ('run_id', 'launch_nonce', 'runtime_incarnation',
                         'compute_claim', 'dispatch_generation')})
+                refresh=getattr(self.prepared_runtime,'readiness_refresh',None)
+                if job['kind']=='recovery_phase' and refresh is not None:
+                    try:pending['runtime_readiness']=await refresh()
+                    except Exception as error:
+                        self._bootstrap_event('reader_frontier_observation_failed',error_type=type(error).__name__)
                 if len(json.dumps(pending, allow_nan=False).encode()) > (
                         130000 if job['kind'] == 'recovery_phase' else 15500):
                     raise ValueError('source command receipt bound')

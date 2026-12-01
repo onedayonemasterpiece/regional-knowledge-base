@@ -107,6 +107,8 @@ class BgeQueue:
             if 'provider_version' not in {row['name'] for row in db.execute('pragma table_info(runs)')}:
                 db.execute('alter table runs add column provider_version integer')
             columns={row['name'] for row in db.execute('pragma table_info(runs)')}
+            if 'role' not in columns:
+                db.execute("ALTER TABLE runs ADD COLUMN role TEXT NOT NULL DEFAULT 'writer' CHECK(role IN ('writer','reader'))")
             for name,definition in (
                 ('launch_nonce','text'),
                 ('runtime_incarnation','text'),
@@ -128,7 +130,7 @@ class BgeQueue:
     def _schema_current(self):
         try:
             with self.connect(write=False) as db:
-                db.execute('select id,status,token_hash,started,heartbeat,useful,ready_at,provider_ref,launch_state,diagnostics,provider_version,launch_nonce,runtime_incarnation,connection_generation,channel_active,attachment_conflict,bootstrap_finalized_at from runs limit 0')
+                db.execute('select id,status,token_hash,started,heartbeat,useful,ready_at,provider_ref,launch_state,diagnostics,provider_version,launch_nonce,runtime_incarnation,connection_generation,channel_active,attachment_conflict,bootstrap_finalized_at,role from runs limit 0')
                 if db.execute('select current_run,successor,startup_ref,startup_state,startup_failures from control where id=1').fetchone() is None:
                     return False
                 db.execute('select run_id,receipt_json from bge_provider_terminal_receipts limit 0')
@@ -169,6 +171,42 @@ class BgeQueue:
         with os.fdopen(fd,'w') as file:file.write(token)
         db.execute('insert into runs(id,status,token_hash,started,heartbeat,useful) values(?,?,?,?,?,?)',
                    (run_id,'starting',hashlib.sha256(token.encode()).hexdigest(),now,now,now))
+        return run_id
+
+    def recovery_dispatch(self, run_id):
+        """Existing maintenance owner selected by authenticated runtime, never by caller input."""
+        owner=self._recovery_phases
+        if owner is not None and owner.identity[0]==run_id:return owner
+        admission=self._shared_reads
+        lane=admission._reader_lanes.get(run_id) if admission is not None else None
+        return lane.recovery if lane is not None else None
+
+    def request_reader(self, *, provider_ref, expected):
+        """Trusted pool provisioning; readers never become a writer or rotation successor."""
+        from .kaggle_readiness import SearchRuntimeExpectation
+        if type(expected) is not SearchRuntimeExpectation or not isinstance(provider_ref,str) or provider_ref.count('/')!=1:
+            raise ValueError('configured reader target and typed runtime expectation required')
+        with self.connect() as db:
+            writer=db.execute("SELECT * FROM runs WHERE role='writer' AND ready_at IS NOT NULL ORDER BY rowid DESC LIMIT 1").fetchone()
+            baseline=self._runtime_row(db,writer['id']) if writer is not None else None
+            if baseline is None:raise ValueError('reader requires an existing verified database generation')
+            prior=self._runtime_expected(baseline)
+            if (expected.database_generation!=prior.database_generation or expected.schema_version!=prior.schema_version
+                    or any(expected.hashes[k]!=prior.hashes[k] for k in ('dependency','model','schema'))
+                    or expected.min_data_seq<prior.min_data_seq):
+                raise ValueError('reader must preserve the current database and executable contract')
+            existing=db.execute("SELECT id FROM runs WHERE role='reader' AND provider_ref=? AND status IN ('starting','ready','draining') AND NOT EXISTS (SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=runs.id)",(provider_ref,)).fetchone()
+            if existing is not None:return existing[0]
+            else:
+                readers=db.execute("SELECT count(*) FROM runs r WHERE role='reader' AND NOT EXISTS (SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=r.id)").fetchone()[0]
+                owners=self._provider_owner_ids(db)
+                terminals={r[0] for r in db.execute('SELECT run_id FROM bge_provider_terminal_receipts')}
+                if readers>=4 or len(owners-terminals)>=5:raise ValueError('five runtime capacity includes the sole writer')
+                run_id=self._new_run(db,self.clock())
+                db.execute("UPDATE runs SET role='reader',provider_ref=? WHERE id=?",(provider_ref,run_id))
+                _LOG.info('bge_reader_requested run_id=%s provider_ref=%s',run_id,provider_ref)
+        # The existing notebook composer installs immutable per-run hashes
+        # after its unique run/nonce/config bytes are known, before provider submission.
         return run_id
 
     @staticmethod
@@ -238,7 +276,7 @@ class BgeQueue:
     def _runtime_rest_until(db):
         # Keep the latest productive runtime even before its terminal proof arrives.
         row=db.execute("SELECT p.receipt_json FROM runs r LEFT JOIN bge_provider_terminal_receipts p "
-            "ON p.run_id=r.id WHERE r.ready_at IS NOT NULL ORDER BY r.rowid DESC LIMIT 1").fetchone()
+            "ON p.run_id=r.id WHERE r.role='writer' AND r.ready_at IS NOT NULL ORDER BY r.rowid DESC LIMIT 1").fetchone()
         return (json.loads(row[0])['observed_at']+REST_SECONDS if row[0] else math.inf) if row else 0
 
     def _ensure(self, db, now, *, useful=True):
@@ -259,21 +297,22 @@ class BgeQueue:
         return run_id
 
     def record_request_activity(self):
-        """User intent renews useful-idle time; liveness and max age stay fenced."""
-        # Useful-idle precision is one minute; ordinary reads must not queue
-        # behind a SQLite writer just to renew the same activity timestamp.
+        """Renew serving demand; a search replica never renews the import writer lease."""
         now=self.clock()
+        scope="role='reader' AND status IN ('starting','ready','draining')"
         with self.connect(write=False) as db:
-            current=db.execute("SELECT useful FROM runs WHERE id=(SELECT current_run FROM control WHERE id=1) "
-                "AND status IN ('starting','ready','draining')").fetchone()
+            current=db.execute('SELECT min(useful) FROM runs WHERE '+scope).fetchone()[0]
+            if current is None:
+                scope="id=(SELECT current_run FROM control WHERE id=1) AND status IN ('starting','ready','draining')"
+                current=db.execute('SELECT useful FROM runs WHERE '+scope).fetchone()
+                current=current[0] if current is not None else None
         if current is None:return False
-        if now-current['useful']<60:return True
+        if now-current<60:return True
         started=time.monotonic()
         with self.connect() as db:
             acquired=time.monotonic()
-            row=db.execute("UPDATE runs SET useful=? WHERE id=(SELECT current_run FROM control WHERE id=1) "
-                "AND status IN ('starting','ready','draining')",(self.clock(),))
-            recorded=row.rowcount==1
+            row=db.execute('UPDATE runs SET useful=? WHERE '+scope,(self.clock(),))
+            recorded=row.rowcount>0
         logging.getLogger('regional_knowledge.reads').info('bge_request_activity state=recorded connect_begin_ms=%.3f transaction_ms=%.3f',
             (acquired-started)*1000,(time.monotonic()-acquired)*1000)
         return recorded
@@ -362,7 +401,9 @@ class BgeQueue:
         with self.connect() as db:
             control=db.execute('select current_run,startup_state from control where id=1').fetchone()
             run=db.execute('select * from runs where id=?',(run_id,)).fetchone()
-            if (control['current_run']!=run_id or not run or run['status']!='ready'
+            runtime=self._runtime_row(db,run_id) if run else None
+            replica=run is not None and run['role']=='reader' and runtime is not None and runtime['accepted_generation']==run['connection_generation']
+            if (control['current_run']!=run_id and not replica or not run or run['status']!='ready'
                     or self._run_expired(run,self.clock()) or not run['channel_active']):
                 return False
             if control['startup_state']=='pending':
@@ -847,6 +888,12 @@ class BgeQueue:
             if generation is None:raise StaleAttachment('channel generation required')
             if self._run_expired(run,self.clock()):raise RevokedRun('stale BGE worker')
             owner=db.execute('select run_id,incarnation from bge_shared_admission where id=1').fetchone()
+            current=db.execute('select current_run from control where id=1').fetchone()
+            # One persistent resource/writer owner remains global. A distinct
+            # already-authenticated read worker gets only an ephemeral read slot;
+            # it never binds this owner or claims a durable document command.
+            writer_slot=(current is not None and current['current_run']==run_id
+                         or owner['run_id']==run_id)
             # One index seek per registered canonical actor. A legacy actor's
             # arbitrarily long pending tail cannot hide another actor's head.
             # No done journal or untrusted actor enumeration is necessary.
@@ -861,7 +908,7 @@ class BgeQueue:
                 for job_id in editorial_documents:
                     row=db.execute("select * from jobs where id=? and kind='document' and state='pending'",(job_id,)).fetchone()
                     if row is not None and row['id'] not in seen:rows.append(dict(row))
-            if self._recovery_phases is not None:
+            if self.recovery_dispatch(run_id) is not None:
                 row=db.execute("select * from jobs where state='pending' and kind='recovery_phase' and actor=? order by created,id limit 1",
                     ('maintenance:'+run_id,)).fetchone()
                 if row is not None:rows.append(dict(row))
@@ -869,7 +916,9 @@ class BgeQueue:
             resumed=db.execute("select * from jobs where state='claimed' and kind in ('document','source_command','recovery_phase') and run_id=? and lease_until>? limit 1",(run_id,self.clock())).fetchone()
             runtime=self._runtime_row(db,run_id)
             projected={**dict(run),'runtime_required':runtime is not None,
-                       'runtime_verified':runtime is not None and runtime['accepted_generation']==generation}
+                       'runtime_verified':runtime is not None and runtime['accepted_generation']==generation,
+                       'writer_slot':bool(writer_slot and run['role']=='writer'),
+                       'reader_slot':run['role']=='reader'}
             return projected,dict(owner),rows,dict(resumed) if resumed else None
 
     def _admission_bind(self, run_id, token, generation, incarnation):
@@ -895,7 +944,8 @@ class BgeQueue:
             if not job or job['kind'] not in ('document','source_command','recovery_phase'):return None
             maintenance=job['kind']=='recovery_phase'
             if maintenance:
-                if self._recovery_phases is None or not self._recovery_phases.eligible(job,run,generation):return None
+                dispatch=self.recovery_dispatch(run_id)
+                if dispatch is None or not dispatch.eligible(job,run,generation):return None
             elif run['status']!='ready' or run['provider_version'] is None:return None
             if job['kind']=='source_command' and self._source_commands is None:return None
             if job['state']=='claimed' and job['run_id']==run_id and job['lease_until']>now:
@@ -1054,8 +1104,18 @@ class BgeQueue:
             if self._run_expired(run, now) and not idle_due:
                 return False
             current = db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
+            if run['role']=='reader' and not idle_due and run['status']!='draining' and now-run['started']<9*3600:
+                return False
             if not idle_due and current == run_id and run['status']!='draining' and now - run['started'] < 9 * 3600:
                 return False
+            if run['role']=='writer' and current==run_id and not idle_due and now-run['started']<9*3600:
+                readers=db.execute("SELECT 1 FROM runs r WHERE role='reader' AND NOT EXISTS "
+                    "(SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=r.id) LIMIT 1").fetchone()
+                if readers is not None:
+                    from .kaggle_public_backend import verified_read_bindings,TargetUnavailable
+                    try:
+                        if not any(b.run_id!=run_id for b in verified_read_bindings(self)):return False
+                    except TargetUnavailable:return False
             if pending(db, run_id):
                 return False
             unclaimed=db.execute(
@@ -1119,6 +1179,14 @@ class BgeQueue:
                 db.execute("update control set startup_state='pending' where id=1")
                 _LOG.info('bge_rotation_drain requested run_id=%s provider_version=%s',
                           current['id'],current['provider_version'])
+            readers=db.execute("SELECT * FROM runs r WHERE role='reader' AND NOT EXISTS "
+                "(SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=r.id) ORDER BY started,id").fetchall()
+            if (sum(r['status']=='ready' and r['channel_active'] for r in readers)>=2
+                    and not any(r['status'] in ('starting','draining') for r in readers)):
+                old=next((r for r in readers if r['status']=='ready' and now-r['started']>=6*3600),None)
+                if old is not None:
+                    db.execute("UPDATE runs SET status='draining' WHERE id=?",(old['id'],))
+                    _LOG.info('bge_reader_rotation requested run_id=%s provider_version=%s',old['id'],old['provider_version'])
             # An attached drain retains its checkpoint/STOP channel. A detached
             # dispatched run retains capacity until exact provider terminal proof.
             draining=db.execute("select id from runs where status='draining' and channel_active=0 and launch_state not in ('dispatching','dispatched') and not exists(select 1 from jobs where jobs.run_id=runs.id and state='claimed')").fetchall()
@@ -1145,7 +1213,7 @@ class BgeQueue:
             if retired:_LOG.info('bge_terminal_read_results_retired count=%s',retired)
             return [dict(row) for row in db.execute('select id,status,launch_state,provider_ref,provider_version from runs').fetchall()]
 
-    def provider_reconciliation_page(self, *, limit=2):
+    def provider_reconciliation_page(self, *, limit=2, owned_only=False):
         """Explicit diagnostic history sweep; not an automatic launch prerequisite.
 
         Durable keyset cursor: one unknown row cannot starve old reservations.
@@ -1158,9 +1226,11 @@ class BgeQueue:
         with self.connect() as db:
             state=db.execute('select * from bge_provider_reconciliation where id=1').fetchone()
             if self.clock()<state['next_cycle']:return []
-            rows=db.execute("""select rowid as _cursor,* from runs where rowid>?
-                and launch_state in ('dispatching','dispatched') order by rowid limit ?""",
-                (state['cursor'],limit)).fetchall()
+            owners=self._provider_owner_ids(db) if owned_only else None
+            scope=' AND id IN ('+','.join('?' for _ in owners)+')' if owners else (' AND 0' if owned_only else '')
+            rows=db.execute("select rowid as _cursor,* from runs where rowid>?"+scope+
+                " and launch_state in ('dispatching','dispatched') order by rowid limit ?",
+                (state['cursor'],*(owners or ()),limit)).fetchall()
             if not rows:
                 db.execute('update bge_provider_reconciliation set cursor=0,next_cycle=? where id=1',
                            (self.clock()+30,))
@@ -1266,6 +1336,7 @@ class BgeQueue:
     def _provider_owner_ids(db):
         control=db.execute('select current_run,successor from control where id=1').fetchone()
         owners={value for value in control if value is not None}
+        owners.update(r[0] for r in db.execute("SELECT r.id FROM runs r WHERE role='reader' AND NOT EXISTS (SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=r.id)"))
         if db.execute("select 1 from sqlite_master where type='table' and name='bge_shared_admission'").fetchone():
             owners.update(r[0] for r in db.execute('select run_id from bge_shared_admission where run_id is not null'))
         if db.execute("select 1 from sqlite_master where type='table' and name='rkb_writer_control'").fetchone():
@@ -1281,11 +1352,14 @@ class BgeQueue:
         with self.connect() as db:
             row=db.execute('select * from runs where id=?',(run_id,)).fetchone()
             if not row or row['status']!='starting' or row['launch_state']!='pending':return None
-            if self.clock()<self._runtime_rest_until(db):return None
+            if row['role']=='writer' and self.clock()<self._runtime_rest_until(db):return None
             # The current request is claimed once. Historical run rows retain
             # their original outcomes but do not reserve new development work.
             control=db.execute('select current_run,successor from control where id=1').fetchone()
-            if run_id not in tuple(control):return None
+            if row['role']=='reader':
+                if run_id in tuple(control):return None
+                if provider_ref is not None and provider_ref!=row['provider_ref']:raise ValueError('reader target differs')
+            elif run_id not in tuple(control):return None
             # Claim once. An ambiguous provider response is reconciled by its
             # stable notebook slug, never retried as an unknown second launch.
             db.execute("update runs set launch_state='dispatching',provider_ref=coalesce(provider_ref,?),started=? where id=?",(provider_ref,self.clock(),run_id))

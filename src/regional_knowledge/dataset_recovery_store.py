@@ -313,12 +313,15 @@ class DatasetRecoveryStore:
 
 
 class DatasetSnapshotTransport:
-    def __init__(self,store):
+    def __init__(self,store,*,checkpoint=None):
         if type(store) is not DatasetRecoveryStore:raise TypeError('versioned Dataset recovery store required')
         self.store=store
+        self.checkpoint=checkpoint or store.checkpoint
+        if type(self.checkpoint) is not DatasetCheckpoint or self.checkpoint.database_generation!=store.checkpoint.database_generation:
+            raise TypeError('same database checkpoint required')
 
     def matches(self,blob):
-        pin=self.store.checkpoint.archive
+        pin=self.checkpoint.archive
         return (blob.key.rsplit('/',1)[-1],blob.size,blob.sha256)==(pin.name,pin.size,pin.sha256)
 
     async def verify(self,blob):

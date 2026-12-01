@@ -41,6 +41,7 @@ async def test_page_render_delivered_within_existing_two_second_poll_interval(mo
             return dict(result=dict(value=value))
 
     bridge = object.__new__(RecoveryPhaseDispatch)
+    bridge.reader = False
     bridge.queue = Queue()
     bridge.identity = ("run", "nonce", "incarnation")
     bridge.database = SimpleNamespace(database_generation="db", writer_generation="writer")
@@ -86,6 +87,7 @@ async def test_completed_page_reconciliation_uses_result_without_rewaiting(monke
             return dict(result=dict(value=value))
 
     bridge=object.__new__(RecoveryPhaseDispatch)
+    bridge.reader=False
     bridge.queue=Queue();bridge.identity=("run","nonce","incarnation")
     bridge.database=SimpleNamespace(database_generation="db",writer_generation="writer")
     bridge.timeout=40;bridge._bindings={}

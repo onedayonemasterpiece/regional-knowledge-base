@@ -13,7 +13,7 @@ import time
 
 from .kaggle_database_probe import HEALTH_SQL, _health_budget as _budget, probe_sql_health
 
-from .kaggle_public_backend import TargetReadBinding, TargetUnavailable, current_binding
+from .kaggle_public_backend import TargetReadBinding, TargetUnavailable, select_read_binding, binding_is_current_reader
 
 @dataclass(frozen=True)
 class DatabaseHealth:
@@ -80,11 +80,13 @@ def _verified_saved_seq(queue,binding):
 
 def _control_snapshot(queue):
     """Never queue.status(): that API can perform maintenance and allocate work."""
+    try:binding=select_read_binding(queue)
+    except TargetUnavailable:binding=None
     with queue.connect(write=False) as db:
         control = db.execute('SELECT current_run,startup_state FROM control WHERE id=1').fetchone()
         run = db.execute('''SELECT id,status,launch_state,provider_ref,provider_version,
             runtime_incarnation,connection_generation,channel_active,attachment_conflict,heartbeat
-            FROM runs WHERE id=?''', (control['current_run'],)).fetchone() if control else None
+            FROM runs WHERE id=?''', (binding.run_id if binding is not None else control['current_run'],)).fetchone() if control else None
         startup_state = control['startup_state'] if control else None
         notebook = ({key: run[key] for key in
                      ('status', 'launch_state', 'provider_version', 'connection_generation')}
@@ -93,10 +95,7 @@ def _control_snapshot(queue):
         if run:
             age = queue.clock() - run['heartbeat']
             notebook['heartbeat_age_seconds'] = round(max(0, age), 3) if math.isfinite(age) and age >= -5 else None
-    try:
-        binding = current_binding(queue) if notebook.get('heartbeat_age_seconds') is not None else None
-    except TargetUnavailable:
-        binding = None
+    if notebook.get('heartbeat_age_seconds') is None:binding=None
     return startup_state, notebook, binding
 
 
@@ -124,7 +123,7 @@ async def collect_health(*, queue, native_probe, controller_state='unknown', tim
                 observed = await native_probe(binding)
                 if type(observed) is not DatabaseHealth or observed.binding != binding:
                     output['reason'] = 'pg_response_binding_mismatch'
-                elif await asyncio.to_thread(current_binding, queue) != binding:
+                elif not await asyncio.to_thread(binding_is_current_reader, queue, binding):
                     output['reason'] = 'attachment_changed'
                 else:
                     postgres=observed.wire()
@@ -160,11 +159,7 @@ def heartbeat_health(queue):
     with queue.connect(write=False) as db:
         row = queue._runtime_row(db, binding.run_id)
     observed = json.loads(row['observed_json']) if row is not None and row['observed_json'] else {}
-    try:
-        current = current_binding(queue)
-    except TargetUnavailable:
-        current = None
-    if (current != binding or row is None
+    if (not binding_is_current_reader(queue,binding) or row is None
             or row['accepted_generation'] != binding.connection_generation
             or observed.get('database_generation') != binding.database_generation):
         health['reason'] = 'attachment_changed'

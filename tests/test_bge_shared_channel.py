@@ -20,6 +20,51 @@ from test_participants import people
 from test_read_authority import auth, issue
 
 
+def test_independent_reader_cancel_uses_its_authenticated_channel_and_release(peer):
+    from test_bge_runtime_readiness import expected, observation
+    from test_multi_reader_admission_20261022 import attach_existing_reader
+    from test_bge_admission import query
+    p=peer
+    p.q.expect_search_runtime(p.run,expected())
+    with connect(p) as writer:
+        writer_generation=attach(p,writer)
+        send(writer,writer_generation,'RESOURCE_STATE',state='idle')
+        send(writer,writer_generation,'READY',space=SPACE,model_revision=REVISION,
+             runtime_readiness=observation())
+        assert writer.receive_json()['status']=='ready'
+        reader,token,_=p.client.portal.call(attach_existing_reader,SimpleNamespace(queue=p.q))
+        with p.q.connect(write=False) as db:
+            nonce=db.execute('SELECT launch_nonce FROM runs WHERE id=?',(reader,)).fetchone()[0]
+        with p.client.websocket_connect('/bge-worker/channel',
+                headers={'Authorization':'Bearer '+token}) as socket:
+            socket.send_json(dict(type='ATTACH',protocol_version=2,run_id=reader,
+                launch_nonce=nonce,runtime_incarnation='reader-incarnation'))
+            generation=socket.receive_json()['connection_generation']
+            send(socket,generation,'RESOURCE_STATE',state='idle')
+            send(socket,generation,'READY',space=SPACE,model_revision=REVISION,
+                 runtime_readiness=observation())
+            reply=socket.receive_json()
+            if reply['type']=='RESOURCE_PROBE':
+                send(socket,generation,'RESOURCE_STATE',state='idle',probe_nonce=reply['probe_nonce'])
+                reply=socket.receive_json()
+            assert reply['type']=='READY_ACK' and reply['status']=='ready'
+            async def begin_reader():
+                return await p.a.begin_read(p.context,query(p.context,'independent-cancel',generation,min_seq=5),
+                    dialog_ref='independent-reader',deadline=time.monotonic()+1.9,run_id=reader)
+            ticket=p.client.portal.call(begin_reader)
+            frame=receive_expected(socket,'QUERY')
+            p.client.portal.call(p.a.cancel_read,ticket)
+            cancellation=receive_expected(socket,'CANCEL_QUERY')
+            assert cancellation['request_id']==frame['request_id']
+            assert cancellation['connection_generation']==generation
+            assert p.client.portal.call(p.a.status,reader)['state']=='busy'
+            release(socket,generation,frame)
+            heartbeat(socket,generation)
+            assert p.client.portal.call(p.a.status,reader)['state']=='idle'
+            with p.q.connect(write=False) as db:
+                assert db.execute('SELECT run_id FROM bge_shared_admission WHERE id=1').fetchone()[0]==p.run
+
+
 @pytest.fixture
 def peer(auth, tmp_path):
     queue = BgeQueue(tmp_path / 'channel.sqlite')
@@ -143,7 +188,7 @@ def test_query_result_does_not_wait_for_slow_recovery_receipt(peer, monkeypatch)
         finished.append(time.monotonic())
         return await finish_read(*args, **kwargs)
 
-    p.q._recovery_phases = SimpleNamespace(receive=slow_receive)
+    p.q._recovery_phases = SimpleNamespace(receive=slow_receive,identity=(p.run,'fixture-nonce','fixture-incarnation'))
     monkeypatch.setattr(p.a, 'finish_read', record_finish)
     with connect(p) as socket:
         generation = attach(p, socket)

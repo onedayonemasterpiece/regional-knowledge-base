@@ -18,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from .bge_queue import BgeQueue
 from .control_spool import ControlSpool
-from .kaggle_public_backend import KaggleSourceBackend, TargetReadBinding, TargetUnavailable, current_binding
+from .kaggle_public_backend import KaggleSourceBackend, TargetReadBinding, TargetUnavailable, current_binding, binding_is_current_reader
 from .kaggle_source_commands import AcceptedSourceDispatch
 from .oauth_provider import RegionalOAuthProvider
 from .participants import Participants
@@ -197,6 +197,7 @@ class TargetServiceStartup:
         self.authority,self.admission=authority,admission
         self.binding=self.coverage=None
         self.running=False;self.closed=False;self._maintenance=None
+        self.reader_pool=None;self._reader_maintenance=None
         self.restart_requested=False
         self.gate=SourceReadGate(authority,config.spool,binding_current=self.binding_current)
         self.backend=_SourceBackend(worker_queue=config.queue,read_authority=authority,
@@ -332,8 +333,12 @@ class TargetServiceStartup:
 
     def binding_current(self,binding,*,allow_draining=False):
         try:
-            return (not self.closed and type(binding) is TargetReadBinding
-                and current_binding(self.config.queue,allow_draining=allow_draining)==binding
+            if self.closed or type(binding) is not TargetReadBinding:return False
+            with self.config.queue.connect(write=False) as db:
+                run=db.execute('SELECT role FROM runs WHERE id=?',(binding.run_id,)).fetchone()
+            if run is not None and run['role']=='reader':
+                return not allow_draining and binding_is_current_reader(self.config.queue,binding)
+            return (current_binding(self.config.queue,allow_draining=allow_draining)==binding
                 and self.config.writer_current(database_generation=binding.database_generation,
                     writer_generation=self.config.writer_generation))
         except Exception:return False
@@ -378,7 +383,8 @@ class TargetServiceStartup:
                 checkpoint.control.sha256,checkpoint.control.size,checkpoint.base_sequence)
             control=json.loads(await spool.journal._verified(ref,self.restorer.physical.limits.max_control_bytes))
         if binding!=self.binding:
-            self.gate.invalidate()
+            if self.binding is not None:self.gate.invalidate(run_id=self.binding.run_id)
+            else:self.config.spool.invalidate_source_history()
             if self.geo_gate is not None:self.geo_gate.invalidate()
             self.case_gate.invalidate()
         self.binding=binding
@@ -520,7 +526,8 @@ class TargetServiceStartup:
                 changed=binding!=self.binding
                 self.coverage=None
                 if changed:
-                    self.gate.invalidate()
+                    if self.binding is not None:self.gate.invalidate(run_id=self.binding.run_id)
+                    else:self.config.spool.invalidate_source_history()
                     if self.geo_gate is not None:self.geo_gate.invalidate()
                     self.case_gate.invalidate()
                 self.binding=binding
@@ -586,6 +593,9 @@ class TargetServiceStartup:
         """
         checkpoint=self.dataset_checkpoints
         if checkpoint is None:return None
+        with self.config.queue.connect(write=False) as db:
+            run=db.execute('SELECT role FROM runs WHERE id=?',(run_id,)).fetchone()
+        if run is not None and run['role']=='reader':return None
         # During a normal successor rotation self.binding can already point
         # to the NEW run. Still await the exact existing old-run checkpoint
         # task; never use that old task to grant a new capture/promotion.
@@ -633,6 +643,10 @@ class TargetServiceStartup:
         try:
             if self.restorer is None:await self.refresh()
             self._maintenance=asyncio.create_task(self._maintain(initial=self.restorer is not None),name='rkb-source-history-maintenance')
+            if self.config.source_restore is not None and self.config.source_restore.dataset_checkpoint is not None:
+                from .kaggle_search_readers import SearchReaders
+                self.reader_pool=SearchReaders(self)
+                self._reader_maintenance=asyncio.create_task(self.reader_pool.maintain(),name='rkb-search-replicas')
             yield self
         finally:
             # Cooperative shutdown still requests the existing forced
@@ -654,6 +668,10 @@ class TargetServiceStartup:
                 self._maintenance.cancel()
                 try:await self._maintenance
                 except asyncio.CancelledError:pass
+            if self._reader_maintenance is not None:
+                self._reader_maintenance.cancel()
+                await asyncio.gather(self._reader_maintenance,return_exceptions=True)
+                await self.reader_pool.aclose()
             if self.dataset_checkpoints is not None:await self.dataset_checkpoints.aclose()
             await self.schema_migrations.aclose()
             if self.geo_installer is not None:await self.geo_installer.aclose()
