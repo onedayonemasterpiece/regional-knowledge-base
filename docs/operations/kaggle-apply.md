@@ -143,7 +143,11 @@ bounded to 128 entries per mapping and finite string sizes; sequence fits positi
 PG bigint. The registry has at most 64 semantic handlers. Function definitions
 are bounded to 128 KiB; function result transfer and final canonical outcome have
 byte limits. Oversized results roll the transaction back. Lock wait is bounded
-to one second and each statement to two seconds. Handler code must remain bounded
+to one second and ordinary statements to two seconds. Atomic source activation
+and source batch projection use the existing 60-second bulk statement budget:
+each batch inserts passage/story HNSW rows and can exceed two seconds even when
+valid. This does not change search deadlines or immutable rejection receipts.
+Handler code must remain bounded
 and must not introduce a separate work/admission loop.
 
 Focused tests use only the existing strictly verified synthetic PG17/pgvector

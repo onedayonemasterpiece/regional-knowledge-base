@@ -397,8 +397,8 @@ async def apply_accepted(connection, *, journal: RecoveryJournal, seal: Accepted
             async with connection.transaction():
                 stage = 'settings'
                 await _settings(connection)
-                if command.route == 'source.activate.v1':
-                    # One atomic whole-book projection is a bounded bulk write.
+                if command.route in ('source.activate.v1', 'source.batch.v1'):
+                    # Both source projections atomically insert text/story HNSW rows.
                     # Lock waits and ordinary commands retain their small limits.
                     await connection.execute("SELECT set_config('statement_timeout','60000ms',true)")
                 stage = 'writer_state'
