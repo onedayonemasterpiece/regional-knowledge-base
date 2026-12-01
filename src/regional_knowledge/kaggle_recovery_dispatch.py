@@ -102,9 +102,10 @@ class RecoveryPhaseDispatch:
                 AND json_valid(identity) AND json_valid(result)
                 AND json_extract(identity,'$.phase')='snapshot_status'
                 AND json_extract(identity,'$.arguments.handle')=?
-                AND json_extract(result,'$.value.status')='complete'
-                AND json_type(result,'$.value.value')='object'
-                AND json_extract(result,'$.value.value.error') IS NULL""",('maintenance:'+self.identity[0],handle)).fetchone()
+                AND (json_extract(result,'$.value.status')='rejected' OR
+                    (json_extract(result,'$.value.status')='complete'
+                     AND json_type(result,'$.value.value')='object'
+                     AND json_extract(result,'$.value.value.error') IS NULL))""",('maintenance:'+self.identity[0],handle)).fetchone()
             if row is None:return None
             run=db.execute('SELECT * FROM runs WHERE id=?',(self.identity[0],)).fetchone()
         if run is not None and self.eligible(row,run,getattr(binding,'connection_generation',None)):
@@ -198,7 +199,7 @@ class RecoveryPhaseDispatch:
                         if self.rebind_current is not None:self.rebind_current()
                         binding=self._attachment_binding or binding
                     status=(await page_read(arguments,handle) if page_read is not None else
-                        await self.request(binding,'snapshot_status',dict(handle=handle),
+                        self._completed_status(binding,handle) or await self.request(binding,'snapshot_status',dict(handle=handle),
                             operation_key=sha(encode([operation_key,'status',uuid.uuid4().hex]))))
                     if status.get('status')=='complete':return status['value']
                     if page_read is None and status.get('status')=='upload_required':

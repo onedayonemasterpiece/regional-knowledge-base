@@ -977,3 +977,30 @@ async def test_completed_background_page_error_uses_existing_retry_chain(state):
             assert db.execute('SELECT result FROM jobs WHERE id=?',(job,)).fetchone()[0]==json.dumps(receipt)
     finally:
         task.cancel();await asyncio.gather(task,return_exceptions=True);await bridge.aclose()
+
+@pytest.mark.asyncio
+async def test_rejected_snapshot_receipt_stops_repolling_same_native_handle(state):
+    s=state;dbspec=database();handle='failed-native-capture';args={'handle':handle}
+    bridge=RecoveryPhaseDispatch(s.q,database=dbspec,identity=(s.run,s.nonce,'incarnation-a'),
+        binding_current=lambda binding:binding is s)
+    bridge.bind_attachment(s)
+    request_hash=sha(encode(dict(phase='snapshot_status',arguments=args)))
+    identity=dict(phase='snapshot_status',arguments=args,operation_key='terminal-status',
+        request_sha256=request_hash,database_generation=dbspec.database_generation,
+        writer_generation=dbspec.writer_generation,run_id=s.run,launch_nonce=s.nonce,
+        runtime_incarnation='incarnation-a')
+    job,_=bridge._enqueue(identity)
+    receipt=dict(phase='snapshot_status',request_sha256=request_hash,
+        value=dict(status='rejected',reason='snapshot_io_rejected'))
+    with s.q.connect() as db:
+        db.execute("UPDATE jobs SET state='done',result=? WHERE id=?",(json.dumps(receipt),job))
+    async def no_second_request(*args,**kwargs):
+        pytest.fail('a terminal snapshot receipt must not cause another native status RPC')
+    bridge.request=no_second_request
+    try:
+        for _ in range(2):
+            with pytest.raises(SnapshotError,match='snapshot_io_pending_reconciliation'):
+                await bridge._resolve_io(s,'capture',{},'same-capture',dict(status='pending',handle=handle))
+        with s.q.connect(write=False) as db:
+            assert db.execute('SELECT result FROM jobs WHERE id=?',(job,)).fetchone()[0]==json.dumps(receipt)
+    finally:await bridge.aclose()
