@@ -130,7 +130,8 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
     p.q.clock=lambda:0.
     p.binding=NS(run_id='run',runtime_incarnation='inc',writer_generation='writer')
     with p.q.connect() as db:
-        db.execute("CREATE TABLE runs(id TEXT,started REAL,status TEXT NOT NULL DEFAULT 'ready')")
+        db.execute("CREATE TABLE runs(id TEXT,started REAL,status TEXT NOT NULL DEFAULT 'ready',"
+            "role TEXT NOT NULL DEFAULT 'writer' CHECK(role IN ('writer','reader')))")
         db.execute("INSERT INTO runs(id,started,status) VALUES('run',0,'ready')")
         db.execute('CREATE TABLE rkb_control_spool_meta(id INTEGER PRIMARY KEY,sequence INTEGER)')
         db.execute('INSERT INTO rkb_control_spool_meta VALUES(1,7)')
