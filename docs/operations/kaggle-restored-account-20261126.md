@@ -193,3 +193,15 @@ outage, plus runtime-off duration. Packet speed is not sustained throughput.
 A fresh capture/restore and exact terminal after productive import still need
 live observation once import is actually authorized; local tests cannot stand
 in for that outcome.
+
+
+## Owner correction: Launcher rests do not pause RKB, 2026-12-01
+
+The owner clarified in the native Codex incident
+`inc_d592f47822ce39c64fcd3da9` that the three-hour work/rest window
+belongs to Launcher readers, not the Kaggle runtime. This supersedes the
+November 26 interpretation in the mass-import section above. Manual imports
+and search have no artificial cooldown. Keep RKB's existing 8h15
+rotation/checkpoint before the nine-hour limit and exact native termination
+proof before a replacement launch. Launcher and Crew remain disabled for
+the owner's token experiment.
