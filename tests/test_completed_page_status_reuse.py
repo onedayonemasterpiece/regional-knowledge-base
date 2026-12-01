@@ -51,6 +51,10 @@ async def test_completed_same_handle_avoids_native_status_and_keeps_existing_fen
         elif changed=='parent':
             with pytest.raises(SnapshotError,match='operation_changed'):
                 await bridge.request(binding,'original_pages',{'index':8},operation_key='page7')
+        elif changed=='failed':
+            with pytest.raises(SnapshotError,match='snapshot_io_pending_reconciliation'):
+                await bridge.request(binding,'original_pages',{'index':7},operation_key='page7')
+            assert calls.count('snapshot_status')==0
         else:
             assert await bridge.request(binding,'original_pages',{'index':7},operation_key='page7')==page
             assert calls.count('snapshot_status')==(0 if changed is None else 1)

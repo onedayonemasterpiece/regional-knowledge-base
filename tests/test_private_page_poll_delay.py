@@ -56,6 +56,7 @@ async def test_snapshot_poll_retains_existing_two_second_pause(monkeypatch):
         calls+=1
         return {'status':'pending'} if calls==1 else {'status':'complete','value':{'saved':True}}
     monkeypatch.setattr(asyncio,'sleep',observe_sleep)
-    result=await RecoveryPhaseDispatch._resolve_io(SimpleNamespace(timeout=1,request=request,current=lambda binding:True),
+    result=await RecoveryPhaseDispatch._resolve_io(SimpleNamespace(timeout=1,request=request,current=lambda binding:True,
+        _completed_status=lambda binding,handle:None),
         None,'capture',{},'saved',{'status':'pending','handle':'same'})
     assert result=={'saved':True} and calls==2 and waits==[2]
