@@ -70,3 +70,14 @@ The ordinary service starts from version 472 and reconciles the short accepted
 tail. It must report actual native coverage and query results before claiming
 it has reached or exceeded recovery output 40. The four trailing pending or
 unknown operations retain their original identities and guards.
+
+
+## Owner correction: Launcher rests do not pause RKB, 2026-12-01
+
+The owner clarified in the native Codex incident
+`inc_d592f47822ce39c64fcd3da9` that the three-hour work/rest window
+belongs to Launcher readers, not the Kaggle runtime. This supersedes the
+November 26 interpretation. Manual imports and search have no artificial
+cooldown. Keep RKB's existing 8h15 rotation/checkpoint before the nine-hour
+limit and exact native termination proof before a replacement launch.
+Launcher and Crew remain disabled for the owner's token experiment.
