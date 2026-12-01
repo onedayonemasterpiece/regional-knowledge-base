@@ -495,3 +495,26 @@ async def test_effect_timeout_with_completed_rollback_is_not_commit_unknown(env)
     async with connection.transaction():
         assert (await (await connection.execute('SELECT count(*) FROM rkb_v4.apply_fixture_items')).fetchone()) == (0,)
         assert (await (await connection.execute('SELECT count(*) FROM rkb_v4.applied_ops')).fetchone()) == (0,)
+
+
+@PG
+@pytest.mark.asyncio
+async def test_source_batch_projection_uses_existing_bulk_budget_and_replays_once(env):
+    connection = env['connection']
+    async with connection.transaction():
+        definition = (await (await connection.execute(
+            "SELECT pg_get_functiondef('rkb_v4.apply_item_v1(bytea,jsonb,jsonb,text)'::regprocedure)"
+        )).fetchone())[0]
+        await connection.execute(definition.replace('BEGIN', 'BEGIN PERFORM pg_sleep(2.1);', 1))
+    env['registry'] = HandlerRegistry([HandlerSpec('domain_command', 'source.batch.v1', V1,
+        await pinned(connection, 'check_item_v1'), await pinned(connection, 'apply_item_v1'),
+        frozenset({'revision'}))])
+    cmd = replace(item(), route='source.batch.v1')
+    seal = await accepted(env, cmd)
+    receipt = await apply(env, cmd, seal)
+    assert receipt.status == 'applied'
+    duplicate = await apply(env, cmd, seal)
+    assert duplicate.duplicate and duplicate.outcome == receipt.outcome
+    async with connection.transaction():
+        assert (await (await connection.execute('SELECT n FROM rkb_v4.apply_fixture_calls')).fetchone()) == (1,)
+        assert (await (await connection.execute('SELECT applied_seq FROM rkb_v4.recovery_state')).fetchone()) == (1,)
