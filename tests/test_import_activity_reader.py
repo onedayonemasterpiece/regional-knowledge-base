@@ -106,10 +106,10 @@ async def get(w, *, headers=None, client="127.0.0.1", query=None):
 
 
 
-def synthetic_page_records(db,w,*,batch,physical,sequence,text_state="APPLIED"):
+def synthetic_page_records(db,w,*,batch,physical,sequence,text_state="APPLIED",story_candidates=None):
     stage=dict(ingestion_id=w.ingestion,batch_index=batch,
         model_payload=dict(pages=[dict(physical_page_index=physical,
-            synthetic_review='x'*16384)]))
+            synthetic_review='x'*16384)],story_candidates=story_candidates or []))
     raw=json.dumps(stage,separators=(",",":")).encode()
     text=dict(ingestion_id=w.ingestion,batch_index=batch,component="text",
               last_batch_sha256=hashlib.sha256(raw).hexdigest())
@@ -498,9 +498,11 @@ async def test_activity_credential_checks_run_off_the_event_loop(watcher, monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('text_state,cursor',[('REJECTED_PRECONDITION','9'),('APPLIED','4')])
-async def test_rejected_covered_correction_resumes_real_semantic_gap(watcher,text_state,cursor):
-    """A covered correction must not hide another page needing enrichment."""
+@pytest.mark.parametrize('text_state,gap,cursor',[
+    ('REJECTED_PRECONDITION',True,'9'),('APPLIED',True,'4'),
+    ('REJECTED_PRECONDITION',False,'4')])
+async def test_rejected_covered_correction_resumes_real_semantic_gap(watcher,text_state,gap,cursor):
+    """A rejected duplicate must not force a covered page with accepted SEM to be replayed."""
     from regional_knowledge.kaggle_native_source_intake import NativeSourceIntake
     w=watcher
     with w.queue.connect() as db:
@@ -510,8 +512,9 @@ async def test_rejected_covered_correction_resumes_real_semantic_gap(watcher,tex
         command=json.dumps({'payload_b64':base64.b64encode(json.dumps(packet).encode()).decode()}).encode()
         db.execute('INSERT INTO rkb_control_operations(source_id,person_id,operation_key,sequence,seal_state,apply_state,command_bytes) VALUES(?,?,?,?,?,?,?)',
             (w.source,w.actor,f'source-packet:{w.ingestion}:0:semantic',3,'ACCEPTED','APPLIED',command))
-        synthetic_page_records(db,w,batch=1,physical=3,sequence=4,text_state=text_state)
-        synthetic_page_records(db,w,batch=2,physical=9,sequence=6)
+        synthetic_page_records(db,w,batch=1,physical=3,sequence=4,text_state=text_state,
+                               story_candidates=[{'candidate_key':'synthetic-duplicate'}])
+        if gap:synthetic_page_records(db,w,batch=2,physical=9,sequence=6)
         db.execute('UPDATE rkb_native_source_intake_state SET rejected_batch_index=1')
     helper=object.__new__(NativeSourceIntake);helper.queue=w.queue
     async def entry(key):
@@ -525,7 +528,7 @@ async def test_rejected_covered_correction_resumes_real_semantic_gap(watcher,tex
     native=await helper.applied_page_cursor(object(),row,rejected_batch=1)
     activity=(await get(w)).json()
     assert (native,activity['next_cursor'])==(cursor,cursor)
-    assert activity['accepted_pages']==3 and read_timestamp(w)==before
+    assert activity['accepted_pages']==(3 if gap else 2) and read_timestamp(w)==before
 
 
 @pytest.mark.asyncio
