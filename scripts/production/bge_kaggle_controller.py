@@ -33,6 +33,32 @@ def provider_error_facts(error):
         except (ValueError,TypeError):pass
     return result
 
+
+def save_receipt_error_facts(value):
+    """Classify a failed save receipt without retaining provider text.
+
+    These are diagnostic hints, not proof of execution or a retry decision.
+    """
+    if not value:
+        return {}
+    if type(value) is not str:
+        return {'receipt_error_kind':'opaque'}
+    if len(value)>16384:
+        return {'receipt_error_kind':'oversize_text'}
+    message=value.lower()
+    patterns=(
+        ('kernel source size exceeds','kernel_source_size_exceeded'),
+        ('quota exceeded','quota_exceeded'),
+        ('resource exhausted','resource_exhausted'),
+        ('too many requests','rate_limited'),
+        ('permission denied','permission_denied'),
+        ('unauthenticated','unauthenticated'),
+    )
+    hints={label for phrase,label in patterns if phrase in message}
+    hint=next(iter(hints)) if len(hints)==1 else 'ambiguous' if hints else 'unclassified'
+    return {'receipt_error_kind':'text','provider_error_hint':hint}
+
+
 _PREPARATION_STEPS=frozenset({'not_started','create_private_folder',
     'verify_empty_journal_intent','verify_writer_binding','compose_notebook_source',
     'write_private_notebook','write_private_metadata','provider_submission'})
@@ -394,7 +420,8 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                     if saved.error or saved_kernel_ref(saved.ref)!=ref or saved.version_number<1:
                         logging.warning(json.dumps({'event':'bge_save_receipt_mismatch','run_id':run_id,
                             'error_present':bool(saved.error),'ref_shape':ref_shape(saved.ref,ref),
-                            'version_positive':type(saved.version_number) is int and saved.version_number>0}))
+                            'version_positive':type(saved.version_number) is int and saved.version_number>0,
+                            **save_receipt_error_facts(saved.error)}))
                         raise RuntimeError('kaggle_save_receipt_invalid')
                     queue.launch_record(run_id,ref,provider_version=saved.version_number)
                     logging.info(json.dumps({'event':'bge_dispatched','run_id':run_id,'provider_ref':ref,'provider_version':saved.version_number,'cpu_only':True}))
