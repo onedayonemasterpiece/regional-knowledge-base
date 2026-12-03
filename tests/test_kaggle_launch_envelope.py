@@ -104,7 +104,24 @@ def test_provider_error_diagnostics_allowlist_never_returns_provider_payload(bod
     assert not any(secret in json.dumps(facts) for secret in ('private','secret','bearer','https://'))
 
 
-@pytest.mark.parametrize('failure_boundary',['preparation','save','invalid_receipt'])
+
+@pytest.mark.parametrize('error,expected',[
+    (False,{}),
+    (True,dict(receipt_error_kind='opaque')),
+    ('Kernel source size exceeds bound https://secret/?token=private',
+        dict(receipt_error_kind='text',provider_error_hint='kernel_source_size_exceeded')),
+    ('Quota exceeded for private payload',dict(receipt_error_kind='text',provider_error_hint='quota_exceeded')),
+    ('Too many requests; quota exceeded',dict(receipt_error_kind='text',provider_error_hint='ambiguous')),
+    ('Private signed URL https://secret/',dict(receipt_error_kind='text',provider_error_hint='unclassified')),
+    ('x'*16385,dict(receipt_error_kind='oversize_text')),
+])
+def test_save_receipt_error_diagnostics_never_preserve_provider_text(error,expected):
+    facts=controller().save_receipt_error_facts(error)
+    assert facts==expected
+    assert not any(secret in json.dumps(facts) for secret in ('private','secret','https://'))
+
+
+@pytest.mark.parametrize('failure_boundary',['preparation','save','invalid_receipt','invalid_receipt_text'])
 def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_without_second_push(tmp_path,monkeypatch,caplog,failure_boundary):
     module=controller();queue,run=queue_run(tmp_path)
     ref='fixture-owner/rkb-bge-m3-cpu';calls=[]
@@ -116,7 +133,8 @@ def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_witho
                 error=RuntimeError('private provider request')
                 error.response=SimpleNamespace(status_code=503,content=b'{"message":"private signed URL"}')
                 raise error
-            return SimpleNamespace(error=True,ref=ref,version_number=0)
+            return SimpleNamespace(error=('Kernel source size exceeds bound https://secret/?token=private'
+                if failure_boundary=='invalid_receipt_text' else True),ref=ref,version_number=0)
     # Import the normal main path against a fake SDK, with real BgeQueue state.
     fake=ModuleType('kaggle.api.kaggle_api_extended');fake.KaggleApi=FakeApi
     for name in ('kaggle','kaggle.api'):
@@ -156,4 +174,8 @@ def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_witho
     else:
         assert calls==['push'] and state['launch_state']=='dispatching' and state['status']=='starting'
         assert failure['boundary']=='save_kernel' and failure['submission_state']=='unknown'
+    if failure_boundary=='invalid_receipt_text':
+        mismatch=next(r for r in records if r['event']=='bge_save_receipt_mismatch')
+        assert mismatch['receipt_error_kind']=='text'
+        assert mismatch['provider_error_hint']=='kernel_source_size_exceeded'
     assert 'private' not in json.dumps(records) and 'fixture-secret' not in json.dumps(records)
