@@ -240,6 +240,7 @@ def test_disconnected_attached_run_probes_before_lease_expiry_with_existing_rate
     assert not module.lease_terminal_probe_due(q,run,now=29.)
     assert module.lease_terminal_probe_due(q,run,now=30.)
     assert not module.lease_terminal_probe_due(q,dict(run,id='never-attached',status='starting',connection_generation=0),now=0.)
+    assert module.lease_terminal_probe_due(q,dict(run,id='submitted-cold',status='starting',connection_generation=0,provider_version=7),now=0.)
 
 def test_stable_notebook_across_runs_and_frozen_legacy_unknown_launch(monkeypatch,tmp_path):
     module=controller();monkeypatch.setenv('KAGGLE_USERNAME','fixture-owner')
