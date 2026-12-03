@@ -638,6 +638,24 @@ class NativeSourceIntake:
                 missing=await asyncio.to_thread(read_enrichment_gaps,self.queue,row)
                 await self._check(access,row)
                 if missing:return str(min(missing))
+                # A rejected TEXT packet can be a new semantic correction on
+                # already published text. Earlier SEM APPLIED is not a receipt
+                # for the new candidates. Only unchanged accepted regions are
+                # eligible; legacy duplicates with changed text still advance.
+                model=doc['model_payload']
+                graph=model.get('entity_candidates') or {}
+                if model.get('story_candidates') or any(graph.get(k) for k in ('entities','relations','entity_refs')):
+                    from .source_page_progress import accepted_model_page
+                    def same_accepted_regions():
+                        with self.queue.connect(write=False) as db:
+                            for page in pages:
+                                accepted=accepted_model_page(db,row,page['physical_page_index'])
+                                if not accepted or accepted['page']['regions']!=page['regions']:
+                                    return False
+                        return True
+                    same=await asyncio.to_thread(same_accepted_regions)
+                    await self._check(access,row)
+                    if same:return first
             return next_unaccepted(first,published) if all(p['physical_page_index'] in published for p in pages) else first
         cursor=doc['research'].get('continuation',{}).get('arguments',{}).get('cursor')
         raw=cursor if isinstance(cursor,str) and cursor.isdecimal() else str(pages[-1]['physical_page_index']+1)
