@@ -1115,8 +1115,11 @@ class BgeQueue:
             current=db.execute('select * from runs where id=?',(control['current_run'],)).fetchone()
             from .queue_writer import pending
             if (current and current['status']=='ready' and not self._run_expired(current,now)
-                    and now-current['started']>=ROTATE_SECONDS and not control['successor']
+                    and now>=min((current['ready_at'] or current['started'])+ROTATE_SECONDS,
+                                 current['started']+MAX_LIFETIME-45*60)
+                    and not control['successor']
                     and not pending(db,current['id'])):
+                # Queue time is not runtime; keep 45 minutes before the hard lease for checkpoint.
                 # Serial handoff: the same checkpoint/STOP path retires this
                 # run before the controller launches a new owned current.
                 db.execute("update runs set status='draining' where id=?",(current['id'],))
