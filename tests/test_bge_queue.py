@@ -258,6 +258,28 @@ def test_scheduled_rotation_drains_before_launching_a_new_owner(tmp_path):
     with queue.connect(write=False) as db:
         assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==1
 
+@pytest.mark.parametrize("age,ready_age,expected", [
+    (ROTATE_SECONDS, 2 * 3600, "ready"),
+    (10 * 3600 + 15 * 60, 2 * 3600, "draining"),
+    (9 * 3600, ROTATE_SECONDS, "draining"),
+])
+def test_cold_allocation_does_not_consume_ready_rotation_budget(tmp_path, age, ready_age, expected):
+    now=[1000.];queue=BgeQueue(tmp_path/'queue.sqlite',clock=lambda:now[0])
+    queue.enqueue('actor','q',['query']);run,token=run_details(queue)
+    queue.launch_claim(run,provider_ref='fixture/stable')
+    queue.launch_record(run,'fixture/stable',provider_version=7)
+    queue.heartbeat(run,token,ready=True)
+    now[0]+=age
+    # Current liveness and demand are intact after delayed provider allocation.
+    with queue.connect() as db:
+        db.execute('UPDATE runs SET ready_at=?,heartbeat=?,useful=? WHERE id=?',
+                   (now[0]-ready_age,now[0],now[0],run))
+    queue.maintenance()
+    with queue.connect(write=False) as db:
+        assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]==expected
+        assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==1
+
+
 def test_bge_1024_normalized_space_is_not_e5_or_legacy():
     assert len(validate_vector([1]+[0]*1023))==1024
     for values in ([1]+[0]*383,[1]+[0]*767,[0]*1024,[float('nan')]+[0]*1023):
