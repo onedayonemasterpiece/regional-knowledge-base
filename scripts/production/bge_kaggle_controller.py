@@ -394,6 +394,12 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                     if saved.error:
                         receipt=folder/'save-error.txt'
                         receipt.write_text(str(saved.error)[:16384]);receipt.chmod(0o600)
+                    if (not saved.ref and not saved.version_number and type(saved.error) is str
+                            and re.fullmatch(r'Maximum batch CPU session count of [1-9][0-9]* reached\.',saved.error)):
+                        queue.launch_record(run_id,ref,failed=True)
+                        logging.warning(json.dumps({'event':'bge_provider_boundary_failed','run_id':run_id,
+                            'boundary':'save_kernel','submission_state':'rejected','reason':'batch_cpu_capacity_reached'}))
+                        continue
                     if saved.error or saved_kernel_ref(saved.ref)!=ref or saved.version_number<1:
                         logging.warning(json.dumps({'event':'bge_save_receipt_mismatch','run_id':run_id,
                             'error_present':bool(saved.error),'ref_shape':ref_shape(saved.ref,ref),
