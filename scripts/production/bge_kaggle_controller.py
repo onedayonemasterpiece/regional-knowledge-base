@@ -391,6 +391,9 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                     boundary='save_kernel'
                     preparation_step='provider_submission'
                     saved=api.kernels_push(str(folder),timeout=11*3600)
+                    if saved.error:
+                        receipt=folder/'save-error.txt'
+                        receipt.write_text(str(saved.error)[:16384]);receipt.chmod(0o600)
                     if saved.error or saved_kernel_ref(saved.ref)!=ref or saved.version_number<1:
                         logging.warning(json.dumps({'event':'bge_save_receipt_mismatch','run_id':run_id,
                             'error_present':bool(saved.error),'ref_shape':ref_shape(saved.ref,ref),

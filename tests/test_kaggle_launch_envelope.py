@@ -116,7 +116,7 @@ def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_witho
                 error=RuntimeError('private provider request')
                 error.response=SimpleNamespace(status_code=503,content=b'{"message":"private signed URL"}')
                 raise error
-            return SimpleNamespace(error=True,ref=ref,version_number=0)
+            return SimpleNamespace(error='Private provider failure',ref=ref,version_number=0)
     # Import the normal main path against a fake SDK, with real BgeQueue state.
     fake=ModuleType('kaggle.api.kaggle_api_extended');fake.KaggleApi=FakeApi
     for name in ('kaggle','kaggle.api'):
@@ -156,4 +156,8 @@ def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_witho
     else:
         assert calls==['push'] and state['launch_state']=='dispatching' and state['status']=='starting'
         assert failure['boundary']=='save_kernel' and failure['submission_state']=='unknown'
+        if failure_boundary=='invalid_receipt':
+            receipt=queue.path.parent/'bge-launches'/run/'save-error.txt'
+            assert receipt.read_text()=='Private provider failure'
+            assert receipt.stat().st_mode&0o777==0o600
     assert 'private' not in json.dumps(records) and 'fixture-secret' not in json.dumps(records)
