@@ -56,7 +56,7 @@ def watcher(tmp_path, auth):
             (ingestion, source, actor, "staging", None, 1, 1, 1, 1, None, 0),
         )
         stage = {"ingestion_id":ingestion, "batch_index":0,
-                 "model_payload":{"pages":[{"physical_page_index":page} for page in (3,8)]}}
+                 "model_payload":{"pages":[{"physical_page_index":page,"regions":[{"text":"accepted fixture"}]} for page in (3,8)]}}
         raw=json.dumps(stage).encode()
         packet = {"ingestion_id":ingestion, "batch_index":0, "component":"text",
                   "last_batch_sha256":hashlib.sha256(raw).hexdigest()}
@@ -109,7 +109,7 @@ async def get(w, *, headers=None, client="127.0.0.1", query=None):
 def synthetic_page_records(db,w,*,batch,physical,sequence,text_state="APPLIED",story_candidates=None):
     stage=dict(ingestion_id=w.ingestion,batch_index=batch,
         model_payload=dict(pages=[dict(physical_page_index=physical,
-            synthetic_review='x'*16384)],story_candidates=story_candidates or []))
+            regions=[{'text':'changed fixture'}],synthetic_review='x'*16384)],story_candidates=story_candidates or []))
     raw=json.dumps(stage,separators=(",",":")).encode()
     text=dict(ingestion_id=w.ingestion,batch_index=batch,component="text",
               last_batch_sha256=hashlib.sha256(raw).hexdigest())

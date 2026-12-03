@@ -678,3 +678,27 @@ def test_planned_drain_defers_failed_capture_but_not_unrelated_page_io(tmp_path,
     assert q.channel_status(run,token,generation)['state']=='draining'
     with q.connect(write=False) as db:
         assert not db.execute('SELECT 1 FROM bge_provider_terminal_receipts WHERE run_id=?',(run,)).fetchone()
+
+
+def test_submitted_cold_run_keeps_identity_until_attach_or_provider_terminal(tmp_path):
+    now=[1000.];queue=BgeQueue(tmp_path/'provider-queued.sqlite',clock=lambda:now[0])
+    run=queue.request_startup()['run_id']
+    token=queue.launch_claim(run,provider_ref='fixture/stable');assert token
+    nonce=queue.prepare_channel(run)
+    queue.launch_record(run,'fixture/stable',provider_version=7)
+    with queue.connect(write=False) as db:
+        row=db.execute('select * from runs where id=?',(run,)).fetchone()
+        assert not queue._run_expired(row,now[0]+901)
+        assert not queue._run_expired(row,now[0]+IDLE_SECONDS+1)
+        assert queue._run_expired(dict(row,connection_generation=1),now[0]+901)
+        assert queue._run_expired(row,now[0]+12*3600)
+    now[0]+=IDLE_SECONDS+1
+    queue.maintenance()
+    with queue.connect(write=False) as db:
+        assert db.execute('select current_run from control').fetchone()[0]==run
+        assert db.execute('select count(*) from runs').fetchone()[0]==1
+    generation=queue.attach_channel(run,token,nonce,'provider-allocated')['connection_generation']
+    assert queue.channel_status(run,token,generation)['state']=='starting'
+    with queue.connect(write=False) as db:
+        attached=db.execute('select * from runs where id=?',(run,)).fetchone()
+        assert attached['useful']==now[0] and attached['started']==1000.

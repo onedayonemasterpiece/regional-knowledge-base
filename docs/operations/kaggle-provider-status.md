@@ -28,6 +28,22 @@ can be marked failed. Any exception or invalid receipt after calling that
 boundary stays unknown and must be reconciled; logging an error does not
 authorize a second push.
 
+## Submitted cold launches and capacity rejection
+
+A known submitted version keeps its run identity while waiting for allocation
+and its first authenticated HELLO. The local 15-minute bootstrap and idle clocks
+do not replace that provider-owned cold launch. First HELLO begins its bootstrap
+work lease; reconnects preserve idle accounting. The existing 11-hour outer
+limit remains, and the same bounded terminal observer checks cold versions.
+
+A returned SaveKernel error is retained as `save-error.txt` (mode0600) in the
+existing private per-run launch directory, capped at16KiB. It is not copied into
+public logs. The exact batch CPU capacity rejection with empty ref and no version
+is a known rejected launch and uses ordinary failed-launch accounting; other
+ambiguous responses retain UNKNOWN. Provider phase is logged at its existing
+read boundary. Notebook versions are not cancellable session IDs: use actual
+provider session identity or an authenticated Kaggle UI, never guess an ID.
+
 ## Exact-version status retirement
 
 `regional_knowledge.kaggle_provider_terminal` requests only

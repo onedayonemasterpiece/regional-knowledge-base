@@ -104,7 +104,7 @@ def test_provider_error_diagnostics_allowlist_never_returns_provider_payload(bod
     assert not any(secret in json.dumps(facts) for secret in ('private','secret','bearer','https://'))
 
 
-@pytest.mark.parametrize('failure_boundary',['preparation','save','invalid_receipt'])
+@pytest.mark.parametrize('failure_boundary',['preparation','save','invalid_receipt','capacity'])
 def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_without_second_push(tmp_path,monkeypatch,caplog,failure_boundary):
     module=controller();queue,run=queue_run(tmp_path)
     ref='fixture-owner/rkb-bge-m3-cpu';calls=[]
@@ -116,7 +116,8 @@ def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_witho
                 error=RuntimeError('private provider request')
                 error.response=SimpleNamespace(status_code=503,content=b'{"message":"private signed URL"}')
                 raise error
-            return SimpleNamespace(error=True,ref=ref,version_number=0)
+            return SimpleNamespace(error=('Maximum batch CPU session count of 5 reached.' if failure_boundary=='capacity'
+                else 'Private provider failure'),ref='' if failure_boundary=='capacity' else ref,version_number=0)
     # Import the normal main path against a fake SDK, with real BgeQueue state.
     fake=ModuleType('kaggle.api.kaggle_api_extended');fake.KaggleApi=FakeApi
     for name in ('kaggle','kaggle.api'):
@@ -150,10 +151,17 @@ def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_witho
     records=[json.loads(r.message) for r in caplog.records if r.message.startswith('{')]
     failure=next(r for r in records if r['event']=='bge_provider_boundary_failed')
     assert state['provider_ref']==ref and state['provider_version'] is None
-    if failure_boundary=='preparation':
+    if failure_boundary=='capacity':
+        assert calls==['push'] and state['launch_state']=='failed' and state['status']=='failed'
+        assert failure['submission_state']=='rejected' and failure['reason']=='batch_cpu_capacity_reached'
+    elif failure_boundary=='preparation':
         assert not calls and state['launch_state']=='failed' and state['status']=='failed'
         assert failure['boundary']=='launch_preparation' and failure['submission_state']=='not_sent'
     else:
         assert calls==['push'] and state['launch_state']=='dispatching' and state['status']=='starting'
         assert failure['boundary']=='save_kernel' and failure['submission_state']=='unknown'
+        if failure_boundary=='invalid_receipt':
+            receipt=queue.path.parent/'bge-launches'/run/'save-error.txt'
+            assert receipt.read_text()=='Private provider failure'
+            assert receipt.stat().st_mode&0o777==0o600
     assert 'private' not in json.dumps(records) and 'fixture-secret' not in json.dumps(records)

@@ -181,9 +181,12 @@ class BgeQueue:
         prepared=('bootstrap_finalized_at' in run.keys() and run['bootstrap_finalized_at'] is not None)
         lost = (now-run['heartbeat']>HEARTBEAT_SECONDS
                 if run['status']!='starting' or prepared else now-max(run['started'],min(run['heartbeat'],run['useful']))>900)
+        # A provider-owned cold launch remains one launch while awaiting allocation/HELLO.
+        awaiting_attach=(run['status']=='starting' and run['launch_state']=='dispatched'
+                         and run['provider_version'] is not None and not run['connection_generation'])
         return (run['status']=='expired' or now>=run['started']+MAX_LIFETIME
-                or (run['status']!='draining' and now>=run['useful']+IDLE_SECONDS)
-                or lost or run['status']=='failed')
+                or (not awaiting_attach and ((run['status']!='draining' and now>=run['useful']+IDLE_SECONDS)
+                                             or lost)) or run['status']=='failed')
 
     def _retire_recovery_jobs(self,db,now):
         # One retirement path, including historical rows; no native success is
@@ -533,8 +536,10 @@ class BgeQueue:
                 # Refresh its heartbeat atomically with the generation fence;
                 # otherwise receiver/dispatcher status() would reject every
                 # frame before the worker can submit new runtime proof.
-                db.execute('update runs set runtime_incarnation=?,connection_generation=?,channel_active=1,heartbeat=? where id=?',
-                           (runtime_incarnation,generation,now,run_id))
+                # First HELLO begins bootstrap work after provider queueing; reconnects keep idle accounting.
+                db.execute('update runs set runtime_incarnation=?,connection_generation=?,channel_active=1,heartbeat=?, '
+                           'useful=case when connection_generation=0 then ? else useful end where id=?',
+                           (runtime_incarnation,generation,now,now,run_id))
                 result={'connection_generation':generation,
                         'provider_version':str(run['provider_version']) if run['provider_version'] is not None else None}
         if conflict:

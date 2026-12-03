@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib import import_module
 import math
+import logging
 import signal
 import threading
 import time
@@ -177,6 +178,8 @@ def observe_version_terminal(api, run, *, clock=time.time, monotonic=time.monoto
                 native = client.kernels.kernels_api_client
                 phase = _phase(native.get_kernel_session_status(
                     _request('ApiGetKernelSessionStatusRequest', ref, number)))
+                logging.getLogger(__name__).info('bge_provider_phase run_id=%s provider_version=%s phase=%s',
+                                                run['id'],number,phase)
                 if phase not in ('ERROR', 'COMPLETE', 'CANCEL_ACKNOWLEDGED'): return None
         ended = clock()
         if (monotonic() >= deadline or not all(map(math.isfinite, (began, ended)))
