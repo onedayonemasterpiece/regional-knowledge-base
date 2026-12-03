@@ -642,8 +642,8 @@ def test_native_scheduled_rotation_serial_handoff_keeps_reads_and_wakes_without_
                             await asyncio.sleep(.01)
                 client.portal.call(idle)
                 with q.connect() as db:
-                    db.execute('UPDATE runs SET started=? WHERE id=?',
-                               (now[0]-ROTATE_SECONDS-1,original))
+                    db.execute('UPDATE runs SET started=?,ready_at=? WHERE id=?',
+                               (now[0]-ROTATE_SECONDS-1,now[0]-ROTATE_SECONDS-1,original))
                 q.maintenance()  # Existing controller tick, not a public request.
                 with q.connect(write=False) as db:
                     control=db.execute('SELECT current_run,successor,startup_state FROM control').fetchone()
