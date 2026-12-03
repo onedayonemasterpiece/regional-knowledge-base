@@ -536,8 +536,10 @@ class BgeQueue:
                 # Refresh its heartbeat atomically with the generation fence;
                 # otherwise receiver/dispatcher status() would reject every
                 # frame before the worker can submit new runtime proof.
-                db.execute('update runs set runtime_incarnation=?,connection_generation=?,channel_active=1,heartbeat=? where id=?',
-                           (runtime_incarnation,generation,now,run_id))
+                # First HELLO begins bootstrap work after provider queueing; reconnects keep idle accounting.
+                db.execute('update runs set runtime_incarnation=?,connection_generation=?,channel_active=1,heartbeat=?, '
+                           'useful=case when connection_generation=0 then ? else useful end where id=?',
+                           (runtime_incarnation,generation,now,now,run_id))
                 result={'connection_generation':generation,
                         'provider_version':str(run['provider_version']) if run['provider_version'] is not None else None}
         if conflict:
