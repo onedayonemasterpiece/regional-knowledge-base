@@ -81,6 +81,22 @@ def _load_model(artifacts):
 
 def main(*, prepare_runtime=None, close_runtime=None, recovery_handler=None, snapshot_channel=None):
     config=RUN_CONFIG;started=time.monotonic();stop=threading.Event()
+    if config.get('wait_for_activation'):
+        print(json.dumps({'event':'bge_standby_wait','run_id':config['run_id']}),flush=True)
+        while True:
+            request=urllib.request.Request(config['broker']+'/activation',
+                data=json.dumps({'run_id':config['run_id'],'space':SPACE}).encode(),
+                headers={'Authorization':'Bearer '+config['token'],'Content-Type':'application/json'},method='POST')
+            try:
+                with urllib.request.urlopen(request,timeout=30) as response:
+                    if json.load(response).get('activate') is True:break
+            except urllib.error.HTTPError as error:
+                if 400<=error.code<500 and error.code!=429:raise
+                print(json.dumps({'event':'bge_standby_observation_failed','http_status':error.code}),flush=True)
+            except (TimeoutError,OSError) as error:
+                print(json.dumps({'event':'bge_standby_observation_failed','error_type':type(error).__name__}),flush=True)
+            time.sleep(30)
+        print(json.dumps({'event':'bge_standby_activated','run_id':config['run_id']}),flush=True)
     if prepare_runtime is not None and config.get('transport') != 'wss':
         raise ValueError('resident preparation requires the existing WSS channel')
     if prepare_runtime is not None and (config.get('shared_reads') is not True

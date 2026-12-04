@@ -68,3 +68,22 @@ waiters with a stub encoder, plus deterministic lost-ACK/reconnect/slow-load
 fixtures. The native socket check is loopback without TLS and does not establish
 Kaggle WSS egress, warmed model performance, public ephemeral search, fair
 canonical-person admission, accepted/Saved recovery, or production readiness.
+
+
+### Early queued successor during long provider allocation
+
+The operator may reserve one successor with `BgeQueue.reserve_successor()` while
+its current writer is READY. Repeating the reservation returns the same run.
+The existing controller submits it once under the same notebook slug. A generated
+successor waits on the run-authenticated `/bge-worker/activation` route before
+WSS, model/PG preparation or Telegram session use. Its first CPU observation is
+retained as `allocation_observed_at` in the existing diagnostics object: waiting
+on allocated CPU counts against rotation, checkpoint and maximum serving time.
+It cannot reset that physical clock by becoming READY later.
+
+Normal draining and the final checkpoint still belong to the current worker.
+Only exact provider termination followed by ordinary current-run promotion
+releases the queued successor. Local expiry alone does not activate it. No
+periodic prefetch scheduler or second writer was added. This is an explicit
+operator action for the temporary allocation delay; ordinary serial startup
+remains the default when no successor is reserved.
