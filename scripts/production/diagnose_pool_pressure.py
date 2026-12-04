@@ -19,10 +19,11 @@ async def diagnose(acquire):
                     current_setting('max_connections')::int, count(*)::int,
                     count(*) FILTER (WHERE usename='rkb_writer' AND state='active')::int,
                     count(*) FILTER (WHERE usename='rkb_reader' AND state='active')::int,
-                    count(*) FILTER (WHERE wait_event_type='Lock')::int
+                    count(*) FILTER (WHERE wait_event_type='Lock')::int,
+                    count(*) FILTER (WHERE state IS NULL)::int
                     FROM pg_stat_activity WHERE datname=current_database()""")).fetchone()
                 result.update(success=True, pg=dict(zip(
-                    ('max_connections', 'connections', 'active_writers', 'active_readers', 'lock_waiters'), row, strict=True)))
+                    ('max_connections', 'connections', 'visible_active_writers', 'visible_active_readers', 'visible_lock_waiters', 'hidden_states'), row, strict=True)))
     except Exception as error:
         name = type(error).__name__
         result['error_type'] = name if len(name) <= 80 and name.isascii() and name.isidentifier() else 'Exception'
