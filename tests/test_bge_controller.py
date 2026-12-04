@@ -23,21 +23,53 @@ def test_archived_unknown_does_not_block_one_current_request(tmp_path):
         assert db.execute('select count(*) from runs').fetchone()[0]==2
 
 
-def test_healthy_ready_run_keeps_successor_pending_until_terminal_and_rest(tmp_path):
-    """A productive notebook cannot overlap a replacement during its work cycle."""
-    from regional_knowledge.bge_queue import BgeQueue
-    q=BgeQueue(tmp_path/'hot-rotation.sqlite',clock=lambda:1000.)
-    run=q.request_startup()['run_id']
-    ref='owner/rkb-bge-m3-cpu'
+def test_ready_writer_can_prequeue_one_successor_without_activating_it(tmp_path):
+    """Queue latency overlaps useful work; an early CPU allocation stays parked."""
+    from regional_knowledge.bge_queue import BgeQueue, ROTATE_SECONDS, RevokedRun
+    now=[1000.]
+    q=BgeQueue(tmp_path/'hot-rotation.sqlite',clock=lambda:now[0])
+    run=q.request_startup()['run_id'];ref='owner/rkb-bge-m3-cpu'
     token=q.launch_claim(run,provider_ref=ref)
-    q.launch_record(run,ref,provider_version=7)
-    q.heartbeat(run,token,ready=True)
-    with q.connect() as db:
-        new=q._new_run(db,1000.)
-        db.execute('update control set successor=? where id=1',(new,))
-    assert q.launch_claim(new,provider_ref=ref) is None
+    q.launch_record(run,ref,provider_version=7);q.heartbeat(run,token,ready=True)
+    new=q.reserve_successor()
+    assert q.reserve_successor()==new
+    next_token=q.launch_claim(new,provider_ref=ref)
+    assert next_token and q.launch_claim(new,provider_ref=ref) is None
+    template=(Path(__file__).parents[1]/'scripts/production/bge_kaggle_worker.py').read_text()
+    generated=controller().worker_source(template,q,new,next_token,'https://example.invalid/bge-worker',transport='wss')
+    assert "'wait_for_activation': True" in generated
+    q.launch_record(new,ref,provider_version=8)
+    assert q.activation_status(new,next_token)=={'activate':False}
+    with pytest.raises(RevokedRun):q.activation_status(new,'wrong-token')
+    for step in range(1,ROTATE_SECONDS//60+1):
+        now[0]=1000.+step*60
+        q.record_request_activity();q.heartbeat(run,token)
+    q.maintenance()
     with q.connect(write=False) as db:
-        assert db.execute('select launch_state from runs where id=?',(new,)).fetchone()[0]=='pending'
+        assert tuple(db.execute('SELECT current_run,successor FROM control').fetchone())==(run,new)
+        assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]=='draining'
+    assert q.activation_status(new,next_token)=={'activate':False}
+    # Local pointer loss is not native termination proof.
+    with q.connect() as db:
+        db.execute("UPDATE runs SET status='expired' WHERE id=?",(run,))
+        db.execute('UPDATE control SET current_run=NULL')
+    q.maintenance()
+    assert q.activation_status(new,next_token)=={'activate':False}
+    from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof, _SNAPSHOT, _OBSERVED
+    with q.connect(write=False) as db:old=dict(db.execute('SELECT * FROM runs WHERE id=?',(run,)).fetchone())
+    now[0]+=1
+    proof=_NativeTerminalProof({k:old[k] for k in _SNAPSHOT},now[0],now[0],'COMPLETE',_seal=_OBSERVED)
+    assert q.retire_provider_reservation(proof)
+    q.maintenance()
+    assert q.activation_status(new,next_token)=={'activate':True}
+    from regional_knowledge.bge_queue import runtime_started
+    with q.connect() as db:db.execute('UPDATE runs SET ready_at=? WHERE id=?',(now[0],new))
+    with q.connect(write=False) as db:
+        assert runtime_started(db.execute('SELECT * FROM runs WHERE id=?',(new,)).fetchone())==1000.
+    with q.connect(write=False) as db:
+        assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==2
+        assert tuple(db.execute('SELECT current_run,successor FROM control').fetchone())==(new,None)
+
 
 def test_preparation_failure_receipt_identifies_stage_without_secrets():
     """Installed logs give root-cause boundary without echoing env/token/URL."""
@@ -403,3 +435,22 @@ def test_saved_kernel_ref_accepts_only_the_same_owner_slug_forms():
     for value in ('other/rkb-bge-m3-cpu','/code/owner/other','/code/other/owner/rkb-bge-m3-cpu',None,''):
         assert module.saved_kernel_ref(value)!='owner/rkb-bge-m3-cpu'
     assert module.ref_shape('/code/owner/rkb-bge-m3-cpu','owner/rkb-bge-m3-cpu')=='/code/<owner>/<slug>'
+
+
+def test_allocated_standby_waits_before_wss_model_and_pg(tmp_path,monkeypatch):
+    import io
+    spec=importlib.util.spec_from_file_location('parked_worker',Path(__file__).parents[1]/'scripts/production/bge_kaggle_worker.py')
+    worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+    worker.RUN_CONFIG={'run_id':'standby','token':'fixture','broker':'https://example.invalid/bge-worker',
+        'transport':'wss','wait_for_activation':True}
+    outcomes=iter([False,False,True]);calls=[]
+    def observe(request,timeout):
+        assert request.full_url.endswith('/activation') and timeout==30
+        calls.append('observe')
+        return io.StringIO(json.dumps({'activate':next(outcomes)}))
+    monkeypatch.setattr(worker.urllib.request,'urlopen',observe)
+    monkeypatch.setattr(worker.time,'sleep',lambda seconds:calls.append(('park',seconds)))
+    monkeypatch.setattr(worker,'Path',lambda _:tmp_path/'summary.json')
+    monkeypatch.setattr(worker,'run_wss_worker',lambda *a,**kw:calls.append('wss'),raising=False)
+    worker.main()
+    assert calls==['observe',('park',30),'observe',('park',30),'observe','wss']

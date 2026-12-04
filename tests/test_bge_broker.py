@@ -20,6 +20,9 @@ def test_worker_routes_bound_credentials_contract_and_payload(tmp_path):
         assert client.post(url,json=payload).status_code==403
         assert client.post(url,json=payload,headers={'Authorization':'Bearer ordinary-user-token'}).status_code==403
         headers={'Authorization':'Bearer '+token}
+        activation={'run_id':run,'space':SPACE}
+        assert client.post('/bge-worker/activation',json=activation).status_code==403
+        assert client.post('/bge-worker/activation',json=activation,headers=headers).json()=={'activate':True}
         assert client.post(url,json={**payload,'model_revision':'wrong'},headers=headers).status_code==400
         assert queue.status()['state']=='starting'
         assert client.post(url,json={**payload,'diagnostics':{'rss_kib':-1}},headers=headers).status_code==400

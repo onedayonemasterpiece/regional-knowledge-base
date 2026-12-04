@@ -130,7 +130,7 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
     p.q.clock=lambda:0.
     p.binding=NS(run_id='run',runtime_incarnation='inc',writer_generation='writer')
     with p.q.connect() as db:
-        db.execute("CREATE TABLE runs(id TEXT,started REAL,ready_at REAL,status TEXT NOT NULL DEFAULT 'ready')")
+        db.execute("CREATE TABLE runs(id TEXT,started REAL,ready_at REAL,diagnostics TEXT NOT NULL DEFAULT '{}',status TEXT NOT NULL DEFAULT 'ready')")
         db.execute("INSERT INTO runs(id,started,status) VALUES('run',0,'ready')")
         db.execute('CREATE TABLE rkb_control_spool_meta(id INTEGER PRIMARY KEY,sequence INTEGER)')
         db.execute('INSERT INTO rkb_control_spool_meta VALUES(1,7)')
@@ -494,8 +494,8 @@ async def test_existing_planned_idle_drain_forces_checkpoint_before_quiet_timeou
 
 
 @pytest.mark.asyncio
-async def test_existing_successor_reservation_forces_checkpoint_before_writer_handover(tmp_path,monkeypatch):
-    """A serving READY writer begins upload before its replacement is promoted."""
+async def test_early_successor_does_not_force_checkpoint_before_actual_drain(tmp_path,monkeypatch):
+    """An early queued successor does not force an immediate final snapshot."""
     p=control_cycle(tmp_path,monkeypatch,interval=1800,quiet=900)
     key=await put_control(p)
     with p.q.connect() as db:
@@ -505,6 +505,9 @@ async def test_existing_successor_reservation_forces_checkpoint_before_writer_ha
     p.clock[0]=15
     with p.q.connect() as db:
         db.execute("UPDATE control SET successor='successor-run' WHERE id=1")
+    assert not await p.owner.refresh(p.binding)
+    assert p.calls==[]
+    with p.q.connect() as db:db.execute("UPDATE runs SET status='draining' WHERE id='run'")
     assert await p.owner.refresh(p.binding)
     assert p.store.remote_durable(key,b'pending')
     assert p.calls==['capture','finalize','verify']

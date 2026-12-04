@@ -6,7 +6,7 @@ from .bge_contract import SPACE,REVISION
 from .bge_queue import StaleClaim, StaleAttachment, RevokedRun
 
 def register_routes(mcp,queue):
-    for action in ('heartbeat','claim','complete'):
+    for action in ('heartbeat','claim','complete','activation'):
         def endpoint(action):
             async def handler(request):
                 try:
@@ -21,7 +21,9 @@ def register_routes(mcp,queue):
                     payload=json.loads(raw)
                     token=authorization[7:];run_id=payload['run_id']
                     if payload.get('space')!=SPACE:raise ValueError('BGE space mismatch')
-                    if action=='heartbeat':
+                    if action=='activation':
+                        result=await asyncio.to_thread(queue.activation_status,run_id,token)
+                    elif action=='heartbeat':
                         if payload.get('ready') is True and payload.get('model_revision')!=REVISION:raise ValueError('BGE revision mismatch')
                         result=await asyncio.to_thread(queue.heartbeat,run_id,token,ready=payload.get('ready') is True,diagnostics=payload.get('diagnostics'))
                     elif action=='claim':

@@ -24,7 +24,9 @@ MAX_LIFETIME = 11 * 3600
 
 def runtime_started(run):
     """Cold allocation is bounded separately from the serving runtime lease."""
-    return run['ready_at'] or run['started']
+    ready=run['ready_at']
+    allocated=json.loads(run['diagnostics']).get('allocation_observed_at') if ready and 'diagnostics' in run.keys() else None
+    return min(ready,allocated) if allocated is not None else ready or run['started']
 
 HEARTBEAT_SECONDS = 120
 JOB_SECONDS = 180
@@ -1121,7 +1123,6 @@ class BgeQueue:
             from .queue_writer import pending
             if (current and current['status']=='ready' and not self._run_expired(current,now)
                     and now>=runtime_started(current)+ROTATE_SECONDS
-                    and not control['successor']
                     and not pending(db,current['id'])):
                 # Keep the existing checkpoint reserve within the serving runtime lease.
                 # Serial handoff: the same checkpoint/STOP path retires this
@@ -1286,11 +1287,41 @@ class BgeQueue:
     def provider_owned_run_ids(self):
         with self.connect(write=False) as db:return self._provider_owner_ids(db)
 
+    def reserve_successor(self):
+        """Operator-authorized early allocation; reuse the one existing slot."""
+        with self.connect() as db:
+            now=self.clock();self._expire(db,now)
+            control=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
+            if control['successor']:return control['successor']
+            current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
+            if current is None or current['status']!='ready' or self._run_expired(current,now):
+                raise StaleAttachment('early successor requires the live ready writer')
+            run_id=self._new_run(db,now)
+            db.execute('UPDATE control SET successor=? WHERE id=1',(run_id,))
+            _LOG.info('bge_successor_reserved run_id=%s predecessor=%s',run_id,current['id'])
+            return run_id
+
+    def activation_status(self, run_id, token):
+        """No attachment/PG/session ownership before the predecessor terminates."""
+        with self.connect() as db:
+            self._authorize(db,run_id,token,self.clock())
+            # The first parked CPU observation bounds its physical compute lease.
+            first=db.execute("UPDATE runs SET diagnostics=json_set(diagnostics,'$.allocation_observed_at',?) "
+                "WHERE id=? AND json_extract(diagnostics,'$.allocation_observed_at') IS NULL",(self.clock(),run_id)).rowcount
+            if first:_LOG.info('bge_standby_allocation_observed run_id=%s',run_id)
+            current=db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
+            return {'activate':current==run_id and not self._runtime_termination_pending(db)}
+
     def launch_claim(self, run_id, *, provider_ref=None):
         with self.connect() as db:
             row=db.execute('select * from runs where id=?',(run_id,)).fetchone()
             if not row or row['status']!='starting' or row['launch_state']!='pending':return None
-            if self._runtime_termination_pending(db):return None
+            # An explicit successor may wait in Kaggle while the current serves.
+            control=db.execute('select current_run,successor from control where id=1').fetchone()
+            current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
+            early=(control['successor']==run_id and current is not None and current['status']=='ready'
+                   and not self._run_expired(current,self.clock()))
+            if self._runtime_termination_pending(db) and not early:return None
             # The current request is claimed once. Historical run rows retain
             # their original outcomes but do not reserve new development work.
             control=db.execute('select current_run,successor from control where id=1').fetchone()
