@@ -128,6 +128,8 @@ def main(*, prepare_runtime=None, close_runtime=None, recovery_handler=None, sna
                 name=type(cause).__name__;number=getattr(cause,'errno',None);code=getattr(cause,'sqlstate',None)
                 frames=traceback.extract_tb(cause.__traceback__)
                 chain.append({'error_type':name if len(name)<=80 and name.isascii() and name.isidentifier() else 'BaseException',
+                    'error_stack':[{'error_file':Path(frame.filename).name,'error_line':frame.lineno}
+                                   for frame in frames[-4:]],
                     **({'error_file':Path(frames[-1].filename).name,'error_line':frames[-1].lineno} if frames else {}),
                     **({'error_errno':number} if type(number) is int else {}),
                     **({'sqlstate':code} if type(code) is str and len(code)==5 and code.isascii() and code.isalnum() and code==code.upper() else {})})
