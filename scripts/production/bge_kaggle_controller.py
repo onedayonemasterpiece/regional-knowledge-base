@@ -241,9 +241,6 @@ def worker_source(template, queue, run_id, token, broker, *, transport='http', t
     if transport not in ('http','wss'):
         raise ValueError('unsupported BGE transport')
     config={'run_id':run_id,'token':token,'broker':broker}
-    with queue.connect(write=False) as db:
-        if db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==run_id:
-            config['wait_for_activation']=True
     if provider_image is not None:
         if re.fullmatch(r'gcr\.io/kaggle-images/python@sha256:[0-9a-f]{64}',provider_image) is None:
             raise ValueError('exact pinned Kaggle provider image required')
@@ -254,6 +251,9 @@ def worker_source(template, queue, run_id, token, broker, *, transport='http', t
         if (url.scheme!='https' or not url.hostname or url.port not in (None,443)
                 or url.username or url.password or url.query or url.fragment):
             raise ValueError('HTTPS/443 worker authority required')
+        with queue.connect(write=False) as db:
+            if db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==run_id:
+                config['wait_for_activation']=True
         config.update(transport='wss',launch_nonce=queue.prepare_channel(run_id),
                       channel=urlunsplit(('wss',url.netloc,url.path.rstrip('/')+'/channel','','')))
         helper=Path(__file__).with_name('bge_wss_transport.py').read_text()
