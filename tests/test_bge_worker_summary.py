@@ -123,3 +123,27 @@ def test_main_retains_suppressed_primary_pg_error_below_cleanup_failure(monkeypa
     assert summary['error_chain'][-1]['sqlstate'] == '25006'
     assert summary['error_chain'][-1]['error_file'] == Path(__file__).name
     assert not any(secret in raw for secret in ('PRIVATE', 'SECRET', CONFIG['token'], CONFIG['channel']))
+
+
+def test_main_retains_bounded_caller_sites_of_pool_failure_without_private_paths(monkeypatch, tmp_path):
+    worker, path = configured_worker(monkeypatch, tmp_path)
+    namespace = {}
+    exec(compile("def acquire():\n    raise RuntimeError('PRIVATE SQL token=SECRET')\n",
+                 '/private/SECRET/pool_async.py', 'exec'), namespace)
+    def writer_command():
+        namespace['acquire']()
+    def failing_transport(*args, **kwargs):
+        try:
+            writer_command()
+        except RuntimeError:
+            raise OSError(30, 'PRIVATE cleanup') from None
+    monkeypatch.setattr(worker, 'run_wss_worker', failing_transport, raising=False)
+    with pytest.raises(OSError):
+        worker.main()
+    raw = path.read_text()
+    sites = json.loads(raw)['error_chain'][0]['error_stack']
+    assert 1 <= len(sites) <= 4
+    assert sites[-1]['error_file'] == 'pool_async.py'
+    assert sites[-2]['error_file'] == Path(__file__).name
+    assert all(set(site) == {'error_file', 'error_line'} and site['error_line'] > 0 for site in sites)
+    assert not any(secret in raw for secret in ('/private/', 'PRIVATE', 'SECRET', CONFIG['token'], CONFIG['channel']))
