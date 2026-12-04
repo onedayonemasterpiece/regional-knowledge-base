@@ -72,6 +72,10 @@ canonical-person admission, accepted/Saved recovery, or production readiness.
 
 ### Early queued successor during long provider allocation
 
+Temporary controller setting `RKB_BGE_PREQUEUE_SUCCESSOR=1` maintains one queued
+successor whenever the current writer is READY. Unset it after normal allocation
+recovers; the existing terminal-proof activation fence and writer ownership remain.
+
 The operator may reserve one successor with `BgeQueue.reserve_successor()` while
 its current writer is READY. Repeating the reservation returns the same run.
 The existing controller submits it once under the same notebook slug. A generated

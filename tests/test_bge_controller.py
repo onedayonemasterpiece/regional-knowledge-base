@@ -71,6 +71,53 @@ def test_ready_writer_can_prequeue_one_successor_without_activating_it(tmp_path)
         assert tuple(db.execute('SELECT current_run,successor FROM control').fetchone())==(new,None)
 
 
+def test_automatic_preallocation_repeats_after_successor_becomes_ready(tmp_path):
+    from regional_knowledge.bge_queue import BgeQueue
+    from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof, _SNAPSHOT, _OBSERVED
+    now=[1000.]
+    q=BgeQueue(tmp_path/'continuous-prequeue.sqlite',clock=lambda:now[0])
+    old=q.request_startup()['run_id'];ref='owner/rkb-bge-m3-cpu'
+    token=q.launch_claim(old,provider_ref=ref);q.launch_record(old,ref,provider_version=7)
+    q.maintenance(preallocate=True)
+    with q.connect(write=False) as db:assert db.execute('SELECT successor FROM control').fetchone()[0] is None
+    q.heartbeat(old,token,ready=True)
+    q.maintenance()
+    with q.connect(write=False) as db:assert db.execute('SELECT successor FROM control').fetchone()[0] is None
+    q.maintenance(preallocate=True)
+    with q.connect(write=False) as db:new=db.execute('SELECT successor FROM control').fetchone()[0]
+    next_token=q.launch_claim(new,provider_ref=ref);q.launch_record(new,ref,provider_version=8)
+    assert q.activation_status(new,next_token)=={'activate':False}
+    for _ in range(3):q.maintenance(preallocate=True)
+    with q.connect(write=False) as db:
+        assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==2
+        row=dict(db.execute('SELECT * FROM runs WHERE id=?',(old,)).fetchone())
+    now[0]+=1
+    proof=_NativeTerminalProof({k:row[k] for k in _SNAPSHOT},now[0],now[0],'COMPLETE',_seal=_OBSERVED)
+    assert q.retire_provider_reservation(proof)
+    now[0]+=300  # Lost ready heartbeat expires through the existing lifecycle.
+    assert q.request_startup()['run_id']==new
+    q.maintenance(preallocate=True)
+    assert q.activation_status(new,next_token)=={'activate':True}
+    q.heartbeat(new,next_token,ready=True)
+    q.maintenance(preallocate=True)
+    with q.connect(write=False) as db:
+        current,successor=db.execute('SELECT current_run,successor FROM control').fetchone()
+        assert current==new and successor not in (None,old,new)
+        assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==3
+
+
+@pytest.mark.parametrize('enabled',[False,True])
+def test_controller_wires_temporary_prequeue_policy(monkeypatch,tmp_path,enabled):
+    module,queue=maintenance_main_fixture(monkeypatch,tmp_path)
+    monkeypatch.setenv('RKB_BGE_PREQUEUE_SUCCESSOR','1' if enabled else '0')
+    class StopLoop(BaseException):pass
+    def maintenance(*,preallocate=False):
+        assert preallocate is enabled
+        raise StopLoop
+    monkeypatch.setattr(queue,'maintenance',maintenance)
+    with pytest.raises(StopLoop):module.main()
+
+
 def test_preparation_failure_receipt_identifies_stage_without_secrets():
     """Installed logs give root-cause boundary without echoing env/token/URL."""
     module=controller()
@@ -252,7 +299,7 @@ def test_maintenance_busy_rolls_back_before_next_tick(monkeypatch,tmp_path,caplo
 def test_maintenance_nonbusy_failure_is_logged_and_reraised(monkeypatch,tmp_path,caplog,code,name):
     module,queue=maintenance_main_fixture(monkeypatch,tmp_path)
     error=sqlite_failure(code,name)
-    def fail():raise error
+    def fail(**kwargs):raise error
     monkeypatch.setattr(queue,'maintenance',fail)
     monkeypatch.setattr(module.time,'sleep',lambda _:pytest.fail('nonbusy retry'))
     with pytest.raises(type(error)) as caught:module.main()
