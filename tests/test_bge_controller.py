@@ -35,6 +35,9 @@ def test_ready_writer_can_prequeue_one_successor_without_activating_it(tmp_path)
     assert q.reserve_successor()==new
     next_token=q.launch_claim(new,provider_ref=ref)
     assert next_token and q.launch_claim(new,provider_ref=ref) is None
+    template=(Path(__file__).parents[1]/'scripts/production/bge_kaggle_worker.py').read_text()
+    generated=controller().worker_source(template,q,new,next_token,'https://example.invalid/bge-worker',transport='wss')
+    assert "'wait_for_activation': True" in generated
     q.launch_record(new,ref,provider_version=8)
     assert q.activation_status(new,next_token)=={'activate':False}
     with pytest.raises(RevokedRun):q.activation_status(new,'wrong-token')

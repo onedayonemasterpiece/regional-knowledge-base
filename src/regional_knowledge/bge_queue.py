@@ -1318,7 +1318,10 @@ class BgeQueue:
             if not row or row['status']!='starting' or row['launch_state']!='pending':return None
             # An explicit successor may wait in Kaggle while the current serves.
             control=db.execute('select current_run,successor from control where id=1').fetchone()
-            if self._runtime_termination_pending(db) and control['successor']!=run_id:return None
+            current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
+            early=(control['successor']==run_id and current is not None and current['status']=='ready'
+                   and not self._run_expired(current,self.clock()))
+            if self._runtime_termination_pending(db) and not early:return None
             # The current request is claimed once. Historical run rows retain
             # their original outcomes but do not reserve new development work.
             control=db.execute('select current_run,successor from control where id=1').fetchone()
