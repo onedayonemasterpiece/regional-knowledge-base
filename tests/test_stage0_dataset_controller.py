@@ -74,7 +74,8 @@ def test_main_observes_dataset_before_claim_and_preserves_existing_launch_bounda
     monkeypatch.setenv('RKB_BGE_DOCKER_IMAGE','gcr.io/kaggle-images/python@sha256:'+'a'*64)
     monkeypatch.setattr(module,'worker_source',lambda *args,**kwargs:'RUN_CONFIG = {}')
     monkeypatch.setattr(module,'notebook_snapshot',lambda *args:dict(run_id='previous-unrelated-run',version=4))
-    def maintenance():
+    def maintenance(*,preallocate=False):
+        assert preallocate is False
         with queue.connect(write=False) as db:return [dict(db.execute('SELECT * FROM runs WHERE id=?',(run,)).fetchone())]
     monkeypatch.setattr(queue,'maintenance',maintenance)
     class StopLoop(BaseException):pass

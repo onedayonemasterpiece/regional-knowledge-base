@@ -1110,7 +1110,7 @@ class BgeQueue:
                 _LOG.info('bge_planned_drain requested run_id=%s provider_version=%s',run_id,provider_version)
             return True
 
-    def maintenance(self):
+    def maintenance(self, *, preallocate=False):
         now=self.clock()
         with self.connect() as db:
             self._expire(db,now)
@@ -1120,6 +1120,8 @@ class BgeQueue:
                 self._ensure(db,now,useful=False)
             control=db.execute('select * from control where id=1').fetchone()
             current=db.execute('select * from runs where id=?',(control['current_run'],)).fetchone()
+            if preallocate and current and current['status']=='ready' and not control['successor']:
+                self._reserve_successor(db,current,now)
             from .queue_writer import pending
             if (current and current['status']=='ready' and not self._run_expired(current,now)
                     and now>=runtime_started(current)+ROTATE_SECONDS
@@ -1296,10 +1298,13 @@ class BgeQueue:
             current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
             if current is None or current['status']!='ready' or self._run_expired(current,now):
                 raise StaleAttachment('early successor requires the live ready writer')
-            run_id=self._new_run(db,now)
-            db.execute('UPDATE control SET successor=? WHERE id=1',(run_id,))
-            _LOG.info('bge_successor_reserved run_id=%s predecessor=%s',run_id,current['id'])
-            return run_id
+            return self._reserve_successor(db,current,now)
+
+    def _reserve_successor(self, db, current, now):
+        run_id=self._new_run(db,now)
+        db.execute('UPDATE control SET successor=? WHERE id=1',(run_id,))
+        _LOG.info('bge_successor_reserved run_id=%s predecessor=%s',run_id,current['id'])
+        return run_id
 
     def activation_status(self, run_id, token):
         """No attachment/PG/session ownership before the predecessor terminates."""
