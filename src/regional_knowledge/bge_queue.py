@@ -1065,7 +1065,7 @@ class BgeQueue:
             if self._run_expired(run, now) and not idle_due:
                 return False
             current = db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
-            if not idle_due and current == run_id and run['status']!='draining' and now - run['started'] < 9 * 3600:
+            if not idle_due and current == run_id and run['status']!='draining' and now - runtime_started(run) < 9 * 3600:
                 return False
             if pending(db, run_id):
                 return False
