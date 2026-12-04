@@ -727,3 +727,13 @@ def test_submitted_cold_run_keeps_identity_until_attach_or_provider_terminal(tmp
     with queue.connect(write=False) as db:
         attached=db.execute('select * from runs where id=?',(run,)).fetchone()
         assert attached['useful']==now[0] and attached['started']==1000.
+
+
+def test_late_cpu_allocation_cannot_authorize_stop_from_request_age(tmp_path):
+    now=[1000.];q=BgeQueue(tmp_path/'stop-clock.sqlite',clock=lambda:now[0])
+    run=q.request_startup()['run_id'];token=q.launch_claim(run,provider_ref='owner/fixture')
+    nonce=q.prepare_channel(run);q.launch_record(run,'owner/fixture',provider_version=1)
+    now[0]+=9*3600+1  # Queued CPU allocation; first HELLO only now.
+    generation=q.attach_channel(run,token,nonce,'late-allocation')['connection_generation']
+    q.heartbeat(run,token,ready=True,connection_generation=generation)
+    assert not q.stop_eligible(run,token,generation)
