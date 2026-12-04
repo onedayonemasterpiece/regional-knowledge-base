@@ -130,7 +130,7 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
     p.q.clock=lambda:0.
     p.binding=NS(run_id='run',runtime_incarnation='inc',writer_generation='writer')
     with p.q.connect() as db:
-        db.execute("CREATE TABLE runs(id TEXT,started REAL,status TEXT NOT NULL DEFAULT 'ready')")
+        db.execute("CREATE TABLE runs(id TEXT,started REAL,ready_at REAL,status TEXT NOT NULL DEFAULT 'ready')")
         db.execute("INSERT INTO runs(id,started,status) VALUES('run',0,'ready')")
         db.execute('CREATE TABLE rkb_control_spool_meta(id INTEGER PRIMARY KEY,sequence INTEGER)')
         db.execute('INSERT INTO rkb_control_spool_meta VALUES(1,7)')
@@ -714,3 +714,14 @@ async def test_failed_native_capture_restarts_existing_quiet_and_periodic_window
     p.clock[0]=2701
     with pytest.raises(CheckpointPending):await p.owner.refresh(p.binding)
     assert attempts==[1801,2701]
+
+
+@pytest.mark.asyncio
+async def test_cold_queue_age_does_not_force_a_fresh_runtime_checkpoint(tmp_path,monkeypatch):
+    p=control_cycle(tmp_path,monkeypatch,interval=1800,quiet=900)
+    await put_control(p)
+    p.q.clock=lambda:10*3600
+    with p.q.connect() as db:
+        db.execute("UPDATE runs SET ready_at=? WHERE id='run'",(9*3600,))
+    assert not await p.owner.refresh(p.binding)
+    assert not p.calls
