@@ -308,7 +308,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
     while True:
         reconcile_provider_history(api,queue,current_only=True)
         try:
-            runs=queue.maintenance()
+            runs=queue.maintenance(preallocate=os.getenv('RKB_BGE_PREQUEUE_SUCCESSOR')=='1')
         except Exception as error:
             retry=(isinstance(error,sqlite3.OperationalError)
                    and getattr(error,'sqlite_errorcode',None)==sqlite3.SQLITE_BUSY)
