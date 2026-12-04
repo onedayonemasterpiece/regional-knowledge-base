@@ -21,6 +21,11 @@ from .bge_contract import SPACE, validate_vector
 IDLE_SECONDS = 1800
 ROTATE_SECONDS = 8 * 3600 + 15 * 60  # Drain/checkpoint before the nine-hour limit.
 MAX_LIFETIME = 11 * 3600
+
+def runtime_started(run):
+    """Cold allocation is bounded separately from the serving runtime lease."""
+    return run['ready_at'] or run['started']
+
 HEARTBEAT_SECONDS = 120
 JOB_SECONDS = 180
 DONE_QUERY_RETENTION_SECONDS = 24 * 3600
@@ -184,7 +189,7 @@ class BgeQueue:
         # A provider-owned cold launch remains one launch while awaiting allocation/HELLO.
         awaiting_attach=(run['status']=='starting' and run['launch_state']=='dispatched'
                          and run['provider_version'] is not None and not run['connection_generation'])
-        return (run['status']=='expired' or now>=run['started']+MAX_LIFETIME
+        return (run['status']=='expired' or now>=runtime_started(run)+MAX_LIFETIME
                 or (not awaiting_attach and ((run['status']!='draining' and now>=run['useful']+IDLE_SECONDS)
                                              or lost)) or run['status']=='failed')
 
@@ -203,7 +208,7 @@ class BgeQueue:
             and run['provider_version'] is not None
             and run['channel_active'] and not run['attachment_conflict']
             and now>=run['useful']+IDLE_SECONDS
-            and now<run['started']+MAX_LIFETIME
+            and now<runtime_started(run)+MAX_LIFETIME
             and now-run['heartbeat']<=HEARTBEAT_SECONDS
             and not pending(db,run['id']))
 
@@ -227,8 +232,8 @@ class BgeQueue:
                 if pending(db,run['id']):
                     continue
                 db.execute("update runs set status='expired' where id=?",(run['id'],))
-                _LOG.warning('bge_run_expired run_id=%s provider_version=%s state=%s age_s=%.3f heartbeat_age_s=%.3f useful_age_s=%.3f',
-                             run['id'],run['provider_version'],run['status'],now-run['started'],now-run['heartbeat'],now-run['useful'])
+                _LOG.warning('bge_run_expired run_id=%s provider_version=%s state=%s age_s=%.3f runtime_age_s=%.3f heartbeat_age_s=%.3f useful_age_s=%.3f',
+                             run['id'],run['provider_version'],run['status'],now-run['started'],now-runtime_started(run),now-run['heartbeat'],now-run['useful'])
                 db.execute("update jobs set state='pending',run_id=null,claim=null,lease_until=null where run_id=? and state='claimed' and kind!='recovery_phase'",(run['id'],))
                 db.execute('update control set current_run=null where current_run=?',(run['id'],))
                 db.execute('update control set successor=null where successor=?',(run['id'],))
@@ -463,7 +468,7 @@ class BgeQueue:
     def _authorize(self, db, run_id, token, now):
         run=db.execute('select * from runs where id=?',(run_id,)).fetchone()
         digest=hashlib.sha256(token.encode()).hexdigest()
-        if not run or not secrets.compare_digest(run['token_hash'],digest) or run['status'] not in ('starting','ready','draining') or now>=run['started']+MAX_LIFETIME:
+        if not run or not secrets.compare_digest(run['token_hash'],digest) or run['status'] not in ('starting','ready','draining') or now>=runtime_started(run)+MAX_LIFETIME:
             raise RevokedRun('invalid or stale BGE worker')
         return run
 
@@ -510,7 +515,7 @@ class BgeQueue:
                 same_unresolved = (self._provider_outcome_unknown(run)
                     and run['status']=='ready' and run['runtime_incarnation']==runtime_incarnation
                     and run['launch_nonce']==launch_nonce and not run['attachment_conflict']
-                    and now<run['started']+MAX_LIFETIME
+                    and now<runtime_started(run)+MAX_LIFETIME
                     and now<run['useful']+IDLE_SECONDS)
                 if not same_unresolved:
                     raise RevokedRun('invalid or stale BGE worker')
@@ -763,7 +768,7 @@ class BgeQueue:
             # different work into the worker's still occupied result slot.
             db.execute('''update jobs set lease_until=max(coalesce(lease_until,0),?)
                 where run_id=? and state='claimed' and kind in ('document','source_command','recovery_phase')''',
-                (min(now+JOB_SECONDS,run['started']+MAX_LIFETIME),run_id))
+                (min(now+JOB_SECONDS,runtime_started(run)+MAX_LIFETIME),run_id))
             if diagnostics is not None:
                 if not isinstance(diagnostics,dict):raise ValueError('BGE diagnostics type')
                 safe=json.loads(run['diagnostics'])
@@ -906,7 +911,7 @@ class BgeQueue:
                 return self._claim_payload(job)
             if job['state']!='pending' or db.execute("select 1 from jobs where run_id=? and state='claimed' and lease_until>?",(run_id,now)).fetchone():return None
             claim=secrets.token_urlsafe(24)
-            db.execute("update jobs set state='claimed',run_id=?,claim=?,lease_until=?,attempt=attempt+1,updated=? where id=?",(run_id,claim,min(now+(900 if maintenance else JOB_SECONDS),run['started']+MAX_LIFETIME),now,job_id))
+            db.execute("update jobs set state='claimed',run_id=?,claim=?,lease_until=?,attempt=attempt+1,updated=? where id=?",(run_id,claim,min(now+(900 if maintenance else JOB_SECONDS),runtime_started(run)+MAX_LIFETIME),now,job_id))
             db.execute('update runs set useful=? where id=?',(now,run_id))
             return self._claim_payload({**dict(job),'claim':claim})
 
@@ -1115,11 +1120,10 @@ class BgeQueue:
             current=db.execute('select * from runs where id=?',(control['current_run'],)).fetchone()
             from .queue_writer import pending
             if (current and current['status']=='ready' and not self._run_expired(current,now)
-                    and now>=min((current['ready_at'] or current['started'])+ROTATE_SECONDS,
-                                 current['started']+MAX_LIFETIME-45*60)
+                    and now>=runtime_started(current)+ROTATE_SECONDS
                     and not control['successor']
                     and not pending(db,current['id'])):
-                # Queue time is not runtime; keep 45 minutes before the hard lease for checkpoint.
+                # Keep the existing checkpoint reserve within the serving runtime lease.
                 # Serial handoff: the same checkpoint/STOP path retires this
                 # run before the controller launches a new owned current.
                 db.execute("update runs set status='draining' where id=?",(current['id'],))

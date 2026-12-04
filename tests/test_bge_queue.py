@@ -260,7 +260,8 @@ def test_scheduled_rotation_drains_before_launching_a_new_owner(tmp_path):
 
 @pytest.mark.parametrize("age,ready_age,expected", [
     (ROTATE_SECONDS, 2 * 3600, "ready"),
-    (10 * 3600 + 15 * 60, 2 * 3600, "draining"),
+    (10 * 3600 + 15 * 60, 2 * 3600, "ready"),
+    (12 * 3600, 2 * 3600, "ready"),
     (9 * 3600, ROTATE_SECONDS, "draining"),
 ])
 def test_cold_allocation_does_not_consume_ready_rotation_budget(tmp_path, age, ready_age, expected):
@@ -278,6 +279,8 @@ def test_cold_allocation_does_not_consume_ready_rotation_budget(tmp_path, age, r
     with queue.connect(write=False) as db:
         assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]==expected
         assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==1
+    if expected=='ready':
+        queue.heartbeat(run,token)  # Authorization must use the same serving clock.
 
 
 def test_bge_1024_normalized_space_is_not_e5_or_legacy():

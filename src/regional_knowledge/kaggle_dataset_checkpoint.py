@@ -410,7 +410,7 @@ class SourceDatasetCheckpoints:
             meta=db.execute('SELECT sequence FROM rkb_control_spool_meta WHERE id=1').fetchone()
             run_id=getattr(binding,'run_id',None)
             if run_id is not None:
-                run=db.execute('SELECT started,status FROM runs WHERE id=?',(run_id,)).fetchone()
+                run=db.execute('SELECT started,ready_at,status FROM runs WHERE id=?',(run_id,)).fetchone()
                 owner=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone() if (
                     db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control'").fetchone()
                 ) else None
@@ -419,7 +419,7 @@ class SourceDatasetCheckpoints:
                 # for an asynchronous upload, without extending notebook life.
                 planned_stop=planned_stop or (run is not None and (
                     run['status']=='draining'
-                    or queue.clock()-run['started']>=9*3600-900
+                    or queue.clock()-(run['ready_at'] or run['started'])>=9*3600-900
                     or owner is not None and owner['current_run']==run_id and owner['successor'] is not None))
         for candidate in uncertain:
             if await asyncio.to_thread(self.store.publisher.published_version,

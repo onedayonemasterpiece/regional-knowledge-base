@@ -614,10 +614,10 @@ class TargetServiceStartup:
                 raise RuntimeError('dataset_checkpoint_stop_binding_changed')
         queue=self.config.queue
         with queue.connect(write=False) as db:
-            run=db.execute('SELECT started FROM runs WHERE id=?',(run_id,)).fetchone()
+            run=db.execute('SELECT started,ready_at FROM runs WHERE id=?',(run_id,)).fetchone()
         if run is None:
             raise RuntimeError('dataset_checkpoint_stop_run_missing')
-        remaining=9*3600-(queue.clock()-run['started'])
+        remaining=9*3600-(queue.clock()-(run['ready_at'] or run['started']))
         if remaining<=0:
             raise TimeoutError('dataset_checkpoint_nine_hour_limit')
         async with asyncio.timeout(remaining):
