@@ -6,9 +6,11 @@ Independent Stage0 pins remain required; generating source cannot establish them
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import asynccontextmanager
 import asyncio
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 
@@ -475,7 +477,7 @@ class TargetRuntime:
             self.writer_pool=self.pool_factory(kwargs={**self.database.connection(),'user':'rkb_writer'},
                 min_size=1,max_size=1,open=False,timeout=2,max_waiting=1)
             await self.writer_pool.open(wait=True,timeout=10)
-            source_handler=WorkerSourceExecutor(acquire=self.writer_pool.connection,
+            source_handler=WorkerSourceExecutor(acquire=self._acquire_writer,
                 registry=current_registry(),database=self.database,
                 run_id=run_id,launch_nonce=launch_nonce,runtime_incarnation=runtime_incarnation,
                 materializer=self._native_source_materializer(encoder))
@@ -522,6 +524,19 @@ class TargetRuntime:
         self.prepared = PreparedRuntime(invoke,readiness,source_handler,observation,history_handler,original_handler)
         self._bind_read_handler_maintenance()
         return self.prepared
+
+    @asynccontextmanager
+    async def _acquire_writer(self):
+        from psycopg_pool import PoolTimeout, TooManyRequests
+        try:
+            async with self.writer_pool.connection() as connection:
+                yield connection
+        except (PoolTimeout, TooManyRequests) as error:
+            stats = {key: value for key, value in self.writer_pool.get_stats().items()
+                     if type(key) is str and key.isidentifier() and type(value) is int}
+            logging.getLogger(__name__).warning('native_writer_pool_rejected error_type=%s stats=%s',
+                type(error).__name__, json.dumps(stats, sort_keys=True))
+            raise
 
     async def aclose(self):
         if self.closed:
