@@ -200,3 +200,21 @@ def test_invalid_or_future_manifest_coverage_does_not_authorize_restart(tmp_path
         db.execute('UPDATE rkb_dataset_recovery_objects SET covered_version=? WHERE key=?',(coverage,key))
     with pytest.raises(JournalConflict,match='manifest_unavailable'):
         _verified_restart_restore(p.q,config,'stream')
+
+
+def test_prequeued_launch_keeps_its_snapshot_after_publisher_advances(tmp_path):
+    p,config,selected,key=setup(tmp_path)
+    selected_config=replace(config,dataset_checkpoint=selected,
+        manifest=ObjectRef(key,selected.manifest.sha256,selected.manifest.size,selected.base_sequence))
+    raw=encode(dict(database_generation='db',applied_sequence=10,versions=dict(selected_config.versions)))
+    newer=replace(selected,dataset_version=3,base_sequence=10,
+        manifest=DatasetFile('base-manifest.json',len(raw),sha(raw)))
+    with p.q.connect() as db:
+        db.execute('UPDATE rkb_dataset_recovery_store SET latest_json=?',(json.dumps(newer.wire()),))
+        db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
+            (p.store.storage_identity,p.prefix+'snapshots/manifests/'+sha(raw),raw,'newer-manifest',3))
+    before=list(p.reads)
+    resumed=_verified_restart_restore(p.q,selected_config,'stream',checkpoint=selected)
+    assert resumed.dataset_checkpoint==selected and resumed.manifest==selected_config.manifest
+    assert p.reads==before
+    assert _verified_restart_restore(p.q,selected_config,'stream').dataset_checkpoint==newer

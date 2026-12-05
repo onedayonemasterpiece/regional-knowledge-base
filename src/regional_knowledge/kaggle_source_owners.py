@@ -25,8 +25,8 @@ from .recovery_s3 import S3ConditionalRecoveryStore
 from .queue_writer import QueueWriterAuthority
 
 
-def _verified_restart_restore(queue, restore, stream):
-    """Resume only a checkpoint already verified by this stream's publisher."""
+def _verified_restart_restore(queue, restore, stream, *, checkpoint=None):
+    """Keep a submitted launch pin; otherwise select the publisher's verified latest."""
     from dataclasses import replace
     from .kaggle_dataset_base import DatasetCheckpoint
     from .kaggle_pg_snapshot_native import compatible_versions
@@ -42,7 +42,7 @@ def _verified_restart_restore(queue, restore, stream):
             return restore
         row=db.execute('SELECT latest_json FROM rkb_dataset_recovery_store WHERE storage=?',(storage,)).fetchone()
         if row is None or not row['latest_json']:return restore
-        checkpoint=DatasetCheckpoint.from_wire(json.loads(row['latest_json']))
+        checkpoint=checkpoint or DatasetCheckpoint.from_wire(json.loads(row['latest_json']))
         if (checkpoint.owner_slug,checkpoint.dataset_slug,checkpoint.database_generation)!=(
                 initial.owner_slug,initial.dataset_slug,initial.database_generation):
             raise JournalConflict('verified_restart_checkpoint_identity_changed')
@@ -288,12 +288,14 @@ def configured_source_service():
     with queue.connect(write=False) as db:
         run_id=db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
         runtime=queue._runtime_row(db,run_id) if run_id else None
+    selected_checkpoint=None
     target_path=queue.path.parent/'bge-launches'/str(run_id)/'target.json'
     if (run_id and runtime is not None and runtime['expected_json'] and target_path.is_file()
             and value.get('source_restore',{}).get('dataset_checkpoint') is not None):
         from .kaggle_launch_config import load_target_launch
         target=load_target_launch(target_path)
-        checkpoint=target.dataset_checkpoint.wire()
+        selected_checkpoint=target.dataset_checkpoint
+        checkpoint=selected_checkpoint.wire()
         value['run_id']=run_id;value['database']=target.database.wire()
         restore=value['source_restore'];manifest=checkpoint['manifest']
         restore.update(dataset_checkpoint=checkpoint,operation_key='rkb-restore-'+run_id,
@@ -322,7 +324,7 @@ def configured_source_service():
     if 'source_restore' in value:
         from .kaggle_restore_startup import SourceRestoreConfig
         restore=SourceRestoreConfig.from_wire(value['source_restore'])
-        restore=_verified_restart_restore(queue,restore,value['stream'])
+        restore=_verified_restart_restore(queue,restore,value['stream'],checkpoint=selected_checkpoint)
     snapshot=None
     if 'source_snapshot' in value:
         from .kaggle_snapshot_startup import SourceSnapshotConfig
