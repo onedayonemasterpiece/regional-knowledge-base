@@ -81,7 +81,7 @@ class AccountBegin(ParticipantInput):
 class AccountConfirm(ParticipantInput):
     link_id: UUID
     expected_link_revision: int = Field(ge=1)
-    method: Literal["owner_confirmed_slack", "provider_observation"]
+    method: Literal["owner_confirmed_slack", "owner_confirmed_projects_hub", "provider_observation"]
     observation_id: UUID | None = None
     reason: str = Field(min_length=1, max_length=3000)
 
