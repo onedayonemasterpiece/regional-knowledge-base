@@ -79,10 +79,12 @@ def test_automatic_preallocation_repeats_after_successor_becomes_ready(tmp_path)
     old=q.request_startup()['run_id'];ref='owner/rkb-bge-m3-cpu'
     token=q.launch_claim(old,provider_ref=ref);q.launch_record(old,ref,provider_version=7)
     q.maintenance(preallocate=True)
-    with q.connect(write=False) as db:assert db.execute('SELECT successor FROM control').fetchone()[0] is None
+    with q.connect(write=False) as db:
+        cold_successor=db.execute('SELECT successor FROM control').fetchone()[0]
+        assert cold_successor is not None
     q.heartbeat(old,token,ready=True)
     q.maintenance()
-    with q.connect(write=False) as db:assert db.execute('SELECT successor FROM control').fetchone()[0] is None
+    with q.connect(write=False) as db:assert db.execute('SELECT successor FROM control').fetchone()[0]==cold_successor
     q.maintenance(preallocate=True)
     with q.connect(write=False) as db:new=db.execute('SELECT successor FROM control').fetchone()[0]
     next_token=q.launch_claim(new,provider_ref=ref);q.launch_record(new,ref,provider_version=8)
