@@ -54,6 +54,26 @@ link revision and current `public_search` capability. An email, transcript,
 caller-supplied canonical UUID or service credential is insufficient. The new
 read route cannot create/confirm links or grant capabilities.
 
+For the two locally administered application owners, use the existing protected
+RKB owner CLI instead of introducing a browser invitation ceremony:
+
+```sh
+python -m regional_knowledge.personal_auth_cli bind-ph-owner \
+  --database /PRIVATE/PH/projects-hub.sqlite3 --tenant https://PH_ORIGIN \
+  --actor-id usr_EXISTING_OWNER --workspace-id ws_EXISTING_OWNER \
+  --operation-key ph-owner-binding-UNIQUE --reason 'Owner provisions own local integration'
+```
+
+This is an **explicit owner attestation**, recorded as
+`owner_confirmed_projects_hub`; it does not fabricate a provider observation or
+claim a personal login happened. The command requires the current RKB owner
+authority and an existing canonical profile, reads the actual PH database
+read-only, and checks the exact `platform_owner` and owner membership. It maps
+only that RKB owner, creates no grants or credentials, and reuses the existing
+begin/confirm operation ledger on retry. Use the database and origin of the
+running PH service. This method remains outside the public MCP mutation surface.
+Other people's links still require independently authenticated provider proof.
+
 The paired PH descriptor and its `PROJECTS_HUB_RKB_CONFIG` key are documented in
 Projects Hub's `docs/operations/regional-knowledge-provider.md`. The body codec is
 `rkb.knowledge-query.v2`; the response is `rkb.knowledge-search.v2`. Request ID,
