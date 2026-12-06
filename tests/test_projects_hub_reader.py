@@ -69,6 +69,26 @@ async def test_actual_asgi_verified_human_link_same_queue_and_typed_http_final_i
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('status', ['pending', 'ok'])
+async def test_no_output_receipt_preserves_startup_failure_but_never_issues_evidence(target, monkeypatch, status):
+    s = target
+    _, app, body, headers = setup(s)
+    async def response(query, **kwargs):
+        s.auth.resolver.release(kwargs['authority'])
+        return dict(status=status, reason='target_warming' if status == 'pending' else None,
+            mode='hybrid', evidence=[dict(id='unattested', text='Must not escape')],
+            observed_data_seq=5, observed_projection_seq=5)
+    monkeypatch.setattr(s.backend, 'search_adapter', response)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=('127.0.0.1', 9001)),
+                                 base_url='http://127.0.0.1') as client:
+        value = (await client.post(PATH, json=body, headers=headers)).json()
+    assert value['evidence'] == [] and value['status'] == 'unavailable'
+    assert value['reason'] == ('target_warming' if status == 'pending' else 'context_gap')
+    assert value['context_gap'] is (status != 'pending')
+    assert not s.auth.resolver._contexts
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('bad',['missing_link','revision','actor','tenant','remote','credential','public_header'])
 async def test_no_service_credential_or_caller_projection_can_grant_human_rights(target,bad):
     s=target;row=linked(s)
