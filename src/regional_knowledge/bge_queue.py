@@ -16,7 +16,8 @@ import sqlite3
 import time
 import threading
 import uuid
-from .bge_contract import SPACE, JOB_SECONDS, validate_vector
+from .bge_contract import SPACE, validate_vector
+from .kaggle_compute_contract import JOB_SECONDS
 
 IDLE_SECONDS = 1800
 ROTATE_SECONDS = 8 * 3600 + 15 * 60  # Drain/checkpoint before the nine-hour limit.

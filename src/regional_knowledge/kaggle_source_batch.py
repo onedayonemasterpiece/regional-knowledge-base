@@ -29,6 +29,9 @@ async def materialize_packet(worker, command, *, acquire, database):
     from .kaggle_source_materializer import NativeSourceCompiler, materializer_fingerprint, failure
     d = validate_command(command); source = command.ids['source_id']; idx = d['batch_index']
     part=d['component']
+    from . import kaggle_source_batch_legacy as legacy
+    if d['materializer_sha256'] == legacy.previous_packet_fingerprint():
+        return await legacy.materialize_packet(worker, command, acquire=acquire, database=database)
     worker._current(); started = time.monotonic()
     async with acquire() as connection:
         async with connection.transaction():
