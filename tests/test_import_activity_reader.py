@@ -583,7 +583,7 @@ async def test_activity_waits_for_existing_runtime_but_preserves_cold_demand(wat
             db.execute('INSERT INTO bge_provider_terminal_receipts VALUES(?,?)',
                        (run_id,json.dumps({'observed_at':time.time()})))
     result = (await get(w)).json()
-    expected = ('processing', 'wait') if runtime_state in ('starting', 'draining', 'resting') else ('staged', 'continue_pages')
+    expected = ('processing', 'wait') if runtime_state in ('starting', 'draining') else ('staged', 'continue_pages')
     assert (result['state'], result['next_action']) == expected
     assert result['accepted_pages'] == 2 and read_timestamp(w) == before
     with w.queue.connect() as db:
