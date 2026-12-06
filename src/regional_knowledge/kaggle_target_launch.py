@@ -109,7 +109,7 @@ def read_empty_intent(queue,run_id):
         return json.loads(row['intent_json']) if row else None
 
 
-def compose_target(template,config,target,*,queue,repository):
+def compose_target(template,config,target,*,queue,repository,compute_only=False):
     if type(target) is not TargetLaunchSpec or config.get('transport')!='wss':
         raise ValueError('typed target requires existing WSS transport')
     relative,files,code_entries = source_bundle(repository)
@@ -118,7 +118,7 @@ def compose_target(template,config,target,*,queue,repository):
     if len({e['name'] for e in entries}) != len(entries):
         raise ValueError('unique bounded final artifact inventory required')
     intent = read_empty_intent(queue,config['run_id'])
-    if target.database.mode == 'NEW_EMPTY_GENERATION':
+    if target.database.mode == 'NEW_EMPTY_GENERATION' and not compute_only:
         sql_hashes = {name[4:]:digest(data.encode('utf-8')) for name,data in files.items() if name.startswith('sql/')}
         if (intent is None or intent['database']!=target.database.wire()
                 or intent['run_id']!=config['run_id'] or intent['launch_nonce']!=config['launch_nonce']
@@ -136,6 +136,9 @@ def compose_target(template,config,target,*,queue,repository):
         **runtime_wire,sql_root=str(root/relative/'sql'),initialization_intent=intent))
     if target.stage0 is not None:
         config['stage0']=target.stage0.wire()
+    if compute_only:
+        config.pop('target_runtime')
+        config.update(compute_only=True,shared_reads=False)
     # This extractor only writes predetermined bounded source files. It runs
     # before control; model imports, pool creation and initdb occur after ATTACH.
     entry = '''
@@ -217,7 +220,10 @@ if __name__ == '__main__':
         async def aclose(self):
             if self.instance is not None:
                 await self.instance.aclose()
-    if RUN_CONFIG['target_runtime'].get('recovery') is not None:
+    if RUN_CONFIG.get('compute_only'):
+        _rkb_stage('compute_worker_start')
+        main()
+    elif RUN_CONFIG['target_runtime'].get('recovery') is not None:
         _rkb_stage('recovery_import_start')
         from regional_knowledge.kaggle_recovery_composition import DeferredRecoveryRuntime
         _rkb_stage('recovery_import_complete')
@@ -239,6 +245,8 @@ if __name__ == '__main__':
     source = template.replace('RUN_CONFIG = {}','RUN_CONFIG = '+repr(config),1)
     if len(source.encode())>MAX_NOTEBOOK_SOURCE_BYTES:
         raise ValueError('provider notebook source byte budget exceeded')
+    if compute_only:
+        return source
     def role_hash(roles):
         return digest(canonical(sorted((e['role'],e['name'],e['size'],e['sha256'])
                                       for e in entries if e['role'] in roles)))

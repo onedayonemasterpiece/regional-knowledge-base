@@ -130,6 +130,9 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                                           _identifier(hello['launch_nonce']),
                                           _identifier(hello['runtime_incarnation']))
             generation = attachment['connection_generation']
+            compute_only = attachment.get('compute_only', False)
+            if compute_only:
+                shared = source_dispatch = recovery_dispatch = None
             logger.info(json.dumps({'event': 'bge_channel_attached', 'run_id': run_id,
                                     'connection_generation': generation,
                                     'provider_bound': attachment['provider_version'] is not None}))
@@ -261,7 +264,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                 # the existing target checkpoint owner before sending STOP;
                 # Pending publication is not permission to discard this run.
                 # The target callback enforces the original nine-hour limit.
-                if before_stop is not None:
+                if before_stop is not None and not compute_only:
                     if stop_checkpoint is None:
                         logger.info(json.dumps({'event':'bge_stop_checkpoint',
                             'run_id':run_id,'connection_generation':generation,'outcome':'started'}))
