@@ -220,6 +220,8 @@ class RecoveryPhaseDispatch:
                 raise StaleClaim('recovery assignment changed')
             identity=json.loads(job['identity'])
             payload=dict(id=job_id,claim=job['claim'],kind='recovery_phase',**identity)
+        if identity['phase'] == 'apply':
+            payload['compute_slots'] = max(1, self.queue.ready_compute_slots())
         if identity['phase'] in ('prepare','drill_prepare','schema_bundle_stage','dataset_verify'):
             # Kernel metadata readback drops Dataset version qualifiers.
             # Resolve an exact-version SDK download ticket instead of claiming

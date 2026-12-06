@@ -181,8 +181,9 @@ class WorkerRecoveryPhases:
         fields={'type','protocol_version','connection_generation','id','claim','kind','run_id',
             'launch_nonce','runtime_incarnation','database_generation','writer_generation','phase',
             'operation_key','request_sha256','arguments','compute_claim','dispatch_generation'}
-        optional={'download_ticket','dataset_base','dataset_observation'}
+        optional={'download_ticket','dataset_base','dataset_observation','compute_slots'}
         if (not isinstance(frame,dict) or set(frame)-optional!=fields
+                or type(frame.get('compute_slots',0)) is not int or frame.get('compute_slots',0)<0
                 or ('dataset_base' in frame)!=('dataset_observation' in frame)
                 or 'dataset_base' in frame and frame.get('phase')!='prepare'
                 or 'download_ticket' in frame and frame.get('phase') not in ('prepare','drill_prepare','schema_bundle_stage','dataset_verify') or frame['type']!='DISPATCH'
