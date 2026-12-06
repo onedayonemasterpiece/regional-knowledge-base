@@ -36,7 +36,7 @@ def test_two_connections_reconnect_and_stale_disconnect_are_fenced(tmp_path):
     queue, run, token, nonce, _, now = prepared(tmp_path)
     other = BgeQueue(queue.path, clock=lambda: now[0])
     first = queue.attach_channel(run, token, nonce, 'runtime-a')
-    assert first == {'connection_generation': 1, 'provider_version': '7'}
+    assert first == {'connection_generation': 1, 'provider_version': '7', 'compute_only': False}
     queue.heartbeat(run, token, ready=True, connection_generation=1)
     assert queue.channel_status(run, token, 1)['ready']
     job = queue.claim(run, token, connection_generation=1)

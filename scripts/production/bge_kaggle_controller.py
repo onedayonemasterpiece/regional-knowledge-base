@@ -264,7 +264,10 @@ def worker_source(template, queue, run_id, token, broker, *, transport='http', t
         raise ValueError('worker config slot missing')
     if target is not None:
         from regional_knowledge.kaggle_target_launch import compose_target
-        return compose_target(template,config,target,queue=queue,repository=Path(__file__).resolve().parents[2])
+        with queue.connect(write=False) as db:
+            compute_only=bool(db.execute('select compute_only from runs where id=?',(run_id,)).fetchone()[0])
+        return compose_target(template,config,target,queue=queue,repository=Path(__file__).resolve().parents[2],
+            compute_only=compute_only)
     return template.replace('RUN_CONFIG = {}','RUN_CONFIG = '+repr(config),1)
 
 def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
@@ -306,7 +309,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
     probed={}
     dataset_probe_at=None;dataset_probe=None
     while True:
-        reconcile_provider_history(api,queue,current_only=True)
+        reconcile_provider_history(api,queue,current_only=True,limit=8)
         try:
             runs=queue.maintenance(preallocate=os.getenv('RKB_BGE_PREQUEUE_SUCCESSOR')=='1')
         except Exception as error:
@@ -332,7 +335,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                             dataset_probe_at is None or time.monotonic()-dataset_probe_at>=30):
                         from deploy_story_registry import refresh_main_for_rotation
                         refresh_main_for_rotation()
-                    if target_spec is not None and target_spec.dataset_checkpoint is not None:
+                    if target_spec is not None and target_spec.dataset_checkpoint is not None and not run.get('compute_only'):
                         from regional_knowledge.kaggle_launch_config import successor_target
                         target_spec=successor_target(queue,target_spec.wire(),run_id)
                     dataset_sources=(target_spec.stage0.dataset_sources
@@ -361,7 +364,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                     boundary='launch_preparation'
                     preparation_step='create_private_folder'
                     folder=state/run_id;folder.mkdir(mode=0o700,exist_ok=True)
-                    if target_spec is not None and target_spec.database.mode=='NEW_EMPTY_GENERATION':
+                    if target_spec is not None and target_spec.database.mode=='NEW_EMPTY_GENERATION' and not run.get('compute_only'):
                         preparation_step='verify_empty_journal_intent'
                         import asyncio
                         from regional_knowledge.kaggle_target_launch import persist_empty_intent
@@ -369,7 +372,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
                         asyncio.run(persist_empty_intent(queue,run_id,target_spec,launch_nonce=nonce,
                             recovery_journal=recovery_journal,
                             sql_hashes=target_sql_hashes(target_spec,Path(__file__).resolve().parents[2])))
-                    if target_spec is not None and target_spec.database.mode=='VERIFIED_INITIALIZED':
+                    if target_spec is not None and target_spec.database.mode=='VERIFIED_INITIALIZED' and not run.get('compute_only'):
                         # A restore target pins one writer generation minted for
                         # one run. A successor created by later demand (reboot,
                         # retire) cannot adopt a generation already used by that
