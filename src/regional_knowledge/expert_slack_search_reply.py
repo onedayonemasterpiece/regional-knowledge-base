@@ -372,7 +372,7 @@ class ExpertSlackSearchReply:
                         raise PermissionError("source access revoked")
                     evidence=render_evidence(issued.render(issued.gated.result),ctx)
                     text=(_error_reply(evidence.get("reason"))
-                          if evidence.get("context_gap") is True and evidence.get("status")=="unavailable"
+                          if evidence.get("status")=="unavailable"
                           else answer_from_evidence(evidence,query))
             permit=None
             async def claim_for_post():
