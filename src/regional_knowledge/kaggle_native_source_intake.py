@@ -212,12 +212,15 @@ class NativeSourceIntake:
             if command.encode()==c.encode() and state['pending_kind']=='stage':return actor
             from .source_batch import CODEC,ROUTE,resolved_command
             from .kaggle_source_materializer import materializer_fingerprint
+            from .kaggle_source_batch_legacy import previous_packet_fingerprint
+            fingerprints={v for v in (materializer_fingerprint(),previous_packet_fingerprint()) if v}
             value=json.loads(command.payload);component=value.get('component')
             expected=dict(codec=CODEC,ingestion_id=proof.ingestion_id,batch_index=proof.batch_index,
                 batch_count=proof.batch_index+1,last_batch_sha256=digest(c.payload),
-                materializer_sha256=materializer_fingerprint(),component=component)
+                materializer_sha256=value.get('materializer_sha256'),component=component)
             if (parent.apply_state!='APPLIED' or parent.apply_receipt is None or parent.apply_receipt.status!='applied'
                     or command.route!=ROUTE or component not in ('text','semantic') or value!=expected
+                    or value.get('materializer_sha256') not in fingerprints
                     or command.person_id!=actor or command.ids!=c.ids or command.request_id!=c.request_id
                     or command.operation_key!=self._operation({'ingestion_id':proof.ingestion_id},'batch',f'{proof.batch_index}:{component}')
                     or state['batch_count']!=proof.batch_index+1 or state['last_batch_sha256']!=digest(c.payload)

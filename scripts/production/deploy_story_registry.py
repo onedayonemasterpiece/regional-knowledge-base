@@ -356,6 +356,11 @@ def compiler_checkpoint_preflight(source):
         (base, latest), = db.execute("SELECT checkpoint_json,latest_json FROM rkb_dataset_recovery_store").fetchall()
         saved = json.loads(latest or base)["base_sequence"]
     if saved < accepted:
+        if (source / 'src/regional_knowledge/kaggle_compute_rollout.py').is_file():
+            proof = ("import sys; from regional_knowledge.kaggle_compute_rollout import packet_runtime_accepts; "
+                     "print(packet_runtime_accepts(sys.argv[1],sys.argv[2],sys.argv[3]))")
+            if cmd("env", "PYTHONPATH="+str(source/'src'),sys.executable,"-c",proof,
+                   STATE/'bge/queue.sqlite',source,pins[0]) == "True":return
         raise RuntimeError("compiler changed: wait for the accepted prefix checkpoint before rollout")
 
 
