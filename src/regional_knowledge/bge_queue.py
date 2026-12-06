@@ -113,6 +113,8 @@ class BgeQueue:
             if 'provider_version' not in {row['name'] for row in db.execute('pragma table_info(runs)')}:
                 db.execute('alter table runs add column provider_version integer')
             columns={row['name'] for row in db.execute('pragma table_info(runs)')}
+            if 'compute_only' not in columns:
+                db.execute('alter table runs add column compute_only integer not null default 0')
             for name,definition in (
                 ('launch_nonce','text'),
                 ('runtime_incarnation','text'),
@@ -134,7 +136,7 @@ class BgeQueue:
     def _schema_current(self):
         try:
             with self.connect(write=False) as db:
-                db.execute('select id,status,token_hash,started,heartbeat,useful,ready_at,provider_ref,launch_state,diagnostics,provider_version,launch_nonce,runtime_incarnation,connection_generation,channel_active,attachment_conflict,bootstrap_finalized_at from runs limit 0')
+                db.execute('select id,status,token_hash,started,heartbeat,useful,ready_at,provider_ref,launch_state,diagnostics,provider_version,launch_nonce,runtime_incarnation,connection_generation,channel_active,attachment_conflict,bootstrap_finalized_at,compute_only from runs limit 0')
                 if db.execute('select current_run,successor,startup_ref,startup_state,startup_failures from control where id=1').fetchone() is None:
                     return False
                 db.execute('select run_id,receipt_json from bge_provider_terminal_receipts limit 0')
@@ -247,7 +249,7 @@ class BgeQueue:
     def _runtime_termination_pending(db):
         # Retain exact termination proof; Launcher rests do not delay RKB demand.
         row=db.execute("SELECT p.receipt_json FROM runs r LEFT JOIN bge_provider_terminal_receipts p "
-            "ON p.run_id=r.id WHERE r.ready_at IS NOT NULL ORDER BY r.rowid DESC LIMIT 1").fetchone()
+            "ON p.run_id=r.id WHERE r.ready_at IS NOT NULL AND r.compute_only=0 ORDER BY r.rowid DESC LIMIT 1").fetchone()
         return row is not None and row[0] is None
 
     def _ensure(self, db, now, *, useful=True):
@@ -548,6 +550,7 @@ class BgeQueue:
                            'useful=case when connection_generation=0 then ? else useful end where id=?',
                            (runtime_incarnation,generation,now,now,run_id))
                 result={'connection_generation':generation,
+                        'compute_only':bool(run['compute_only']),
                         'provider_version':str(run['provider_version']) if run['provider_version'] is not None else None}
         if conflict:
             _LOG.warning('bge_attachment_conflict run_id=%s dispatch_fenced=true',run_id)
@@ -733,9 +736,9 @@ class BgeQueue:
         """
         now=self.clock()
         with self.connect(write=False) as db:
-            if self._shared_enabled(db):
-                raise StaleAttachment('target assignments require shared admission')
             run=self._authorize(db,run_id,token,now)
+            if self._shared_enabled(db) and not run['compute_only']:
+                raise StaleAttachment('target assignments require shared admission')
             self._dispatch_authorize(run,connection_generation)
             self._require_runtime(db,run_id,connection_generation)
             if connection_generation is None:
@@ -801,16 +804,20 @@ class BgeQueue:
     def claim(self, run_id, token, *, connection_generation=None):
         now=self.clock()
         with self.connect() as db:
-            if self._shared_enabled(db):
-                raise StaleAttachment('target assignments require shared admission')
             self._expire(db,now);run=self._authorize(db,run_id,token,now)
+            if self._shared_enabled(db) and not run['compute_only']:
+                raise StaleAttachment('target assignments require shared admission')
             self._dispatch_authorize(run,connection_generation)
             self._require_runtime(db,run_id,connection_generation)
             if connection_generation is not None and run['provider_version'] is None:
                 return None
             db.execute('update runs set heartbeat=? where id=?',(now,run_id))
             if run['status']!='ready' or db.execute("select 1 from jobs where run_id=? and state='claimed'",(run_id,)).fetchone():return None
-            job=db.execute("select * from jobs where state='pending' and kind in ('query','document') order by case kind when 'query' then 0 else 1 end,created,id limit 1").fetchone()
+            if run['compute_only']:
+                job=db.execute("select * from jobs where state='pending' and kind='document' "
+                    "and json_extract(identity,'$.source_vector') is not null order by created,id limit 1").fetchone()
+            else:
+                job=db.execute("select * from jobs where state='pending' and kind in ('query','document') order by case kind when 'query' then 0 else 1 end,created,id limit 1").fetchone()
             if job is None:return None
             claim=secrets.token_urlsafe(24)
             db.execute("update jobs set state='claimed',run_id=?,claim=?,lease_until=?,attempt=attempt+1,updated=? where id=?",(run_id,claim,now+JOB_SECONDS,now,job['id']))
@@ -1065,7 +1072,7 @@ class BgeQueue:
             if self._run_expired(run, now) and not idle_due:
                 return False
             current = db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
-            if not idle_due and current == run_id and run['status']!='draining' and now - runtime_started(run) < 9 * 3600:
+            if not idle_due and (current == run_id or run['compute_only']) and run['status']!='draining' and now - runtime_started(run) < 9 * 3600:
                 return False
             if pending(db, run_id):
                 return False
@@ -1157,7 +1164,7 @@ class BgeQueue:
                 "AND json_extract(identity,'$.phase') IN ('snapshot_status','source_history','original_pages') "
                 "LIMIT 256)", (now-DONE_QUERY_RETENTION_SECONDS,)).rowcount
             if retired:_LOG.info('bge_terminal_read_results_retired count=%s',retired)
-            return [dict(row) for row in db.execute('select id,status,launch_state,provider_ref,provider_version from runs').fetchall()]
+            return [dict(row) for row in db.execute('select id,status,launch_state,provider_ref,provider_version,compute_only from runs').fetchall()]
 
     def provider_reconciliation_page(self, *, limit=2):
         """Explicit diagnostic history sweep; not an automatic launch prerequisite.
@@ -1278,6 +1285,8 @@ class BgeQueue:
     def _provider_owner_ids(db):
         control=db.execute('select current_run,successor from control where id=1').fetchone()
         owners={value for value in control if value is not None}
+        owners.update(r[0] for r in db.execute("select id from runs where compute_only=1 "
+            "and (status in ('starting','ready','draining') or launch_state in ('dispatching','dispatched'))"))
         if db.execute("select 1 from sqlite_master where type='table' and name='bge_shared_admission'").fetchone():
             owners.update(r[0] for r in db.execute('select run_id from bge_shared_admission where run_id is not null'))
         if db.execute("select 1 from sqlite_master where type='table' and name='rkb_writer_control'").fetchone():
@@ -1288,6 +1297,24 @@ class BgeQueue:
 
     def provider_owned_run_ids(self):
         with self.connect(write=False) as db:return self._provider_owner_ids(db)
+
+    def reserve_compute(self, provider_ref):
+        """Explicit owned compute slot; never changes either writer pointer."""
+        if (not isinstance(provider_ref,str) or provider_ref.count('/')!=1
+                or any(not part or not all(c.isascii() and (c.isalnum() or c=='-') for c in part)
+                       for part in provider_ref.split('/'))):
+            raise ValueError('stable compute provider reference required')
+        with self.connect() as db:
+            previous=db.execute('select * from runs where provider_ref=? order by rowid desc limit 1',
+                (provider_ref,)).fetchone()
+            if previous:
+                if not previous['compute_only']:raise ValueError('writer notebook cannot be a compute slot')
+                if not db.execute('select 1 from bge_provider_terminal_receipts where run_id=?',
+                        (previous['id'],)).fetchone():
+                    return previous['id']
+            run_id=self._new_run(db,self.clock())
+            db.execute('update runs set compute_only=1,provider_ref=? where id=?',(provider_ref,run_id))
+            return run_id
 
     def reserve_successor(self):
         """Operator-authorized early allocation; reuse the one existing slot."""
@@ -1326,11 +1353,11 @@ class BgeQueue:
             current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
             early=(control['successor']==run_id and current is not None and current['status']=='ready'
                    and not self._run_expired(current,self.clock()))
-            if self._runtime_termination_pending(db) and not early:return None
+            if self._runtime_termination_pending(db) and not early and not row['compute_only']:return None
             # The current request is claimed once. Historical run rows retain
             # their original outcomes but do not reserve new development work.
             control=db.execute('select current_run,successor from control where id=1').fetchone()
-            if run_id not in tuple(control):return None
+            if run_id not in tuple(control) and not row['compute_only']:return None
             # Claim once. An ambiguous provider response is reconciled by its
             # stable notebook slug, never retried as an unknown second launch.
             db.execute("update runs set launch_state='dispatching',provider_ref=coalesce(provider_ref,?),started=? where id=?",(provider_ref,self.clock(),run_id))

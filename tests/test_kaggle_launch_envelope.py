@@ -136,7 +136,7 @@ def test_actual_controller_queue_classifies_not_sent_and_preserves_unknown_witho
     monkeypatch.setattr(module,'worker_source',source)
     # Do not create another run after known not-sent; inspect this exact run for
     # two loop iterations. Ambiguous saves must reconcile without another push.
-    def maintenance():
+    def maintenance(*, preallocate=False):
         with queue.connect(write=False) as db:return [dict(db.execute('SELECT * FROM runs WHERE id=?',(run,)).fetchone())]
     monkeypatch.setattr(queue,'maintenance',maintenance)
     monkeypatch.setattr(module,'notebook_snapshot',lambda *args:dict(run_id='previous-unrelated-run',version=4))
