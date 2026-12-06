@@ -111,13 +111,11 @@ def compose_source_service(*,queue,oauth_provider,participants,object_store,stre
         if source_restore is not None and source_restore.dataset_checkpoint is not None:
             from .dataset_recovery_store import DatasetRecoveryStore
             from .kaggle_dataset_publisher import KaggleDatasetPublisher,authenticated_service_api
-            # The journal follows verified Saved; the worker keeps its frozen restore input.
-            store_restore=_verified_restart_restore(queue,source_restore,stream)
-            checkpoint=store_restore.dataset_checkpoint
+            checkpoint=source_restore.dataset_checkpoint
             api=authenticated_service_api()
             publisher=KaggleDatasetPublisher(api,provider_ref=checkpoint.owner_slug+'/'+checkpoint.dataset_slug,
                 owner=api.get_config_value(api.CONFIG_NAME_USER))
-            store=DatasetRecoveryStore(queue,checkpoint=checkpoint,manifest_ref=store_restore.manifest,
+            store=DatasetRecoveryStore(queue,checkpoint=checkpoint,manifest_ref=source_restore.manifest,
                 publisher=publisher,writer_guard=writer,stream=stream)
         else:
             store=S3ConditionalRecoveryStore(client=object_store.client,bucket=object_store.bucket,
