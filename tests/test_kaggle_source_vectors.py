@@ -95,7 +95,8 @@ async def test_restore_apply_reuses_vector_without_a_running_helper(accepted):
 from test_bge_shared_channel import peer
 
 
-def test_real_master_socket_accepts_helper_vector_and_commits_parent_once(peer):
+@pytest.mark.parametrize("cache_failure", [False, True])
+def test_real_master_socket_accepts_helper_vector_and_commits_parent_once(peer, cache_failure):
     import base64
     import time
     from test_bge_shared_channel import connect, ready, receive_expected, send, release
@@ -106,6 +107,13 @@ def test_real_master_socket_accepts_helper_vector_and_commits_parent_once(peer):
     retained = {}
     async def configure():
         _, journal = journal_fixture()
+        if cache_failure:
+            from regional_knowledge.recovery_journal import StoreUnavailable
+            original_put = journal.store.put_if_absent
+            async def put(key, data):
+                if "/source-vectors/" in key:raise StoreUnavailable("synthetic compute cache unavailable")
+                return await original_put(key, data)
+            journal.store.put_if_absent = put
         handler = source_import_handler(revisions=VERSIONS, check_sha256='a'*64, apply_sha256='b'*64)
         spool = ControlSpool(p.q,p.auth.p.registry,journal,HandlerRegistry([handler]))
         command = resolved(person_id=p.auth.p.owner.subject)
@@ -136,7 +144,8 @@ def test_real_master_socket_accepts_helper_vector_and_commits_parent_once(peer):
             p.q.complete(helper,helper_token,child['id'],child['claim'],SPACE,[vector],{},
                 connection_generation=helper_generation)
             response = receive_expected(socket,'SOURCE_VECTOR_RESULT')
-            assert response['vector'] == vector and response['request_id']=='vector-fixture'
+            assert response['vector'] == (None if cache_failure else vector)
+            assert response['request_id']=='vector-fixture'
             release(socket,generation,parent)
             send(socket,generation,'SOURCE_COMMAND_RESULT',job_id=parent['id'],claim=parent['claim'],
                 receipt=receipt_wire(native_receipt(retained['command'],retained['handler'])),
