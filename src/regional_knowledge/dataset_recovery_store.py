@@ -45,17 +45,24 @@ class DatasetRecoveryStore:
             if json.loads(existing['checkpoint_json'])!=checkpoint.wire():
                 if not existing['latest_json'] or json.loads(existing['latest_json'])!=checkpoint.wire():
                     saved=DatasetCheckpoint.from_wire(json.loads(existing['latest_json'] or existing['checkpoint_json']))
+                    older=checkpoint.dataset_version<saved.dataset_version
                     if (checkpoint.database_generation!=saved.database_generation
-                            or checkpoint.dataset_version<=saved.dataset_version
-                            or checkpoint.base_sequence<=saved.base_sequence):
+                            or checkpoint.dataset_version==saved.dataset_version
+                            or (checkpoint.base_sequence>saved.base_sequence if older
+                                else checkpoint.base_sequence<=saved.base_sequence)):
                         raise JournalConflict('dataset_checkpoint_change_requires_verified_promotion')
                     # Explicit restore input is separate from verified Saved.
                     # Remember only immutable provider metadata; native prepare
                     # still verifies the archive/PG before serving or promotion.
                     def retained_control(file,key):
                         with queue.connect(write=False) as db:
-                            row=db.execute('SELECT data FROM rkb_dataset_recovery_objects WHERE storage=? AND key=?',
+                            row=db.execute('SELECT data,covered_version FROM rkb_dataset_recovery_objects WHERE storage=? AND key=?',
                                 (self.storage_identity,key)).fetchone()
+                        # A pre-submitted old base is usable only from already
+                        # covered metadata; it never moves the Saved pointer.
+                        if older and (row is None or row['covered_version'] is None
+                                or row['covered_version']>checkpoint.dataset_version):
+                            raise JournalConflict('dataset_checkpoint_change_requires_verified_promotion')
                         if row is None:return publisher.read_control(file,version=checkpoint.dataset_version)
                         if len(row[0])!=file.size or hashlib.sha256(row[0]).hexdigest()!=file.sha256:
                             raise JournalConflict('dataset_control_metadata_binding_changed')
