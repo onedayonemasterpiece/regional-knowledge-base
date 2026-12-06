@@ -20,6 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from .bge_contract import REVISION, SPACE
 from .bge_error_facts import failure_facts
+from .recovery_journal import StoreUnavailable, JournalLimit
 from .bge_queue import StaleClaim, StaleAttachment
 from .kaggle_protocol import RESULT_MAX_BYTES, decode_envelope, QueryResult, PassageReadResult, StoryReadResult
 from .kaggle_protocol import SqlHealthResult
@@ -360,7 +361,10 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                     for key,task in tuple(vector_requests.items()):
                         if task.done():
                             try:vector=task.result()
-                            except TimeoutError:vector=None
+                            except (TimeoutError, StoreUnavailable, JournalLimit) as error:
+                                vector=None
+                                logger.warning("source_vector_fallback run_id=%s request_id=%s reason=%s",
+                                    run_id,key,type(error).__name__)
                             await send('SOURCE_VECTOR_RESULT',request_id=key,vector=vector)
                             vector_requests.pop(key)
                     if not promoted or shared is None or probe_nonce is not None:
