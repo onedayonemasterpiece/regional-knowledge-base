@@ -150,3 +150,27 @@ def test_ambiguous_mount_versions_and_owners_are_not_attachable(other):
     first=pinned('first',b'pin');second=replace(pinned('second',b'pin'),url=other)
     with pytest.raises(ValueError,match='stage0_dataset_mount_ambiguous'):
         stage0.Stage0Spec((first,second),(),{'fixture-package':'1.2.3'},0)
+
+
+@pytest.mark.parametrize('prefix',['datasets/fixture-owner','fixture-owner'])
+def test_owner_qualified_dataset_mount_is_used(dataset_sandbox,prefix):
+    working,inputs,_,requests=dataset_sandbox
+    mounted=inputs/prefix/'rkb-bootstrap';mounted.mkdir(parents=True)
+    data=b'qualified dataset pinned model'
+    (mounted/'asset').write_bytes(data);(mounted/'asset').chmod(0o400)
+    plan,inventory=plan_and_inventory(working,pinned('asset',data))
+    receipt=stage0.prepare_stage0(inventory,plan.wire())
+    assert receipt['dataset_copied_bytes']==len(data)
+    assert (working/'asset').read_bytes()==data and not requests
+
+
+def test_unsafe_qualified_mount_does_not_fall_through_to_legacy(dataset_sandbox):
+    working,inputs,legacy,requests=dataset_sandbox
+    mounted=inputs/'datasets/fixture-owner/rkb-bootstrap';mounted.mkdir(parents=True)
+    data=b'pin';(legacy/'asset').write_bytes(data);(legacy/'asset').chmod(0o400)
+    (mounted/'asset').symlink_to(legacy/'asset')
+    plan,inventory=plan_and_inventory(working,pinned('asset',data))
+    with pytest.raises(stage0.Stage0Error,match='stage0_dataset_unavailable') as error:
+        stage0.prepare_stage0(inventory,plan.wire())
+    assert isinstance(error.value.__cause__,OSError)
+    assert not requests and not (working/'asset').exists()

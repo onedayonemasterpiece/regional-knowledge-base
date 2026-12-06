@@ -313,23 +313,31 @@ def _open_source(item,opener,deadline):
             if response.status!=200:raise Stage0Error('stage0_download_failed')
             yield response
         return
-    _,slug,_,name=locator
+    owner,slug,_,name=locator
     root_fd=parent=fd=None
     try:
         root=TRUSTED_INPUT_ROOT
         if not root.is_absolute() or root.resolve(strict=True)!=root:
             raise Stage0Error('stage0_dataset_mount_invalid')
         root_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-        parent=_parent(root_fd,slug+'/'+name,create=False)
-        fd=os.open(name.split('/')[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+        # Kaggle uses both qualified dataset mounts and the legacy slug root.
+        for mount in (f'datasets/{owner}/{slug}',f'{owner}/{slug}',slug):
+            try:
+                parent=_parent(root_fd,mount+'/'+name,create=False)
+                fd=os.open(name.split('/')[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+                break
+            except FileNotFoundError:
+                if parent is not None:os.close(parent);parent=None
+        else:
+            raise FileNotFoundError(f'attached dataset file missing: {owner}/{slug}/{name}')
         info=os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size!=item.size
                 or info.st_mode&0o022 and not os.fstatvfs(fd).f_flag&os.ST_RDONLY):
             raise Stage0Error('stage0_dataset_file_invalid')
         stream=os.fdopen(fd,'rb');fd=None
         with stream:yield stream
-    except OSError:
-        raise Stage0Error('stage0_dataset_unavailable') from None
+    except OSError as error:
+        raise Stage0Error('stage0_dataset_unavailable') from error
     finally:
         for handle in (fd,parent,root_fd):
             if handle is not None:os.close(handle)
