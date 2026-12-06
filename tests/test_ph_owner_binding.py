@@ -51,3 +51,9 @@ def test_local_ph_owner_binding_is_scoped_audited_and_replayable(people, tmp_pat
     expect("invalid_identity_proof", p.registry.change, p.admin, p.other.subject, 2,
         AccountConfirm(link_id=pending["link_id"], expected_link_revision=1,
             method="owner_confirmed_projects_hub", reason="wrong provider"), "wrong-proof")
+    pending_ph = p.registry.change(p.admin, p.other.subject, 2,
+        AccountBegin(provider="projects_hub", tenant="https://ph.example",
+            provider_subject="usr_other", reason="Other person's link"), "other-ph-pending")
+    expect("invalid_identity_proof", p.registry.change, p.admin, p.other.subject, 3,
+        AccountConfirm(link_id=pending_ph["link_id"], expected_link_revision=1,
+            method="owner_confirmed_projects_hub", reason="Not the configured owner"), "other-owner-proof")
