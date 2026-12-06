@@ -101,7 +101,7 @@ class DatasetSnapshotTicketIssuer:
                 pins={f.name:(f.size,f.sha256) for f in (checkpoint.manifest,checkpoint.archive,checkpoint.control,checkpoint.journal)}
                 if (package['database_generation']!=checkpoint.database_generation
                         or package['base_sequence']!=checkpoint.base_sequence
-                        or {f['name']:(f['size'],f['sha256']) for f in package['files']}!=pins):
+                        or {f['name']:(f['size'],f['sha256']) for f in package['files'] if f['name'] in pins}!=pins):
                     raise DatasetPublicationError('dataset_prune_verified_package_changed')
                 candidate=row['version'] or await asyncio.to_thread(self.publisher.published_version,operation=operation)
                 if candidate is not None and await asyncio.to_thread(self.publisher.reconcile,
@@ -109,6 +109,26 @@ class DatasetSnapshotTicketIssuer:
                     version=candidate
                     logging.getLogger(__name__).info(
                         "dataset_prune_archive_relocated saved_version=%s archive_version=%s",checkpoint.dataset_version,version)
+            with self.queue.connect(write=False) as db:
+                retained=db.execute("SELECT operation_key,package_json,version FROM rkb_dataset_seed WHERE provider_ref=? "
+                    "AND state='verified' AND version>? AND json_extract(package_json,'$.database_generation')=? "
+                    "AND EXISTS(SELECT 1 FROM json_each(package_json,'$.files') WHERE "
+                    "json_extract(value,'$.name')=? AND json_extract(value,'$.size')=? "
+                    "AND json_extract(value,'$.sha256')=?) ORDER BY version DESC LIMIT 1",
+                    (self.publisher.ref,version,checkpoint.database_generation,
+                        checkpoint.archive.name,checkpoint.archive.size,checkpoint.archive.sha256)).fetchone()
+            if retained is not None:
+                package=json.loads(retained['package_json'])
+                # Keep the original archive's verified pins. Reconcile its
+                # new provider location without promoting the frozen checkpoint.
+                operation=retained['operation_key']
+                if not await asyncio.to_thread(self.publisher.reconcile,
+                        files=tuple(DatasetUpload(**f) for f in package['files']),operation=operation,
+                        expected_version=retained['version']):
+                    raise DatasetPublicationError('dataset_retained_archive_unverified')
+                version=retained['version']
+                logging.getLogger(__name__).info('dataset_queued_archive_relocated saved_version=%s archive_version=%s',
+                    checkpoint.dataset_version,version)
             url,etag=await asyncio.to_thread(self.publisher.snapshot_download_link,
                 checkpoint.archive,version=version)
             if not self.current(binding):raise DatasetPublicationError('dataset_capture_writer_changed')
