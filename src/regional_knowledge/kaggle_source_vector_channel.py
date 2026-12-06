@@ -5,7 +5,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import secrets
 
-from .bge_contract import JOB_SECONDS, validate_vector
+from .bge_contract import validate_vector
+from .kaggle_compute_contract import JOB_SECONDS
 
 REMOTE_ENCODERS = ContextVar('rkb_source_remote_encoders', default=())
 
