@@ -85,6 +85,7 @@ class ImportActivityReader:
                     (pending,row["source_id"],row["person_id"])).fetchone():
                 pending = None
             accepted, text_batches = publication_progress(db,row) if native and native['packet_mode'] else (set(),set())
+            completed = accepted & publication_progress(db,row,'semantic')[0] if native and native['packet_mode'] else set()
             missing_semantic = enrichment_gaps(db,row) if native and native['packet_mode'] and (native['phase']=='finalized' or row['phase']=='finalized' or
                 native['rejected_batch_index'] is not None and native['rejected_batch_index'] not in text_batches) else set()
             missing_physical = unpublished_pages(accepted,row["page_count"]) if native and native["packet_mode"] and (native["read_completion_requested"] or native["phase"]=="finalized" or row["phase"]=="finalized") else set()
@@ -152,7 +153,7 @@ class ImportActivityReader:
         return dict(state=state, next_action=action,
                     last_operation_at=(datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
                                        .replace("+00:00", "Z") if timestamp is not None else None),
-                    accepted_pages=len(accepted), next_cursor=cursor)
+                    accepted_pages=len(accepted), completed_pages=len(completed), next_cursor=cursor)
 
     async def __call__(self, request):
         client = request.scope.get("client")
