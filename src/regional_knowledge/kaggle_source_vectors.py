@@ -2,10 +2,15 @@
 import asyncio
 import base64
 import json
+import logging
+import time
 
 from .bge_contract import SPACE, validate_vector
 from .bge_queue import JOB_SECONDS
 from .source_stage import canonical, digest
+
+
+LOG = logging.getLogger(__name__)
 
 
 class SourceVectorCompute:
@@ -13,6 +18,7 @@ class SourceVectorCompute:
         self.source = source
 
     async def compute(self, frame, *, run_id, token, generation):
+        started = time.monotonic()
         source = self.source
         with source.queue.connect(write=False) as db:
             job = db.execute('select * from jobs where id=?', (frame['job_id'],)).fetchone()
@@ -51,6 +57,8 @@ class SourceVectorCompute:
         key = journal.prefix + '/source-vectors/' + f'{entry.command.sequence:020d}/' + digest(canonical(binding))
         cached = await journal.store.read(key, max_bytes=65536)
         if cached is not None:
+            LOG.info('source_vector_result run_id=%s parent_job_id=%s sequence=%s outcome=cache',
+                run_id, frame['job_id'], entry.command.sequence)
             return validate_vector(json.loads(cached.data)['vector'])
         if not await asyncio.to_thread(source.queue.ready_compute_slots):return None
         child = await asyncio.to_thread(source.queue.enqueue, entry.command.person_id, key, [text],
@@ -62,4 +70,6 @@ class SourceVectorCompute:
         # The existing Dataset journal exports these bytes with ordinary Saved.
         # Pending SQLite storage is not a remote persistence receipt.
         await journal.store.put_if_absent(key, canonical({**binding, 'vector': vector}))
+        LOG.info('source_vector_result run_id=%s parent_job_id=%s sequence=%s child_job_id=%s outcome=computed total_ms=%.3f',
+            run_id, frame['job_id'], entry.command.sequence, child, (time.monotonic()-started)*1000)
         return vector

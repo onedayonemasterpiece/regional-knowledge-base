@@ -1,5 +1,6 @@
 """Retained pure-compute requests on the master's existing authenticated WSS."""
 import asyncio
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 import secrets
@@ -31,7 +32,10 @@ class SourceVectorChannel:
                     vector = None
                 # A pure computation can finish locally when an optional helper
                 # disappears. No second domain mutation or retry loop is created.
-                return await local(text) if vector is None else validate_vector(vector)
+                if vector is None:
+                    logging.getLogger(__name__).info('source_vector_local run_id=%s job_id=%s', job['run_id'], job['id'])
+                    return await local(text)
+                return validate_vector(vector)
             finally:
                 self.pending.pop(request_id, None)
                 if not future.done():future.cancel()
