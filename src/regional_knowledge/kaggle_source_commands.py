@@ -214,9 +214,10 @@ class WorkerSourceExecutor:
         self.identity=(run_id,launch_nonce,runtime_incarnation)
 
     async def __call__(self,frame,*,retained_rejection=None):
-        if (set(frame)!={'type','protocol_version','connection_generation','id','claim','kind','run_id',
+        if (set(frame)-{'compute_slots'}!={'type','protocol_version','connection_generation','id','claim','kind','run_id',
                 'launch_nonce','runtime_incarnation','database_generation','writer_generation','command_sha256',
                 'handler_sha256','command_b64','accepted','compute_claim','dispatch_generation'}
+                or type(frame.get('compute_slots',0)) is not int or frame.get('compute_slots',0)<0
                 or frame.get('kind')!='source_command' or frame.get('type')!='DISPATCH'
                 or tuple(frame.get(k) for k in ('run_id','launch_nonce','runtime_incarnation'))!=self.identity
                 or frame.get('database_generation')!=self.database.database_generation
@@ -425,6 +426,7 @@ class AcceptedSourceDispatch:
         self._current(run,identity,generation)
         await self.spool.mark_apply_sent(identity['operation_key'])
         return dict(id=job['id'],claim=job['claim'],kind='source_command',run_id=run_id,
+            compute_slots=await asyncio.to_thread(self.queue.ready_compute_slots),
             launch_nonce=run['launch_nonce'],runtime_incarnation=run['runtime_incarnation'],
             database_generation=identity['database_generation'],writer_generation=identity['writer_generation'],
             command_sha256=entry.command_sha256,handler_sha256=entry.handler_sha256,
