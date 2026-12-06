@@ -162,6 +162,11 @@ async def test_accepted_packet_finishes_without_http_and_keeps_authority_scoped(
     command=resolved_command(sequence=2,operation_key=f'source-packet:{INGESTION}:0:text',request_id=REQUEST,
         person_id=e.row['person_id'],logical_time='2026-10-27T14:00:00Z',source_id=SOURCE,payload=doc)
     assert await proof.authorize(command)==e.row['person_id']
+    from regional_knowledge.kaggle_source_batch_legacy import previous_packet_fingerprint
+    previous=replace(command,payload=canonical({**doc,'materializer_sha256':previous_packet_fingerprint()}))
+    assert await proof.authorize(previous)==e.row['person_id']
+    with pytest.raises(PermissionError):
+        await proof.authorize(replace(command,payload=canonical({**doc,'materializer_sha256':'f'*64})))
     original=object();contexts={e.row['person_id']:original}
     admission=NS(_active=lambda:None,queue=e.q,_documents={},_commands=contexts,_event=asyncio.Event())
     await SharedReadAdmission.register_command_actor(admission,proof,command)
