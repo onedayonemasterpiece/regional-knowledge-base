@@ -297,6 +297,11 @@ def native_illustration_projection(graph, resolved, raw_poi_locators):
 
 
 class NativeSourceCompiler:
+    @staticmethod
+    def match_chunk_key(chunks, key, source_id):
+        passage_id = uuid5(UUID(source_id), 'chunk:1:'+key)
+        return [chunk for chunk in chunks if chunk.chunk_key == key or chunk.chunk_id == passage_id]
+
     def __init__(self, *, count, current):
         if not callable(count) or not callable(current):
             raise TypeError('retained resident tokenizer/current binding required')
@@ -578,7 +583,7 @@ class NativeSourceCompiler:
                         if region.region_id in [*chunk.region_ids,*chunk.footnote_region_ids]
                         and region.page_id in chunk.page_ids]
                     if ref.chunk_key is not None:
-                        matching = [chunk for chunk in matching if chunk.chunk_key == ref.chunk_key]
+                        matching = self.match_chunk_key(matching, ref.chunk_key, row['source_id'])
                     elif ref.chunk_id is not None:
                         matching = [chunk for chunk in matching if str(chunk.chunk_id) == ref.chunk_id]
                     elif len(matching) > 1:
