@@ -492,3 +492,26 @@ def test_control_journal_over_64_mib_and_10000_objects_restores_byte_for_byte(tm
     assert bytes(row['data']) == data + (10000).to_bytes(2, 'big')
     assert row['token'] == 'original-token-10000'
     assert row['covered_version'] == checkpoint.dataset_version
+
+@pytest.mark.parametrize('metadata',['verified','missing','uncovered','future','changed'])
+def test_historical_frozen_checkpoint_requires_retained_verified_control(tmp_path,metadata):
+    from dataclasses import replace
+    from regional_knowledge.recovery_journal import JournalConflict
+    p=prepared(tmp_path)
+    latest=replace(p.checkpoint,dataset_version=3,base_sequence=10)
+    with p.q.connect() as db:
+        db.execute('UPDATE rkb_dataset_recovery_store SET checkpoint_json=?,latest_json=?',
+            (json.dumps(latest.wire()),json.dumps(latest.wire())))
+        if metadata=='missing':db.execute('DELETE FROM rkb_dataset_recovery_objects WHERE key=?',(p.ref.key,))
+        if metadata=='uncovered':db.execute('UPDATE rkb_dataset_recovery_objects SET covered_version=NULL WHERE key=?',(p.ref.key,))
+        if metadata=='future':db.execute('UPDATE rkb_dataset_recovery_objects SET covered_version=2 WHERE key=?',(p.ref.key,))
+        if metadata=='changed':db.execute('UPDATE rkb_dataset_recovery_objects SET data=? WHERE key=?',(b'changed',p.ref.key))
+    before=list(p.reads)
+    def reopen():return DatasetRecoveryStore(p.q,checkpoint=p.checkpoint,manifest_ref=p.ref,
+        publisher=p.publisher,writer_guard=p.guard,stream='stream')
+    if metadata=='verified':
+        resumed=reopen()
+        assert resumed.checkpoint==p.checkpoint and resumed.latest_checkpoint==latest
+    else:
+        with pytest.raises(JournalConflict):reopen()
+    assert p.reads==before and p.store.latest_checkpoint==latest

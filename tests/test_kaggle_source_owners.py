@@ -212,9 +212,8 @@ async def test_cold_successor_uses_frozen_restore_with_newer_verified_journal(ow
     from regional_knowledge.kaggle_dataset_base import DatasetFile
     e=owner
     (tmp_path/'dataset').mkdir()
-    p,config,frozen,key=setup(tmp_path/'dataset')
-    config=replace(config,dataset_checkpoint=frozen,
-        manifest=ObjectRef(key,frozen.manifest.sha256,frozen.manifest.size,frozen.base_sequence))
+    p,config,_,_=setup(tmp_path/'dataset')
+    frozen=p.checkpoint
     raw=encode(dict(database_generation='db',applied_sequence=10,versions=dict(config.versions)))
     latest=replace(frozen,dataset_version=3,base_sequence=10,
         manifest=DatasetFile('base-manifest.json',len(raw),sha(raw)))
@@ -242,7 +241,8 @@ async def test_cold_successor_uses_frozen_restore_with_newer_verified_journal(ow
     try:
         assert startup.config.source_restore.dataset_checkpoint==frozen
         store=startup.config.spool.journal.store
-        assert store.checkpoint==latest and store.latest_checkpoint==latest
+        assert store.checkpoint==frozen and store.latest_checkpoint==latest
+        assert startup.restorer._storage_current()
         assert p.reads==before
     finally:
         await startup.source_dispatch.aclose();startup.config.spool.close();startup.config.writer_owner.close()
