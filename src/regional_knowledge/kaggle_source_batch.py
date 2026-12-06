@@ -10,8 +10,6 @@ from .source_batch_context import load_current
 from .source_activation import knowledge_bytes
 from .bge_contract import validate_vector
 from .query_telemetry import SOURCE_WORK
-from .kaggle_parallel_encode import encode_missing
-from .kaggle_source_vector_channel import REMOTE_ENCODERS
 
 LOG = logging.getLogger(__name__)
 
@@ -29,9 +27,6 @@ async def materialize_packet(worker, command, *, acquire, database):
     from .kaggle_source_materializer import NativeSourceCompiler, materializer_fingerprint, failure
     d = validate_command(command); source = command.ids['source_id']; idx = d['batch_index']
     part=d['component']
-    from . import kaggle_source_batch_legacy as legacy
-    if d['materializer_sha256'] == legacy.previous_packet_fingerprint():
-        return await legacy.materialize_packet(worker, command, acquire=acquire, database=database)
     worker._current(); started = time.monotonic()
     async with acquire() as connection:
         async with connection.transaction():
@@ -80,9 +75,7 @@ async def materialize_packet(worker, command, *, acquire, database):
     else:
         knowledge = prepared[0]
     encoded = 0; reused = 0; encode_seconds = 0.
-    packet_inputs = list(inputs(knowledge))
-    vectors = {}; missing = []
-    for ident, text in packet_inputs:
+    for ident, text in inputs(knowledge):
         worker._current(); h = digest(text.encode())
         async with acquire() as connection:
             async with connection.transaction():
@@ -91,16 +84,11 @@ async def materialize_packet(worker, command, *, acquire, database):
                     WHERE source_id=%s AND input_id=%s AND input_sha256=%s ORDER BY batch_index DESC LIMIT 1''',
                     (source,ident,h))).fetchone()
         if row is None:
-            missing.append((ident, text))
+            before = time.monotonic()
+            vector = validate_vector(await worker.encode(text)); encoded += 1
+            encode_seconds += time.monotonic()-before
         else:
-            vectors[ident] = validate_vector(row[0]); reused += 1
-    # No database connection is held while independent inputs are encoded.
-    # With no ready helper the same local encoder handles the entire packet.
-    before = time.monotonic()
-    vectors.update(await encode_missing(missing, (worker.encode, *REMOTE_ENCODERS.get())))
-    encoded = len(missing); encode_seconds = time.monotonic()-before
-    for ident, text in packet_inputs:
-        h = digest(text.encode()); vector = vectors[ident]
+            vector = validate_vector(row[0]); reused += 1
         worker._current()
         async with acquire() as connection:
             async with connection.transaction():
