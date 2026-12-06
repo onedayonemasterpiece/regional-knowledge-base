@@ -10,10 +10,10 @@ from regional_knowledge.kaggle_source_materializer import materializer_fingerpri
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('previous', [False, True])
+@pytest.mark.parametrize('previous', [False, '72a3dbabc54882ab171c73ee7ff884b6f23d66546885bf2534b62f3e763d6b84', '58348699a2843c1d1a5083e4979841f17705c732bf783d0b23527ea7e5676b08'])
 async def test_packet_uses_two_encoders_outside_pg_and_installs_each_input_once(monkeypatch, previous):
     from regional_knowledge import kaggle_source_batch_legacy as legacy
-    fingerprint = legacy.previous_packet_fingerprint() if previous else materializer_fingerprint()
+    fingerprint = previous if previous else materializer_fingerprint()
     assert fingerprint
     monkeypatch.setattr(legacy, 'validate_command', lambda _: dict(batch_index=1, component='text', materializer_sha256=fingerprint))
     knowledge = {'passages': [{'passage_id': k, 'body': 'Fictional ' + k}
@@ -63,10 +63,22 @@ async def test_packet_uses_two_encoders_outside_pg_and_installs_each_input_once(
 
 def test_previous_packet_contract_is_not_an_alias_for_changed_lowering(monkeypatch):
     from pathlib import Path
-    from regional_knowledge.kaggle_source_batch_legacy import previous_packet_fingerprint
-    assert previous_packet_fingerprint() != materializer_fingerprint()
+    from regional_knowledge.kaggle_source_batch_legacy import previous_packet_fingerprints
+    assert materializer_fingerprint() not in previous_packet_fingerprints()
     original = Path.read_bytes
     def changed(path):
         return b'different semantic lowering' if path.name == 'source_stage.py' else original(path)
     monkeypatch.setattr(Path, 'read_bytes', changed)
-    assert previous_packet_fingerprint() is None
+    assert not previous_packet_fingerprints()
+
+
+def test_legacy_evidence_binding_retains_old_chunk_key_semantics():
+    from uuid import UUID,uuid5
+    from regional_knowledge.kaggle_source_batch_legacy import LegacyChunkKeyCompiler
+    from regional_knowledge.kaggle_source_materializer import NativeSourceCompiler
+    source='00000000-0000-0000-0000-000000000001'
+    old=SimpleNamespace(chunk_key='key',chunk_id=uuid5(UUID(source),'unrelated'))
+    persisted=SimpleNamespace(chunk_key='changed',chunk_id=uuid5(UUID(source),'chunk:1:key'))
+    chunks=[old,persisted]
+    assert LegacyChunkKeyCompiler.match_chunk_key(chunks,'key',source)==[old]
+    assert NativeSourceCompiler.match_chunk_key(chunks,'key',source)==chunks
