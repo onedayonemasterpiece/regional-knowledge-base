@@ -31,6 +31,12 @@ ORIGINAL = """            async def dispatch():
                 nonlocal cancelled_work
                 resume_pending = True
                 while True:
+                    for key,task in tuple(vector_requests.items()):
+                        if task.done():
+                            try:vector=task.result()
+                            except TimeoutError:vector=None
+                            await send('SOURCE_VECTOR_RESULT',request_id=key,vector=vector)
+                            vector_requests.pop(key)
                     observed = await status()
                     await promote(observed)
 """
@@ -38,6 +44,12 @@ CANDIDATE = """            async def dispatch():
                 nonlocal cancelled_work
                 resume_pending = True
                 while True:
+                    for key,task in tuple(vector_requests.items()):
+                        if task.done():
+                            try:vector=task.result()
+                            except TimeoutError:vector=None
+                            await send('SOURCE_VECTOR_RESULT',request_id=key,vector=vector)
+                            vector_requests.pop(key)
                     if not promoted or shared is None or probe_nonce is not None:
                         observed = await status()
                         await promote(observed)
