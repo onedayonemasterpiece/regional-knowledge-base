@@ -404,11 +404,14 @@ class NativeSnapshotFactory:
             blob=await (upload_callback or self.upload_ticket)(root/'base.tar',size=size,sha256=digest)
             if type(blob) is not BlobRef or (blob.size,blob.sha256)!=(size,digest):
                 raise SnapshotError('native_backup_upload_receipt')
-            return {'database_generation':self.database.database_generation,'writer_generation':self.database.writer_generation,
+            result = {'database_generation':self.database.database_generation,'writer_generation':self.database.writer_generation,
                 'applied_sequence':expected_sequence,'applied_prefix_sha256':prefix,'versions':dict(versions),'blob':asdict(blob),
                 'system_identifier':system_identifier,'file_count':len(records),'unpacked_bytes':unpacked,
                 'inventory_sha256':inventory,'backup_manifest_sha256':digest_file(root/'base/backup_manifest',self.limits.max_unpacked_bytes)[1],
                 'native_tools':{name:asdict(getattr(self.tools,name)) for name in ('pg_basebackup','pg_verifybackup','postgres')}}
+            await _blocking(shutil.rmtree, root)
+            logger.info('snapshot_capture_scratch_released archive_bytes=%s', size)
+            return result
 
     async def prepare_dataset_base(self, binding, *, operation_key, pin,
                                    observed_dataset_ref, observed_dataset_version,
