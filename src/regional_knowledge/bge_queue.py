@@ -218,6 +218,12 @@ class BgeQueue:
 
     def _expire(self, db, now):
         from .queue_writer import pending
+        # Share the existing master's demand clock; heartbeat alone is not work.
+        db.execute("""UPDATE runs SET useful=max(useful,coalesce((
+            SELECT CASE WHEN m.status='starting' AND c.startup_state='pending' THEN ? ELSE m.useful END
+            FROM control c JOIN runs m ON m.id=c.current_run
+            WHERE m.status IN ('starting','ready')),useful))
+            WHERE compute_only=1 AND status='ready'""",(now,))
         for run in db.execute("select * from runs where status in ('starting','ready','draining','failed')").fetchall():
             if run['status']=='draining' and run['launch_state'] in ('dispatching','dispatched'):
                 continue  # Keep this reservation/channel until exact provider terminal proof.
@@ -1127,7 +1133,7 @@ class BgeQueue:
                 self._ensure(db,now,useful=False)
             control=db.execute('select * from control where id=1').fetchone()
             current=db.execute('select * from runs where id=?',(control['current_run'],)).fetchone()
-            if preallocate and current and current['status']=='ready' and not control['successor']:
+            if preallocate and self._can_preallocate(current,now) and not control['successor']:
                 self._reserve_successor(db,current,now)
             from .queue_writer import pending
             if (current and current['status']=='ready' and not self._run_expired(current,now)
@@ -1321,6 +1327,12 @@ class BgeQueue:
             db.execute('update runs set compute_only=1,provider_ref=? where id=?',(provider_ref,run_id))
             return run_id
 
+    @classmethod
+    def _can_preallocate(cls, run, now):
+        return bool(run and not cls._run_expired(run,now) and (run['status']=='ready'
+            or (run['status']=='starting' and run['launch_state']=='dispatched'
+                and run['provider_version'] is not None)))
+
     def reserve_successor(self):
         """Operator-authorized early allocation; reuse the one existing slot."""
         with self.connect() as db:
@@ -1328,8 +1340,8 @@ class BgeQueue:
             control=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
             if control['successor']:return control['successor']
             current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
-            if current is None or current['status']!='ready' or self._run_expired(current,now):
-                raise StaleAttachment('early successor requires the live ready writer')
+            if not self._can_preallocate(current,now):
+                raise StaleAttachment('early successor requires a ready or provider-queued writer')
             return self._reserve_successor(db,current,now)
 
     def _reserve_successor(self, db, current, now):
@@ -1356,8 +1368,7 @@ class BgeQueue:
             # An explicit successor may wait in Kaggle while the current serves.
             control=db.execute('select current_run,successor from control where id=1').fetchone()
             current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
-            early=(control['successor']==run_id and current is not None and current['status']=='ready'
-                   and not self._run_expired(current,self.clock()))
+            early=(control['successor']==run_id and self._can_preallocate(current,self.clock()))
             if self._runtime_termination_pending(db) and not early and not row['compute_only']:return None
             # The current request is claimed once. Historical run rows retain
             # their original outcomes but do not reserve new development work.
