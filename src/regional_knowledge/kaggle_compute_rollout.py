@@ -3,14 +3,14 @@ import json
 from pathlib import Path
 import sqlite3
 
-from .kaggle_source_batch_legacy import previous_packet_fingerprint
+from .kaggle_source_batch_legacy import previous_packet_fingerprints
 from .kaggle_launch_config import load_target_launch
 from .kaggle_target_launch import source_bundle
 from .source_stage import canonical, digest
 
 
 def packet_runtime_accepts(queue_path, source, previous):
-    if previous != previous_packet_fingerprint():return False
+    if previous not in previous_packet_fingerprints():return False
     with sqlite3.connect(f'file:{queue_path}?mode=ro', uri=True) as db:
         db.row_factory = sqlite3.Row
         if not db.execute("select 1 from sqlite_master where name='bge_runtime_expectations'").fetchone():
