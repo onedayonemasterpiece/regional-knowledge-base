@@ -174,6 +174,8 @@ async def test_owner_mcp_slack_account_begin_confirm_reuses_original_cas_and_aud
          'reason':'wrong provider'},
         {'link_id':link['id'],'expected_link_revision':2,
          'method':'provider_observation','reason':'wrong proof method'},
+        {'link_id':link['id'],'expected_link_revision':2,
+         'method':'owner_confirmed_projects_hub','reason':'local CLI only'},
         {'capability':'case_read','granted':True,'reason':'not this source scope'},
     ):
         with pytest.raises(ToolError,match='participants_change_out_of_scope'):
