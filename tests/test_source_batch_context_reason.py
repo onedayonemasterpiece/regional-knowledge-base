@@ -4,7 +4,7 @@ import types
 import pytest
 
 import regional_knowledge.kaggle_source_batch as batch
-from regional_knowledge.kaggle_source_materializer import SourceMaterializationRejected
+from regional_knowledge.kaggle_source_materializer import SourceMaterializationRejected, materializer_fingerprint
 
 
 class _Cursor:
@@ -32,6 +32,7 @@ async def _materialize(monkeypatch, error):
     async def load_stage_batch(*args, **kwargs):
         return b'raw'
     monkeypatch.setattr(batch, 'validate_command', lambda command: {
+        'materializer_sha256': materializer_fingerprint(),
         'batch_index': 0, 'component': 'semantic', 'ingestion_id': 'i', 'last_batch_sha256': batch.digest(b'raw')})
     monkeypatch.setattr(batch, 'load_stage_batch', load_stage_batch)
     monkeypatch.setattr(batch, 'load_current', load_current)

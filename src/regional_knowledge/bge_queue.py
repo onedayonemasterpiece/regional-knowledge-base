@@ -17,6 +17,7 @@ import time
 import threading
 import uuid
 from .bge_contract import SPACE, validate_vector
+from .kaggle_compute_contract import JOB_SECONDS
 
 IDLE_SECONDS = 1800
 ROTATE_SECONDS = 8 * 3600 + 15 * 60  # Drain/checkpoint before the nine-hour limit.
@@ -29,7 +30,6 @@ def runtime_started(run):
     return min(ready,allocated) if allocated is not None else ready or run['started']
 
 HEARTBEAT_SECONDS = 120
-JOB_SECONDS = 180
 DONE_QUERY_RETENTION_SECONDS = 24 * 3600
 DONE_AUDIT_RETENTION_SECONDS = 24 * 3600
 MAX_STARTUP_FAILURES = 3  # Finite verified-not-sent/terminal retries per durable demand.
@@ -817,7 +817,7 @@ class BgeQueue:
                 job=db.execute("select * from jobs where state='pending' and kind='document' "
                     "and json_extract(identity,'$.source_vector') is not null order by created,id limit 1").fetchone()
             else:
-                job=db.execute("select * from jobs where state='pending' and kind in ('query','document') order by case kind when 'query' then 0 else 1 end,created,id limit 1").fetchone()
+                job=db.execute("select * from jobs where state='pending' and kind in ('query','document') and json_extract(identity,'$.source_vector') is null order by case kind when 'query' then 0 else 1 end,created,id limit 1").fetchone()
             if job is None:return None
             claim=secrets.token_urlsafe(24)
             db.execute("update jobs set state='claimed',run_id=?,claim=?,lease_until=?,attempt=attempt+1,updated=? where id=?",(run_id,claim,now+JOB_SECONDS,now,job['id']))
@@ -872,7 +872,7 @@ class BgeQueue:
             for actors,kind in ((document_actors,'document'),(command_actors,'source_command')):
                 if kind=='source_command' and self._source_commands is None:continue
                 for actor in actors:
-                    row=db.execute("select * from jobs where state='pending' and kind=? and actor=? order by created,id limit 1",(kind,actor)).fetchone()
+                    row=db.execute("select * from jobs where state='pending' and kind=? and actor=? and json_extract(identity,'$.source_vector') is null order by created,id limit 1",(kind,actor)).fetchone()
                     if row is not None:rows.append(dict(row))
             if self._story_editorial is not None:
                 seen={row['id'] for row in rows}
@@ -1297,6 +1297,11 @@ class BgeQueue:
 
     def provider_owned_run_ids(self):
         with self.connect(write=False) as db:return self._provider_owner_ids(db)
+
+    def ready_compute_slots(self):
+        with self.connect(write=False) as db:
+            return sum(not self._run_expired(row,self.clock()) for row in db.execute(
+                "select * from runs where compute_only=1 and status='ready' and channel_active=1 and provider_version is not null"))
 
     def reserve_compute(self, provider_ref):
         """Explicit owned compute slot; never changes either writer pointer."""

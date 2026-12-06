@@ -253,6 +253,13 @@ class DatasetRecoveryStore:
         # Reclamation failure must never roll back a verified Saved promotion.
         try:
             with self.queue.connect() as db:
+                from .kaggle_launch_config import queued_checkpoints
+                vector_base = min([checkpoint.base_sequence] +
+                    [frozen.base_sequence for _, frozen in queued_checkpoints(self.queue, db)])
+                vector_prefix = self.prefix + 'source-vectors/'
+                db.execute('DELETE FROM rkb_dataset_recovery_objects WHERE storage=? '
+                    'AND key>=? AND key<? AND covered_version IS NOT NULL',
+                    (self.storage_identity, vector_prefix, vector_prefix + f'{vector_base + 1:020d}/'))
                 covered,params=self._covered_command_bindings()
                 removed=db.execute('DELETE FROM rkb_dataset_recovery_objects WHERE storage=? AND key IN ('
                     'SELECT key FROM rkb_dataset_recovery_objects AS command WHERE storage=? AND ('

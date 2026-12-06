@@ -20,6 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from .bge_contract import REVISION, SPACE
 from .bge_error_facts import failure_facts
+from .recovery_journal import StoreUnavailable, JournalLimit
 from .bge_queue import StaleClaim, StaleAttachment
 from .kaggle_protocol import RESULT_MAX_BYTES, decode_envelope, QueryResult, PassageReadResult, StoryReadResult
 from .kaggle_protocol import SqlHealthResult
@@ -101,6 +102,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
         recovery_dispatch = getattr(queue, '_recovery_phases', None)
         generation = run_id = None
         tasks = []
+        vector_requests = {}
         token = ''
         async def queue_call(method, *args, **kwargs):
             return await asyncio.to_thread(method, *args, **kwargs)
@@ -118,9 +120,10 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                 return
             hello = _decode(message)
             _fields(hello, ('type', 'protocol_version', 'run_id', 'launch_nonce', 'runtime_incarnation'),
-                    ('environment',))
+                    ('environment','source_vector_compute'))
             if hello['type'] != 'ATTACH':
                 raise ValueError('hello_required')
+            if type(hello.get('source_vector_compute',False)) is not bool:raise ValueError('compute capability')
             environment = None
             if 'environment' in hello:
                 from .kaggle_environment import validate_environment
@@ -355,6 +358,15 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                 nonlocal cancelled_work
                 resume_pending = True
                 while True:
+                    for key,task in tuple(vector_requests.items()):
+                        if task.done():
+                            try:vector=task.result()
+                            except (TimeoutError, StoreUnavailable, JournalLimit) as error:
+                                vector=None
+                                logger.warning("source_vector_fallback run_id=%s request_id=%s reason=%s",
+                                    run_id,key,type(error).__name__)
+                            await send('SOURCE_VECTOR_RESULT',request_id=key,vector=vector)
+                            vector_requests.pop(key)
                     if not promoted or shared is None or probe_nonce is not None:
                         observed = await status()
                         await promote(observed)
@@ -386,8 +398,10 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                                         payload.pop('protocol_version')
                                         await send(read_type, priority=1, work=work, **payload)
                                     else:
+                                        payload=dict(work.document_payload)
+                                        if not hello.get('source_vector_compute'):payload.pop('compute_slots',None)
                                         await send('DISPATCH', priority=1, work=work,
-                                            **dict(work.document_payload),
+                                            **payload,
                                             compute_claim=work.compute_claim,
                                             dispatch_generation=work.dispatch_generation)
                                 except BaseException:
@@ -569,6 +583,18 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                         if not await maybe_stop():
                             await send('HEARTBEAT_ACK', provider_version=(str(observed['provider_version'])
                                        if observed['provider_version'] is not None else None))
+                    elif frame['type']=='SOURCE_VECTOR_REQUEST':
+                        _fields(frame,(*common,'request_id','job_id','claim','run_id','launch_nonce','runtime_incarnation','text'))
+                        _identifier(frame['request_id'])
+                        if source_dispatch is None:raise PermissionError('source vector owner unavailable')
+                        if frame['request_id'] not in vector_requests:
+                            slots=max(1,await queue_call(queue.ready_compute_slots))
+                            if len(vector_requests)>=slots:
+                                await send('SOURCE_VECTOR_RESULT',request_id=frame['request_id'],vector=None)
+                            else:
+                                from .kaggle_source_vectors import SourceVectorCompute
+                                vector_requests[frame['request_id']]=asyncio.create_task(
+                                    SourceVectorCompute(source_dispatch).compute(frame,run_id=run_id,token=token,generation=generation))
                     elif frame['type']=='SNAPSHOT_UPLOAD_INTENT':
                         _fields(frame,(*common,'request_id','job_id','claim','run_id','launch_nonce',
                             'runtime_incarnation','compute_claim','dispatch_generation','operation_key','size','sha256'))
@@ -720,6 +746,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                                        'error_type': type(error).__name__, **failure_facts(error)}))
             await socket.close(code=1011)
         finally:
+            tasks.extend(vector_requests.values())
             with anyio.move_on_after(6, shield=True):
                 for task in tasks:
                     task.cancel()

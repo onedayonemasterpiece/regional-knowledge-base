@@ -12,6 +12,36 @@ from test_dataset_recovery_store import prepared
 
 
 @pytest.mark.asyncio
+async def test_vectors_survive_frozen_restore_then_retire_with_ordinary_saved(tmp_path, monkeypatch):
+    from test_kaggle_dataset_checkpoint import control_cycle, put_control
+    p = control_cycle(tmp_path, monkeypatch)
+    frozen = p.store.latest_checkpoint
+    with p.q.connect() as db:
+        db.execute("INSERT INTO control VALUES(1,'run','queued')")
+        db.execute("INSERT INTO runs(id,ready_at,status) VALUES('queued',NULL,'starting')")
+        db.execute('UPDATE rkb_control_spool_meta SET sequence=8')
+    path = tmp_path / 'bge-launches' / 'queued' / 'target.json'
+    path.parent.mkdir(parents=True);path.write_text('fixture')
+    monkeypatch.setattr('regional_knowledge.kaggle_launch_config.load_target_launch',
+        lambda _: NS(dataset_checkpoint=frozen))
+    p.proof.applied_sequence = p.proof.accepted_sequence = 8
+    p.startup.config.spool._source_covered_sequence = 8
+    key = p.store.prefix + 'source-vectors/' + f'{8:020d}/' + 'a'*64
+    await p.store.put_if_absent(key, b'fixture vector bytes')
+    await put_control(p)
+    await p.owner.refresh(p.binding);p.clock[0] = 31
+    assert await p.owner.refresh(p.binding)
+    assert p.store.latest_checkpoint.base_sequence == 8
+    assert await p.store.read(key, max_bytes=100) is not None
+    with p.q.connect() as db:
+        db.execute("UPDATE runs SET ready_at=32,status='ready' WHERE id='queued'")
+    await put_control(p, data=b'next ordinary control')
+    p.clock[0] = 32;await p.owner.refresh(p.binding);p.clock[0] = 63
+    assert await p.owner.refresh(p.binding)
+    assert await p.store.read(key, max_bytes=100) is None
+
+
+@pytest.mark.asyncio
 async def test_ordinary_prune_keeps_input_selected_before_newer_saved(tmp_path,monkeypatch):
     from test_kaggle_dataset_checkpoint import control_cycle,put_control
     p=control_cycle(tmp_path,monkeypatch)

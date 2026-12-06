@@ -112,6 +112,8 @@ class BgeWssTransport:
                 raise ValueError('retained snapshot channel requires fixed recovery handler')
             snapshot_channel.changed=self.changed
         self.snapshot_channel=snapshot_channel
+        from regional_knowledge.kaggle_source_vector_channel import SourceVectorChannel
+        self.source_vectors=SourceVectorChannel(self.changed)
         if close_runtime is not None and not inspect.iscoroutinefunction(close_runtime):
             raise ValueError('async close_runtime required')
         self.close_runtime = close_runtime
@@ -356,7 +358,10 @@ class BgeWssTransport:
                 with source_work_observation() as observations:
                     before = time.monotonic()
                     if job['kind'] == 'recovery_phase' and self.snapshot_channel is not None:
-                        with self.snapshot_channel.assignment(job):
+                        with self.snapshot_channel.assignment(job), self.source_vectors.assignment(job, self._forward):
+                            receipt = await handler(job)
+                    elif job['kind'] == 'source_command':
+                        with self.source_vectors.assignment(job, self._forward):
                             receipt = await handler(job)
                     else:
                         receipt = await handler(job)
@@ -440,7 +445,7 @@ class BgeWssTransport:
             from regional_knowledge.kaggle_environment import observe_environment
             environment['environment'] = observe_environment()
             self._bootstrap_event('environment_observation_complete')
-        await send({'type': 'ATTACH', 'run_id': self.config['run_id'],
+        await send({'type': 'ATTACH', 'run_id': self.config['run_id'], 'source_vector_compute': True,
                     'launch_nonce': self.config['launch_nonce'], 'runtime_incarnation': self.incarnation,
                     **environment})
         self._bootstrap_event('attach_sent')
@@ -520,6 +525,7 @@ class BgeWssTransport:
             ready_sent = False
             result_sent = None
             intent_sent = None
+            vectors_sent = set()
             released_sent = {r['compute_claim'] for r in attachment_releases}
             state_sent = attachment_state
             self.changed.set()
@@ -528,6 +534,10 @@ class BgeWssTransport:
                 self.changed.clear()
                 self._failure(self.loading)
                 self._failure(self.encoding)
+                for key,(request,future) in tuple(self.source_vectors.pending.items()):
+                    if key not in vectors_sent:
+                        await put(request);vectors_sent.add(key)
+                vectors_sent.intersection_update(self.source_vectors.pending)
                 if self.snapshot_channel is not None:
                     intent=self.snapshot_channel.pending
                     if intent is not None and intent is not intent_sent:
@@ -593,6 +603,8 @@ class BgeWssTransport:
                         raise ValueError('ephemeral QUERY cannot replay across sessions')
                     await queue_read_result()
                     self._start_read(frame, received_at=received_at)
+                elif kind == 'SOURCE_VECTOR_RESULT':
+                    self.source_vectors.receive(frame)
                 elif kind == 'SNAPSHOT_UPLOAD_TICKET':
                     if (self.snapshot_channel is None or set(frame)!={'type','protocol_version',
                             'connection_generation','request_id','ticket'}):

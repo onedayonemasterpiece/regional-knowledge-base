@@ -70,6 +70,16 @@ def load_target_launch(path):
     return target_launch_from_wire(read_target_launch(path))
 
 
+def queued_checkpoints(queue, db):
+    """Existing frozen inputs still needed by the current/successor restore."""
+    for run in db.execute("SELECT id FROM runs WHERE ready_at IS NULL AND status='starting' "
+            "AND id IN (SELECT current_run FROM control UNION SELECT successor FROM control)"):
+        path = queue.path.parent / 'bge-launches' / run['id'] / 'target.json'
+        if path.is_file():
+            checkpoint = load_target_launch(path).dataset_checkpoint
+            if checkpoint is not None:yield run['id'], checkpoint
+
+
 def successor_target(queue, value, run_id):
     """Freeze the selected restore input and run in its existing launch folder.
 
