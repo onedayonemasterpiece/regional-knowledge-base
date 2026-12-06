@@ -507,13 +507,19 @@ async def test_submitted_older_base_restart_preserves_verified_saved_and_pending
     class Published:
         ref=p.publisher.ref
         def read_control(self,file,*,version):return files[file.name]
-    saved=replace(p.checkpoint,dataset_version=2,
+    archive=DatasetFile('later-pg.blob',17,'9'*64)
+    document=json.loads(files['base-manifest.json'])
+    document['blob']=dict(size=archive.size,sha256=archive.sha256)
+    files['base-manifest.json']=encode(document)
+    manifest=DatasetFile('base-manifest.json',len(files['base-manifest.json']),sha(files['base-manifest.json']))
+    saved_ref=ObjectRef(p.prefix+'snapshots/manifests/'+manifest.sha256,manifest.sha256,manifest.size,7)
+    saved=replace(p.checkpoint,dataset_version=2,manifest=manifest,archive=archive,
         journal=DatasetFile('journal-control.json',len(files['journal-control.json']),sha(files['journal-control.json'])))
     p.store.publisher=Published()
     p.store.promote(saved,dict(dataset_ref=p.publisher.ref,dataset_version=2,base_sequence=7,
-        archive_sha256=saved.archive.sha256,archive_size=saved.archive.size),manifest_ref=p.ref)
+        archive_sha256=saved.archive.sha256,archive_size=saved.archive.size),manifest_ref=saved_ref)
     # Match a subsequent API boot that has already selected the latest Saved.
-    DatasetRecoveryStore(p.q,checkpoint=saved,manifest_ref=p.ref,publisher=p.store.publisher,
+    DatasetRecoveryStore(p.q,checkpoint=saved,manifest_ref=saved_ref,publisher=p.store.publisher,
         writer_guard=p.guard,stream='stream')
     pending=p.prefix+'outcomes/after-saved'
     assert await p.store.put_if_absent(pending,b'keep pending bytes')
@@ -534,6 +540,10 @@ async def test_submitted_older_base_restart_preserves_verified_saved_and_pending
         return
     restored=restart()
     assert restored.checkpoint==p.checkpoint and restored.latest_checkpoint==saved
+    transport=DatasetSnapshotTransport(restored)
+    pin=p.checkpoint.archive
+    assert transport.matches(BlobRef('dataset-blobs/op/'+pin.name,pin.size,pin.sha256,'native'))
+    assert not transport.matches(BlobRef('dataset-blobs/op/'+archive.name,archive.size,archive.sha256,'native'))
     assert (await restored.read(pending,max_bytes=100)).data==b'keep pending bytes'
     assert not restored.remote_durable(pending,b'keep pending bytes')
     with p.q.connect(write=False) as db:
