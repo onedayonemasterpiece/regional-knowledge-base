@@ -105,6 +105,24 @@ async def get(w, *, headers=None, client="127.0.0.1", query=None):
                                 headers=w.headers if headers is None else headers)
 
 
+@pytest.mark.asyncio
+async def test_activity_counts_complete_physical_pages_only_after_text_and_semantic(watcher):
+    w=watcher
+    assert (await get(w)).json()['completed_pages']==0
+    with w.queue.connect() as db:
+        text=db.execute("SELECT command_bytes FROM rkb_control_operations WHERE operation_key=?",
+                        (f'source-packet:{w.ingestion}:0:text',)).fetchone()[0]
+        packet=json.loads(base64.b64decode(json.loads(text)['payload_b64']))
+        packet['component']='semantic'
+        command=json.dumps({'payload_b64':base64.b64encode(json.dumps(packet).encode()).decode()}).encode()
+        db.execute("INSERT INTO rkb_control_operations(source_id,person_id,operation_key,sequence,seal_state,apply_state,command_bytes) VALUES(?,?,?,?,?,?,?)",
+                   (w.source,w.actor,f'source-packet:{w.ingestion}:0:semantic',3,'ACCEPTED','REJECTED_PRECONDITION',command))
+    assert (await get(w)).json()['completed_pages']==0
+    with w.queue.connect() as db:
+        db.execute("UPDATE rkb_control_operations SET apply_state='APPLIED' WHERE sequence=3")
+    assert (await get(w)).json()['completed_pages']==2
+
+
 
 def synthetic_page_records(db,w,*,batch,physical,sequence,text_state="APPLIED",story_candidates=None):
     stage=dict(ingestion_id=w.ingestion,batch_index=batch,
@@ -232,7 +250,7 @@ async def test_authorized_activity_is_redacted_read_only_and_cold_ready_book_res
     result=response.json()
     assert response.status_code==200
     assert response.headers["cache-control"]=="no-store"
-    assert set(result)=={"state","next_action","last_operation_at","accepted_pages","next_cursor"}
+    assert set(result)=={"state","next_action","last_operation_at","accepted_pages","completed_pages","next_cursor"}
     assert result["state"]=="staged" and result["next_action"]=="continue_pages"
     assert result["accepted_pages"]==2 and result["next_cursor"]=="9"
     assert result["last_operation_at"].endswith("Z")
