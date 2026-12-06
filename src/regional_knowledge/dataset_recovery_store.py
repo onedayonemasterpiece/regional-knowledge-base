@@ -52,8 +52,16 @@ class DatasetRecoveryStore:
                     # Explicit restore input is separate from verified Saved.
                     # Remember only immutable provider metadata; native prepare
                     # still verifies the archive/PG before serving or promotion.
-                    manifest_bytes=publisher.read_control(checkpoint.manifest,version=checkpoint.dataset_version)
-                    control_bytes=publisher.read_control(checkpoint.control,version=checkpoint.dataset_version)
+                    def retained_control(file,key):
+                        with queue.connect(write=False) as db:
+                            row=db.execute('SELECT data FROM rkb_dataset_recovery_objects WHERE storage=? AND key=?',
+                                (self.storage_identity,key)).fetchone()
+                        if row is None:return publisher.read_control(file,version=checkpoint.dataset_version)
+                        if len(row[0])!=file.size or hashlib.sha256(row[0]).hexdigest()!=file.sha256:
+                            raise JournalConflict('dataset_control_metadata_binding_changed')
+                        return row[0]
+                    manifest_bytes=retained_control(checkpoint.manifest,manifest_ref.key)
+                    control_bytes=retained_control(checkpoint.control,self.prefix+'source-base-control/'+checkpoint.control.sha256)
                     manifest=json.loads(manifest_bytes)
                     control_key=self.prefix+'source-base-control/'+checkpoint.control.sha256
                     if (manifest_ref!=ObjectRef(self.prefix+'snapshots/manifests/'+checkpoint.manifest.sha256,

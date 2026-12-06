@@ -44,6 +44,8 @@ def prepared(tmp_path):
             reads.append(file.name)
             return {'base-manifest.json':manifest,'source-control.json':control,'journal-control.json':journal}[file.name]
     with queue.connect() as db:
+        db.execute('CREATE TABLE runs(id TEXT,started REAL,ready_at REAL,diagnostics TEXT NOT NULL DEFAULT \'{}\',status TEXT NOT NULL DEFAULT \'ready\')')
+        db.execute('CREATE TABLE control(id INTEGER PRIMARY KEY,current_run TEXT,successor TEXT)')
         db.execute('CREATE TABLE rkb_writer_control(id INTEGER PRIMARY KEY,storage_sha256 TEXT)')
         db.execute("INSERT INTO rkb_writer_control VALUES(1,'original-s3-authority')")
         db.execute('CREATE TABLE rkb_dataset_seed(operation_key TEXT PRIMARY KEY,provider_ref TEXT,state TEXT,package_json TEXT,version INTEGER)')
@@ -88,6 +90,38 @@ async def test_explicit_newer_restore_input_never_promotes_saved(tmp_path,case):
     assert (await restored.read(p.prefix+'commands/one',max_bytes=100)).data==b'original accepted command'
     assert DatasetSnapshotTransport(restored).matches(BlobRef('dataset-blobs/op/'+candidate.archive.name,
         candidate.archive.size,candidate.archive.sha256,'etag'))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('corrupted',[False,True])
+async def test_selected_input_uses_retained_metadata_after_provider_version_prune(tmp_path,corrupted):
+    from dataclasses import replace
+    from regional_knowledge.recovery_journal import JournalConflict
+    p=prepared(tmp_path)
+    control=encode(dict(codec='rkb.source-base-control.v1',database_generation='db',sequence=8))
+    key=p.prefix+'source-base-control/'+sha(control)
+    manifest=encode(dict(database_generation='db',applied_sequence=8,
+        source_control=dict(key=key,sha256=sha(control),length=len(control))))
+    ref=ObjectRef(p.prefix+'snapshots/manifests/'+sha(manifest),sha(manifest),len(manifest),8)
+    candidate=replace(p.checkpoint,dataset_version=2,base_sequence=8,
+        manifest=DatasetFile('base-manifest.json',len(manifest),sha(manifest)),
+        control=DatasetFile('source-control.json',len(control),sha(control)))
+    with p.q.connect() as db:
+        for k,raw in [(ref.key,manifest),(key,b'corrupt' if corrupted else control)]:
+            db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
+                (p.store.storage_identity,k,raw,'dataset:2:verified',2))
+    class Publisher:
+        ref=p.publisher.ref
+        def read_control(self,*a,**kw):raise AssertionError('deleted provider version must not be read')
+    if corrupted:
+        with pytest.raises(JournalConflict,match='metadata_binding_changed'):
+            DatasetRecoveryStore(p.q,checkpoint=candidate,manifest_ref=ref,publisher=Publisher(),
+                writer_guard=p.guard,stream='stream')
+    else:
+        restored=DatasetRecoveryStore(p.q,checkpoint=candidate,manifest_ref=ref,publisher=Publisher(),
+            writer_guard=p.guard,stream='stream')
+        assert (await restored.read(ref.key,max_bytes=4096)).data==manifest
+        assert restored.latest_checkpoint==p.checkpoint  # Restore input is not a Saved promotion.
 
 
 @pytest.mark.asyncio

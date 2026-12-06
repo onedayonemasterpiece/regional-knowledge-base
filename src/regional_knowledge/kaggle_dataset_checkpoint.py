@@ -196,6 +196,8 @@ class SourceDatasetCheckpoints:
         package=json.loads(row['package_json']);files={f['name']:DatasetFile(f['name'],f['size'],f['sha256'])
             for f in package['files']}
         archives=[f for f in files.values() if f.name.startswith('pg-') and f.name.endswith('.blob')]
+        if operation.startswith('dataset-prune:'):
+            archives=[f for f in archives if f.name==latest.archive.name]
         if len(archives)!=1:raise SnapshotError('dataset_checkpoint_archive_ambiguous')
         checkpoint=DatasetCheckpoint(latest.owner_slug,latest.dataset_slug,version,package['database_generation'],
             package['base_sequence'],files['base-manifest.json'],archives[0],files['source-control.json'],
@@ -319,6 +321,24 @@ class SourceDatasetCheckpoints:
             await self._prune_verified(binding,checkpoint)
             return self.store.latest_checkpoint
 
+    def _retain_queued_archives(self,db,package):
+        from .kaggle_launch_config import load_target_launch
+        for run in db.execute("SELECT id FROM runs WHERE ready_at IS NULL AND status='starting' "
+                "AND id IN (SELECT current_run FROM control UNION SELECT successor FROM control)"):
+            path=self.startup.config.queue.path.parent/'bge-launches'/run['id']/'target.json'
+            if not path.is_file():continue  # Reservation has not selected an input yet.
+            checkpoint=load_target_launch(path).dataset_checkpoint
+            if checkpoint is None:continue
+            if any(f['name']==checkpoint.archive.name for f in package['files']):continue
+            source=db.execute("SELECT package_json FROM rkb_dataset_seed WHERE provider_ref=? "
+                "AND version=? AND state='verified'",(self.store.publisher.ref,checkpoint.dataset_version)).fetchone()
+            if source is None:raise CheckpointPending('dataset_queued_input_unverified')
+            archive=next(f for f in json.loads(source[0])['files'] if f['name']==checkpoint.archive.name)
+            if (archive['size'],archive['sha256'])!=(checkpoint.archive.size,checkpoint.archive.sha256):
+                raise CheckpointPending('dataset_queued_input_changed')
+            package['files'].append(archive)
+            _LOG.info('dataset_queued_archive_retained run_id=%s input_version=%s',run['id'],checkpoint.dataset_version)
+
     async def _prune_verified(self,binding,latest,*,pending_only=False):
         """Reuse a verified package; an unknown destructive request owns this publisher."""
         with self.startup.config.queue.connect() as db:
@@ -349,6 +369,7 @@ class SourceDatasetCheckpoints:
                         raise CheckpointPending('dataset_prune_verified_package_changed')
                 operation='dataset-prune:'+sha(encode([self.store.publisher.ref,latest.dataset_version]))
                 package['previous_version']=latest.dataset_version
+                self._retain_queued_archives(db,package)
                 db.execute("INSERT INTO rkb_dataset_seed VALUES(?,?,'pending',?,NULL)",
                     (operation,self.store.publisher.ref,json.dumps(package,separators=(',',':'))))
                 row=db.execute('SELECT * FROM rkb_dataset_seed WHERE operation_key=?',(operation,)).fetchone()

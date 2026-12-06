@@ -130,7 +130,7 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
     p.q.clock=lambda:0.
     p.binding=NS(run_id='run',runtime_incarnation='inc',writer_generation='writer')
     with p.q.connect() as db:
-        db.execute("CREATE TABLE runs(id TEXT,started REAL,ready_at REAL,diagnostics TEXT NOT NULL DEFAULT '{}',status TEXT NOT NULL DEFAULT 'ready')")
+        db.execute("CREATE TABLE IF NOT EXISTS runs(id TEXT,started REAL,ready_at REAL,diagnostics TEXT NOT NULL DEFAULT '{}',status TEXT NOT NULL DEFAULT 'ready')")
         db.execute("INSERT INTO runs(id,started,status) VALUES('run',0,'ready')")
         db.execute('CREATE TABLE rkb_control_spool_meta(id INTEGER PRIMARY KEY,sequence INTEGER)')
         db.execute('INSERT INTO rkb_control_spool_meta VALUES(1,7)')
@@ -499,7 +499,7 @@ async def test_early_successor_does_not_force_checkpoint_before_actual_drain(tmp
     p=control_cycle(tmp_path,monkeypatch,interval=1800,quiet=900)
     key=await put_control(p)
     with p.q.connect() as db:
-        db.execute('CREATE TABLE control(id INTEGER PRIMARY KEY,current_run TEXT,successor TEXT)')
+        db.execute('CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY,current_run TEXT,successor TEXT)')
         db.execute("INSERT INTO control VALUES(1,'run',NULL)")
     assert not await p.owner.refresh(p.binding)
     p.clock[0]=15
