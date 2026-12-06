@@ -1,16 +1,51 @@
 """Local owner administration; raw login codes go only to protected files."""
 import argparse
+from contextlib import closing
 import json
 import os
 import re
 from pathlib import Path
 import stat
+import sqlite3
 import time
 from uuid import UUID
 
 from .personal_auth import PersonalPolicy, new_login_code
 from .participants import ParticipantError, Participants
 from .sqlite_corpus import SQLiteCorpus
+from .participant_contracts import AccountBegin, AccountConfirm
+
+
+def bind_projects_hub_owner(provider, owner, *, database, tenant, actor_id,
+                            workspace_id, reason, operation_key):
+    """Explicit local owner attestation, not an invented provider login proof.
+
+    The protected administrator maps the existing owners of both applications.
+    No person, capability, observation or human credential is created here.
+    """
+    person = provider.personal_policy.require_admin(owner)
+    people = provider.personal_policy.participants
+    with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        match = db.execute("""
+            SELECT p.actor_id FROM platform_owner p JOIN memberships m ON m.actor_id=p.actor_id
+            WHERE p.slot=1 AND p.actor_id=? AND m.workspace_id=? AND m.role='owner'
+        """, (actor_id, workspace_id)).fetchone()
+    if not match:
+        raise ParticipantError("ph_owner_scope_required")
+    profile = people.get(owner, person)
+    begin = people.operation_status(owner, operation_key + ".begin")
+    if begin["state"] == "not_found":
+        begin = people.change(owner, person, profile["revision"],
+            AccountBegin(provider="projects_hub", tenant=tenant, provider_subject=actor_id,
+                reason=reason), operation_key + ".begin")
+        profile = people.get(owner, person)
+    link = next((row for row in profile["accounts"] if row["id"] == begin["link_id"]), None)
+    if (not link or begin["person_id"] != person or link["provider"] != "projects_hub"
+            or link["tenant"] != tenant or link["provider_subject"] != actor_id):
+        raise ParticipantError("idempotency_conflict")
+    return people.change(owner, person, begin["revision"],
+        AccountConfirm(link_id=begin["link_id"], expected_link_revision=begin["link_revision"],
+            method="owner_confirmed_projects_hub", reason=reason), operation_key + ".confirm")
 
 
 def _private_read(path):
@@ -134,10 +169,21 @@ def main(argv=None):
     service_revoke.add_argument('--reason',required=True)
     service_audit=actions.add_parser('audit')
     service_audit.add_argument('--credential',type=UUID,required=True)
+    ph = sub.add_parser('bind-ph-owner', help='Explicitly attest the two existing local owners')
+    ph.add_argument('--database', type=Path, required=True)
+    ph.add_argument('--tenant', required=True)
+    ph.add_argument('--actor-id', required=True)
+    ph.add_argument('--workspace-id', required=True)
+    ph.add_argument('--reason', required=True)
+    ph.add_argument('--operation-key', required=True)
     args = parser.parse_args(argv)
     try:
         provider, owner = _runtime()
-        if args.action == 'service':
+        if args.action == 'bind-ph-owner':
+            result = bind_projects_hub_owner(provider, owner, database=args.database,
+                tenant=args.tenant, actor_id=args.actor_id, workspace_id=args.workspace_id,
+                reason=args.reason, operation_key=args.operation_key)
+        elif args.action == 'service':
             if args.service_action=='issue':
                 result=issue_service_to_file(provider,owner,args.service_id,_private_read(args.scope_file),args.output,
                     days=args.days,reason=args.reason,resume=args.resume)
@@ -153,7 +199,7 @@ def main(argv=None):
             result = provider.personal_credentials(owner, str(args.person))
         else:
             result = provider.revoke_personal_credential(owner, str(args.credential), expected_epoch=args.expected_epoch, reason=args.reason)
-    except (ValueError, KeyError, OSError, ParticipantError) as error:
+    except (ValueError, KeyError, OSError, sqlite3.Error, ParticipantError) as error:
         # Details may contain native inputs, paths or credentials. Keep the
         # public operator error bounded; original private file stays available.
         raise SystemExit("Authentication administration failed (" + type(error).__name__ + "). No credential printed.") from None

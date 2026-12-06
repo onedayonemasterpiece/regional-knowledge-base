@@ -310,8 +310,10 @@ class Participants:
             fail("invalid_external_identity")
 
     def _confirm(self,db,link,command):
-        if command.method=="owner_confirmed_slack":
-            if link["provider"]!="slack" or command.observation_id is not None: fail("invalid_identity_proof")
+        if command.method in {"owner_confirmed_slack", "owner_confirmed_projects_hub"}:
+            provider = "slack" if command.method == "owner_confirmed_slack" else "projects_hub"
+            if provider == "projects_hub" and link["person_id"] != self.owner: fail("invalid_identity_proof")
+            if link["provider"] != provider or command.observation_id is not None: fail("invalid_identity_proof")
             return
         observation=db.execute("SELECT * FROM rkb_identity_observations WHERE id=?",(str(command.observation_id),)).fetchone()
         if not observation or observation["used_by"] or self._expired(observation["expires_at"]): fail("invalid_identity_proof")
