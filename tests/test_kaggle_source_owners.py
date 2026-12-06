@@ -201,3 +201,48 @@ async def test_optional_importer_reuses_all_control_owners_without_provider_or_s
     finally:
         await startup.source_dispatch.aclose()
         startup.config.spool.close();startup.config.writer_owner.close()
+
+@pytest.mark.asyncio
+async def test_cold_successor_uses_frozen_restore_with_newer_verified_journal(owner,tmp_path,monkeypatch):
+    import json
+    from dataclasses import replace
+    from test_verified_restart_checkpoint import setup
+    from regional_knowledge.recovery_journal import ObjectRef
+    from regional_knowledge.kaggle_pg_snapshot_native import encode,sha
+    from regional_knowledge.kaggle_dataset_base import DatasetFile
+    e=owner
+    (tmp_path/'dataset').mkdir()
+    p,config,frozen,key=setup(tmp_path/'dataset')
+    config=replace(config,dataset_checkpoint=frozen,
+        manifest=ObjectRef(key,frozen.manifest.sha256,frozen.manifest.size,frozen.base_sequence))
+    raw=encode(dict(database_generation='db',applied_sequence=10,versions=dict(config.versions)))
+    latest=replace(frozen,dataset_version=3,base_sequence=10,
+        manifest=DatasetFile('base-manifest.json',len(raw),sha(raw)))
+    with p.q.connect() as db:
+        db.execute('UPDATE rkb_dataset_recovery_store SET checkpoint_json=?,latest_json=?',
+            (json.dumps(latest.wire()),json.dumps(latest.wire())))
+        db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
+            (p.store.storage_identity,p.prefix+'snapshots/manifests/'+sha(raw),raw,'verified-latest',3))
+        with e.q.connect() as dest:
+            dest.execute('UPDATE rkb_writer_control SET storage_sha256=? WHERE id=1',(p.store.storage_identity,))
+            for table in ('rkb_dataset_recovery_store','rkb_dataset_recovery_objects','rkb_dataset_seed'):
+                dest.execute(db.execute('SELECT sql FROM sqlite_master WHERE name=?',(table,)).fetchone()[0])
+                rows=db.execute('SELECT * FROM '+table).fetchall()
+                for row in rows:dest.execute('INSERT INTO '+table+' VALUES('+','.join('?' for _ in row)+')',tuple(row))
+    monkeypatch.setattr('regional_knowledge.kaggle_dataset_publisher.authenticated_service_api',
+        lambda:SimpleNamespace(CONFIG_NAME_USER='user',get_config_value=lambda _: 'fixture-owner'))
+    monkeypatch.setattr('regional_knowledge.kaggle_dataset_publisher.KaggleDatasetPublisher',lambda *a,**kw:p.publisher)
+    before=list(p.reads)
+    history=HistoryAdapter()
+    history.database=SimpleNamespace(mode='VERIFIED_INITIALIZED',database_generation='synthetic-db')
+    startup=compose_source_service(queue=e.q,oauth_provider=e.auth.provider,participants=e.auth.p.registry,
+        object_store=SimpleNamespace(client=e.c,bucket=e.s.bucket),stream='stream',registry=HandlerRegistry([handler()]),
+        history_adapter=history,run_id=e.run,database_generation='synthetic-db',writer_generation='writer-1',
+        source_restore=config)
+    try:
+        assert startup.config.source_restore.dataset_checkpoint==frozen
+        store=startup.config.spool.journal.store
+        assert store.checkpoint==latest and store.latest_checkpoint==latest
+        assert p.reads==before
+    finally:
+        await startup.source_dispatch.aclose();startup.config.spool.close();startup.config.writer_owner.close()
