@@ -10,6 +10,7 @@ import asyncio
 from dataclasses import dataclass
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ from .kaggle_public_backend import parse_passage_fetch_id
 CODEC = 'rkb.knowledge-search.v2'
 PATH = '/internal/projects-hub/knowledge-search'
 MAX_BYTES = 256 * 1024
+_LOG = logging.getLogger(__name__)
 
 
 def _canonical_uuid(value):
@@ -73,7 +75,7 @@ def failure(context, reason='context_gap', status='unavailable'):
     return dict(codec=CODEC, request_id=context.request_id, turn_generation=context.turn_generation,
         status=status, reason=reason, mode=None, evidence=[], min_data_seq=context.min_data_seq,
         observed_data_seq=None, observed_projection_seq=None, prior_write_pending=False,
-        context_gap=True, continuation=None)
+        context_gap=reason in ('context_gap', 'evidence_context_unavailable'), continuation=None)
 
 
 def render(value, context):
@@ -308,6 +310,9 @@ class ProjectsHubReader:
                             destination=destination,source_ids=value.get('document_ids'),
                             limit=value['max_evidence'])
                     result = await _connected_read(request,operation)
+                    status = result.get('status') if isinstance(result, dict) else getattr(result, 'status', None)
+                    if not calls and status in ('pending', 'unavailable', 'cancelled', 'invalid_query', 'denied'):
+                        return JSONResponse(render(result, context), headers={'Cache-Control': 'no-store'})
                     if len(calls) != 1:
                         raise RuntimeError('current output provenance required')
                     calls[0].gate = _ServiceFence(calls[0].gate,lambda: self.current() and self.provider.service_credential_current(service) and (not fetching or time.monotonic() < context.deadline_monotonic))
@@ -329,7 +334,9 @@ class ProjectsHubReader:
             except (ValueError,TypeError):
                 pass
             return JSONResponse(failure(context,reason,status))
-        except Exception:
+        except Exception as exc:
+            _LOG.warning('PH reader failed error_type=%s request_id=%s', type(exc).__name__,
+                context.request_id if context else None, extra={'event': 'ph_reader_failed'})
             return JSONResponse(failure(context) if context else {'error':'invalid_query'},status_code=200 if context else 422)
         finally:
             if authority is not None:
