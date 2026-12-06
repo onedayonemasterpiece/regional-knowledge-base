@@ -34,7 +34,10 @@ ORIGINAL = """            async def dispatch():
                     for key,task in tuple(vector_requests.items()):
                         if task.done():
                             try:vector=task.result()
-                            except TimeoutError:vector=None
+                            except (TimeoutError, StoreUnavailable, JournalLimit) as error:
+                                vector=None
+                                logger.warning("source_vector_fallback run_id=%s request_id=%s reason=%s",
+                                    run_id,key,type(error).__name__)
                             await send('SOURCE_VECTOR_RESULT',request_id=key,vector=vector)
                             vector_requests.pop(key)
                     observed = await status()
@@ -47,7 +50,10 @@ CANDIDATE = """            async def dispatch():
                     for key,task in tuple(vector_requests.items()):
                         if task.done():
                             try:vector=task.result()
-                            except TimeoutError:vector=None
+                            except (TimeoutError, StoreUnavailable, JournalLimit) as error:
+                                vector=None
+                                logger.warning("source_vector_fallback run_id=%s request_id=%s reason=%s",
+                                    run_id,key,type(error).__name__)
                             await send('SOURCE_VECTOR_RESULT',request_id=key,vector=vector)
                             vector_requests.pop(key)
                     if not promoted or shared is None or probe_nonce is not None:
