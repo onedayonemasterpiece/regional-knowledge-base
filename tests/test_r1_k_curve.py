@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from test_kaggle_pg_driver import database
+from test_kaggle_query import PASSAGE, PG, SOURCE, VECTOR, env, publish, query, tokenizer
 
 MODULE = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/benchmarks/r1_k_curve.py'))
 
@@ -100,6 +101,78 @@ async def test_pg_lexical_pool_variants(database):
         assert (await pool('coverage', question))[0] == ids[0]
         assert await pool('or', 'университет -обсерватория') == [ids[1]]
         assert await pool('or', 'foo missing') == []
+
+
+@PG
+@pytest.mark.asyncio
+async def test_dense_candidate_cutoff_and_fusion_displacement(env):
+    """The same public MISS@10/scoped second place has two distinguishable causes."""
+    from math import sqrt
+    from uuid import UUID
+    from regional_knowledge.kaggle_protocol import QueryFilters
+    from regional_knowledge.kaggle_query import execute_query
+    from regional_knowledge.kaggle_search import vector_literal
+
+    question = 'tower donor 1630'
+    gold = UUID(int=2)
+    other = UUID(int=202)
+    admin, reader = env['admin'], env['connection']
+    # The existing fixture passage is the near neighbour in SOURCE. The new
+    # passage is the only one that names the donor. Ten unrelated register
+    # entries repeat the question words, without providing that fact.
+    rows = []
+    for n in range(111):
+        if n == 0:
+            source, body, x, y = SOURCE, 'Ada Wren paid for the tower in 1630.', .9, -.1
+        else:
+            source = str(other)
+            body = question if n <= 10 else 'Register entry.'
+            x, y = .83 - n / 1000, .4 + n / 1000
+        vector = [x, y, sqrt(1 - x*x - y*y)] + [0.] * 1021
+        rows.append((UUID(int=n + 2), source, n + 1, f'page {n + 1}', body, vector_literal(vector)))
+    async with admin.transaction():
+        for migration in ('040_lexical_restore_and.sql', '043_hydrate_window.sql'):
+            await admin.execute((Path(__file__).resolve().parents[1] / 'sql/kaggle' / migration).read_text(), prepare=False)
+        await admin.execute("INSERT INTO rkb_v4.sources VALUES (%s,'register',true,false)", (other,))
+        await admin.execute("INSERT INTO rkb_v4.revisions VALUES (%s,1)", (other,))
+        await admin.execute("INSERT INTO rkb_v4.active_revision VALUES (%s,1)", (other,))
+        async with admin.cursor() as cur:
+            await cur.executemany("""INSERT INTO rkb_v4.passage_search
+                (passage_id,source_id,revision,ordinal,locator,body,language,config,embedding)
+                VALUES (%s,%s,1,%s,%s,%s,'simple','pg_catalog.simple',%s::vector)""", rows)
+    await publish(env)
+    # Isolate the two deterministic mechanisms from approximate-index recall.
+    # The reader belongs exclusively to this disposable test and closes at teardown.
+    async with reader.transaction():
+        await reader.execute('SET enable_indexscan=off')
+
+    for vector, expected_dense in ((VECTOR, 2), ([.8, .6] + [0.] * 1022, 112)):
+        async with reader.transaction():
+            literal = vector_literal(vector)
+            dense = await (await reader.execute(
+                'SELECT * FROM rkb_v4.dense_candidates(%s::vector,100)', (literal,))).fetchall()
+            lexical = await (await reader.execute(
+                'SELECT * FROM rkb_v4.lexical_candidates(%s,100)', (question,))).fetchall()
+            exact = await (await reader.execute("""SELECT passage_id FROM rkb_v4.passage_search
+                ORDER BY embedding <=> %s::vector,passage_id""", (literal,))).fetchall()
+        assert len(exact) == 112 and exact[expected_dense - 1] == (gold,)
+        assert [row[0] for row in dense] == [row[0] for row in exact[:100]]
+        assert len(lexical) == 10 and gold not in [row[0] for row in lexical]
+        ranked, _ = MODULE['fused_ids'](lexical, dense)
+        if expected_dense == 2:
+            assert ranked[11] == str(gold)
+        else:
+            assert str(gold) not in ranked
+
+        async def encode(_):
+            return vector
+
+        for scope, expected in ((None, ranked[:10]), ((SOURCE,), [PASSAGE, str(gold)])):
+            request = query(query=question, evidence_limit=10, filters=QueryFilters(source_ids=scope, kinds=('source',)))
+            result = await execute_query(request, acquire=env['acquire'], tokenizer=tokenizer(), encode=encode)
+            assert result.status == 'ok'
+            actual = [item.id for item in result.evidence]
+            assert actual == expected, (expected_dense, scope, actual, expected)
 
 
 def test_pool_cli_passes_lexical_choice(tmp_path, monkeypatch):
