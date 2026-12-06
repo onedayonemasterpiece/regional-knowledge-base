@@ -118,14 +118,9 @@ class DatasetSnapshotTicketIssuer:
                     (self.publisher.ref,version,checkpoint.database_generation,
                         checkpoint.archive.name,checkpoint.archive.size,checkpoint.archive.sha256)).fetchone()
             if retained is not None:
-                package=json.loads(retained['package_json'])
-                # Keep the original archive's verified pins. Reconcile its
-                # new provider location without promoting the frozen checkpoint.
-                operation=retained['operation_key']
-                if not await asyncio.to_thread(self.publisher.reconcile,
-                        files=tuple(DatasetUpload(**f) for f in package['files']),operation=operation,
-                        expected_version=retained['version']):
-                    raise DatasetPublicationError('dataset_retained_archive_unverified')
+                # The verified row already binds this exact archive hash/size.
+                # Historical provider descriptions are not immutable evidence;
+                # the download capability and worker still verify the bytes.
                 version=retained['version']
                 logging.getLogger(__name__).info('dataset_queued_archive_relocated saved_version=%s archive_version=%s',
                     checkpoint.dataset_version,version)

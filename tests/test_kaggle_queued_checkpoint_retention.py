@@ -86,15 +86,11 @@ async def test_prune_retains_exact_queued_archive_until_ready(tmp_path,monkeypat
     issuer.download_checkpoint=checkpoint
     binding=NS(writer_generation='writer')
     blob=BlobRef('dataset-blobs/op/pg-frozen.blob',checkpoint.archive.size,checkpoint.archive.sha256,'etag')
-    from regional_knowledge.kaggle_dataset_publisher import DatasetPublicationError
-    if provider_verified:
-        ticket=await issuer.issue_download(binding,'prepare',blob)
-        assert (ticket.sha256,ticket.size)==(checkpoint.archive.sha256,checkpoint.archive.size)
-        assert calls==[3] and issuer.download_checkpoint==checkpoint
-    else:
-        with pytest.raises(DatasetPublicationError,match='retained_archive_unverified'):
-            await issuer.issue_download(binding,'prepare',blob)
-        assert calls==[]
+    # A verified retained package is authoritative even after Kaggle changes
+    # historical file-description metadata. Exact archive hash/size stay pinned.
+    ticket=await issuer.issue_download(binding,'prepare',blob)
+    assert (ticket.sha256,ticket.size)==(checkpoint.archive.sha256,checkpoint.archive.size)
+    assert calls==[3] and issuer.download_checkpoint==checkpoint
     with p.q.connect() as db:
         db.execute("UPDATE runs SET ready_at=100,status='ready' WHERE id='queued'")
         next_package=dict(current,files=current['files'][:1])
