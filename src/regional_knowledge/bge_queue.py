@@ -1359,8 +1359,17 @@ class BgeQueue:
             first=db.execute("UPDATE runs SET diagnostics=json_set(diagnostics,'$.allocation_observed_at',?) "
                 "WHERE id=? AND json_extract(diagnostics,'$.allocation_observed_at') IS NULL",(self.clock(),run_id)).rowcount
             if first:_LOG.info('bge_standby_allocation_observed run_id=%s',run_id)
-            current=db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
-            return {'activate':current==run_id and not self._runtime_termination_pending(db)}
+            control=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
+            current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
+            if (control['successor']==run_id and current and current['status']=='starting'
+                    and current['launch_state']=='dispatched' and not current['connection_generation']
+                    and json.loads(current['diagnostics']).get('allocation_observed_at') is None
+                    and not self._runtime_termination_pending(db)):
+                # Both owned notebooks are parked; use the first actual CPU.
+                db.execute('UPDATE control SET current_run=?,successor=? WHERE id=1',(run_id,current['id']))
+                _LOG.info('bge_allocated_successor_selected run_id=%s parked_run_id=%s',run_id,current['id'])
+                return {'activate':True}
+            return {'activate':control['current_run']==run_id and not self._runtime_termination_pending(db)}
 
     def launch_claim(self, run_id, *, provider_ref=None):
         with self.connect() as db:
