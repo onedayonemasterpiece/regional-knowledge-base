@@ -43,10 +43,10 @@ def test_queued_master_reserves_one_parked_successor(tmp_path):
         assert db.execute('select count(*) from runs').fetchone()[0] == 2
     token = q.launch_claim(successor, provider_ref='fixture/writer')
     q.launch_record(successor, 'fixture/writer', provider_version=2)
-    assert token and q.activation_status(successor, token) == {'activate': False}
-    assert q.reserve_successor() == successor
+    assert token and q.activation_status(successor, token) == {'activate': True}
+    assert q.reserve_successor() == master
     with q.connect(write=False) as db:
-        assert db.execute('select current_run from control').fetchone()[0] == master
+        assert db.execute('select current_run from control').fetchone()[0] == successor
         previous = dict(db.execute('select * from runs where id=?', (master,)).fetchone())
     from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof, _SNAPSHOT, _OBSERVED
     now[0] += 1

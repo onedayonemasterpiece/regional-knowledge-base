@@ -503,3 +503,44 @@ def test_allocated_standby_waits_before_wss_model_and_pg(tmp_path,monkeypatch):
     monkeypatch.setattr(worker,'run_wss_worker',lambda *a,**kw:calls.append('wss'),raising=False)
     worker.main()
     assert calls==['observe',('park',30),'observe',('park',30),'observe','wss']
+
+
+@pytest.mark.parametrize('current_started',[False,True])
+def test_first_allocated_parked_worker_serves_without_waiting_for_queued_current(tmp_path,current_started):
+    from regional_knowledge.bge_queue import BgeQueue
+    q=BgeQueue(tmp_path/'allocated-first.sqlite',clock=lambda:1000.)
+    current=q.request_startup()['run_id'];ref='owner/rkb-bge-m3-cpu'
+    current_token=q.launch_claim(current,provider_ref=ref)
+    q.launch_record(current,ref,provider_version=7)
+    successor=q.reserve_successor()
+    token=q.launch_claim(successor,provider_ref=ref)
+    q.launch_record(successor,ref,provider_version=8)
+    if current_started:assert q.activation_status(current,current_token)=={'activate':True}
+    assert q.activation_status(successor,token)=={'activate':not current_started}
+    winner,parked=(current,successor) if current_started else (successor,current)
+    with q.connect(write=False) as db:
+        assert tuple(db.execute('select current_run,successor from control').fetchone())==(winner,parked)
+        assert db.execute('select count(*) from runs').fetchone()[0]==2
+    assert q.activation_status(current,current_token)=={'activate':current_started}
+    assert q.activation_status(successor,token)=={'activate':not current_started}
+
+
+@pytest.mark.parametrize('attached',[False,True])
+def test_parked_worker_preserves_current_attachment_and_unresolved_previous_writer(tmp_path,attached):
+    from regional_knowledge.bge_queue import BgeQueue
+    q=BgeQueue(tmp_path/'allocated-fences.sqlite',clock=lambda:1000.)
+    current=q.request_startup()['run_id'];ref='owner/rkb-bge-m3-cpu'
+    current_token=q.launch_claim(current,provider_ref=ref)
+    q.launch_record(current,ref,provider_version=7)
+    successor=q.reserve_successor()
+    token=q.launch_claim(successor,provider_ref=ref)
+    q.launch_record(successor,ref,provider_version=8)
+    with q.connect() as db:
+        if attached:
+            db.execute('update runs set connection_generation=1,channel_active=1 where id=?',(current,))
+        else:
+            old=q._new_run(db,1000.)
+            db.execute("update runs set ready_at=900,status='expired',compute_only=0 where id=?",(old,))
+    assert q.activation_status(successor,token)=={'activate':False}
+    with q.connect(write=False) as db:
+        assert tuple(db.execute('select current_run,successor from control').fetchone())==(current,successor)
