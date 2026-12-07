@@ -26,8 +26,9 @@ MAX_LIFETIME = 11 * 3600
 def runtime_started(run):
     """Cold allocation is bounded separately from the serving runtime lease."""
     ready=run['ready_at']
-    allocated=json.loads(run['diagnostics']).get('allocation_observed_at') if ready and 'diagnostics' in run.keys() else None
-    return min(ready,allocated) if allocated is not None else ready or run['started']
+    allocated=json.loads(run['diagnostics']).get('allocation_observed_at') if 'diagnostics' in run.keys() else None
+    if allocated is not None:return min(ready,allocated) if ready is not None else allocated
+    return ready or run['started']
 
 HEARTBEAT_SECONDS = 120
 DONE_QUERY_RETENTION_SECONDS = 24 * 3600
