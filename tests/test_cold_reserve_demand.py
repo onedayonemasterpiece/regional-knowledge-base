@@ -2,6 +2,29 @@
 from regional_knowledge.bge_queue import BgeQueue, IDLE_SECONDS, MAX_LIFETIME
 from test_bge_compute_slot import attach
 
+def test_parked_allocation_outlives_queued_age_but_keeps_runtime_limit(tmp_path):
+    from regional_knowledge.bge_queue import BgeQueue, MAX_LIFETIME, runtime_started
+    now = [1000.]
+    q = BgeQueue(tmp_path/'parked-clock.sqlite', clock=lambda:now[0])
+    master = q.request_startup()['run_id']
+    token = q.launch_claim(master, provider_ref='owner/worker')
+    q.launch_record(master, 'owner/worker', provider_version=1)
+    q.heartbeat(master, token, ready=True)
+    parked = q.reserve_successor()
+    token = q.launch_claim(parked, provider_ref='owner/worker')
+    q.launch_record(parked, 'owner/worker', provider_version=2)
+    now[0] += 6*3600
+    assert q.activation_status(parked, token) == {'activate':False}
+    allocated = now[0]
+    now[0] = 1000.+MAX_LIFETIME+1
+    q.maintenance()
+    with q.connect(write=False) as db:
+        run = db.execute('SELECT * FROM runs WHERE id=?', (parked,)).fetchone()
+        assert run['status'] == 'starting'
+        assert runtime_started(run) == allocated
+        assert q._run_expired(run, allocated+MAX_LIFETIME)
+    assert q.activation_status(parked, token) == {'activate':False}
+
 
 def test_queued_master_reserves_one_parked_successor(tmp_path):
     now = [1000.]
