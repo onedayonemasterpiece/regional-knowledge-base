@@ -85,6 +85,14 @@ def _verified_restart_restore(queue, restore, stream, *, checkpoint=None):
     return resumed
 
 
+def _verified_restart_restore_for_run(queue,restore,stream,*,run_status,ready_at):
+    """Advance only a run that has not reached READY and therefore cannot import."""
+    submitted=restore.dataset_checkpoint
+    if run_status=='starting' and ready_at is None:
+        return _verified_restart_restore(queue,restore,stream)
+    return _verified_restart_restore(queue,restore,stream,checkpoint=submitted)
+
+
 def compose_source_service(*,queue,oauth_provider,participants,object_store,stream,registry,
                            history_adapter,run_id,database_generation,writer_generation,
                            destination_ref='rkb-source-http-response',source_import=None,geo_manifest_operation_keys=(),source_restore=None,source_snapshot=None,geo_bootstrap=None,dataset_seed=None,telegram_runtime_source=None):
@@ -288,6 +296,7 @@ def configured_source_service():
     with queue.connect(write=False) as db:
         run_id=db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
         runtime=queue._runtime_row(db,run_id) if run_id else None
+        current_run=db.execute('SELECT status,ready_at FROM runs WHERE id=?',(run_id,)).fetchone() if run_id else None
     selected_checkpoint=None
     target_path=queue.path.parent/'bge-launches'/str(run_id)/'target.json'
     if (run_id and runtime is not None and runtime['expected_json'] and target_path.is_file()
@@ -324,7 +333,9 @@ def configured_source_service():
     if 'source_restore' in value:
         from .kaggle_restore_startup import SourceRestoreConfig
         restore=SourceRestoreConfig.from_wire(value['source_restore'])
-        restore=_verified_restart_restore(queue,restore,value['stream'],checkpoint=selected_checkpoint)
+        restore=_verified_restart_restore_for_run(queue,restore,value['stream'],
+            run_status=current_run['status'] if current_run is not None else None,
+            ready_at=current_run['ready_at'] if current_run is not None else None)
     snapshot=None
     if 'source_snapshot' in value:
         from .kaggle_snapshot_startup import SourceSnapshotConfig

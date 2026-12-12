@@ -1004,3 +1004,111 @@ async def test_rejected_snapshot_receipt_stops_repolling_same_native_handle(stat
         with s.q.connect(write=False) as db:
             assert db.execute('SELECT result FROM jobs WHERE id=?',(job,)).fetchone()[0]==json.dumps(receipt)
     finally:await bridge.aclose()
+
+
+@pytest.mark.asyncio
+async def test_wss_prepare_forwards_controller_selected_dataset_checkpoint(state):
+    from regional_knowledge.kaggle_dataset_base import DatasetCheckpoint,DatasetFile
+
+    s=state;dbspec=database()
+    part=lambda name,data:DatasetFile(name,len(data),sha(data))
+    archive=b'controller-selected-archive'
+    archive_name='pg-'+sha(archive)+'.blob'
+    checkpoint=DatasetCheckpoint('fixture-owner','rkb-checkpoints',2,dbspec.database_generation,20,
+        part('base-manifest.json',b'manifest'),part(archive_name,archive),
+        part('source-control.json',b'control'),part('journal-control.json',b'journal'))
+    bridge=RecoveryPhaseDispatch(s.q,database=dbspec,identity=(s.run,s.nonce,'incarnation-a'),
+        binding_current=lambda binding:binding is s,dataset_checkpoint=checkpoint)
+    observed={}
+    async def request(binding,phase,args,*,operation_key):
+        observed.update(phase=phase,args=args,operation_key=operation_key)
+        return {'handle':'controller-selected-restore'}
+    bridge.request=request
+    phases=WssSnapshotPhases(bridge,operation_key='selected-dataset-before-ready')
+    try:
+        handle=await phases.prepare(s,operation_key='restore-operation',manifest_bytes=b'manifest',
+            control_bytes=b'control',manifest_ref={'sha256':sha(b'manifest')},
+            blob={'key':'dataset-blobs/'+archive_name,'size':len(archive),'sha256':sha(archive),
+                'native_version':'dataset-get-v2'},expected_versions={},database=dbspec.wire(),
+            identity=[s.run,s.nonce,'incarnation-a'])
+        assert handle=='controller-selected-restore'
+        assert observed['phase']=='prepare'
+        assert observed['args']['dataset_checkpoint']==checkpoint.wire()
+    finally:await bridge.aclose()
+
+
+@pytest.mark.asyncio
+async def test_native_prepare_adopts_newer_verified_dataset_before_download():
+    from regional_knowledge.kaggle_dataset_base import DatasetCheckpoint,DatasetFile
+    from regional_knowledge.kaggle_pg_snapshot_native import BlobRef
+    from regional_knowledge.kaggle_recovery_phases import _download_ticket_matches
+    from regional_knowledge.native_snapshot_transfer import SnapshotTicket
+
+    dbspec=database();part=lambda name,data:DatasetFile(name,len(data),sha(data))
+    old_archive=b'old-archive';old_manifest=b'old-manifest';old_control=b'old-control'
+    old=DatasetCheckpoint('fixture-owner','rkb-checkpoints',1,dbspec.database_generation,7,
+        part('base-manifest.json',old_manifest),part('pg-old.blob',old_archive),
+        part('source-control.json',old_control),part('journal-control.json',b'old-journal'))
+    archive=b'new-verified-archive';archive_sha=sha(archive);archive_name='pg-'+archive_sha+'.blob'
+    blob=dict(key='dataset-blobs/version-2/'+archive_name,size=len(archive),sha256=archive_sha,
+        native_version='dataset-upload-v2')
+    manifest=encode(dict(blob=blob,applied_sequence=20,database_generation=dbspec.database_generation))
+    control=encode(dict(codec='rkb.source-base-control.v1',database_generation=dbspec.database_generation,sequence=20))
+    latest=DatasetCheckpoint('fixture-owner','rkb-checkpoints',2,dbspec.database_generation,20,
+        part('base-manifest.json',manifest),part(archive_name,archive),
+        part('source-control.json',control),part('journal-control.json',b'new-journal'))
+    native=object.__new__(NativeSnapshotFactory)
+    native.database=dbspec;native.identity=('r','nonce','inc');native.dataset_checkpoint=old
+    native._owned_candidates=set()
+    prepared=object()
+    calls=[]
+    async def prepare(binding,**kwargs):
+        calls.append(kwargs)
+        return prepared
+    native.prepare=prepare
+    download_paths=[]
+    async def download(ref,operation,**kwargs):
+        ticket=SnapshotTicket.from_wire(kwargs['ticket'])
+        assert native.dataset_checkpoint==latest
+        assert _download_ticket_matches(ref,ticket,native.dataset_checkpoint)
+        download_paths.append((ref,operation))
+        return '/private/version-2-archive'
+    worker=WorkerRecoveryPhases(factory=native,download=download,workspace=lambda operation,phase:'/private/'+phase)
+    key='restore-newer-verified-dataset'
+    ticket=SnapshotTicket('GET',sha(key.encode()),blob['key'],len(archive),archive_sha,10000,
+        'https://storage.googleapis.com/version-2',(('If-Match','"dataset-get-v2"'),))
+    args=dict(database=dbspec.wire(),identity=['r','nonce','inc'],
+        manifest_b64=__import__('base64').b64encode(manifest).decode(),
+        control_b64=__import__('base64').b64encode(control).decode(),
+        manifest_ref={'sha256':sha(manifest)},blob=blob,restore_operation='restore-v2',
+        expected_versions={},dataset_checkpoint=latest.wire())
+    result=await worker._execute('prepare',args,key,('r','inc',1),
+        {'operation_key':key,'download_ticket':ticket.wire()})
+    assert native.dataset_checkpoint==latest
+    assert worker._sessions[result['handle']] is prepared
+    assert len(download_paths)==1 and download_paths[0][0]==BlobRef(**blob)
+    assert calls[0]['manifest_bytes']==manifest and calls[0]['control_bytes']==control
+    assert calls[0]['archive_path']=='/private/version-2-archive'
+
+
+@pytest.mark.asyncio
+async def test_native_prepare_rejects_checkpoint_regression_without_changing_worker_pin():
+    from regional_knowledge.kaggle_dataset_base import DatasetCheckpoint,DatasetFile
+    dbspec=database();part=lambda name,data:DatasetFile(name,len(data),sha(data))
+    old=DatasetCheckpoint('fixture-owner','rkb-checkpoints',2,dbspec.database_generation,20,
+        part('base-manifest.json',b'old-manifest'),part('pg-old.blob',b'old-archive'),
+        part('source-control.json',b'old-control'),part('journal-control.json',b'old-journal'))
+    regressed=replace(old,dataset_version=3,base_sequence=19)
+    native=object.__new__(NativeSnapshotFactory)
+    native.database=dbspec;native.identity=('r','nonce','inc');native.dataset_checkpoint=old
+    native._owned_candidates=set()
+    worker=WorkerRecoveryPhases(factory=native,download=lambda *_:pytest.fail('regressed checkpoint must not download'),
+        workspace=lambda operation,phase:'/private/'+phase)
+    manifest=encode(dict(blob={},applied_sequence=20,database_generation=dbspec.database_generation))
+    args=dict(database=dbspec.wire(),identity=['r','nonce','inc'],
+        manifest_b64=__import__('base64').b64encode(manifest).decode(),control_b64='',
+        manifest_ref={'sha256':sha(manifest)},blob={},restore_operation='restore-v3',expected_versions={},
+        dataset_checkpoint=regressed.wire())
+    with pytest.raises(SnapshotError,match='dataset_restore_checkpoint_not_newer'):
+        await worker._execute('prepare',args,'regressed-checkpoint',('r','inc',1),{})
+    assert native.dataset_checkpoint==old and not worker._sessions
