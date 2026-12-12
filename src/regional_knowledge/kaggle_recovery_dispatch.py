@@ -354,6 +354,9 @@ class WssSnapshotPhases:
     async def capture(self,binding,**args):return await self._call(binding,'capture',args)
 
     async def prepare(self,binding,*,operation_key,manifest_bytes,control_bytes,**args):
+        checkpoint=self.dispatch.dataset_checkpoint
+        if checkpoint is not None:
+            args['dataset_checkpoint']=checkpoint.wire()
         return (await self._call(binding,'prepare',dict(args,manifest_b64=b64(manifest_bytes),
             control_b64=b64(control_bytes),restore_operation=operation_key)))['handle']
 

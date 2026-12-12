@@ -35,7 +35,9 @@ def _download_ticket_matches(blob,ticket,dataset_checkpoint=None):
         return False
     if dataset_checkpoint is not None:
         from .kaggle_dataset_base import DatasetCheckpoint
-        archive=DatasetCheckpoint.from_wire(dataset_checkpoint).archive
+        checkpoint=(dataset_checkpoint if type(dataset_checkpoint) is DatasetCheckpoint
+            else DatasetCheckpoint.from_wire(dataset_checkpoint))
+        archive=checkpoint.archive
         if (blob.key.rsplit('/',1)[-1],blob.size,blob.sha256)==(archive.name,archive.size,archive.sha256):
             return True
     return headers['if-match']==blob.native_version
@@ -72,7 +74,7 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
             return BlobRef(ticket.key,size,sha256,etag)
         async def download(blob,restore_operation,*,ticket,transfer_operation):
             ticket=SnapshotTicket.from_wire(ticket)
-            if not _download_ticket_matches(blob,ticket,dataset_checkpoint):
+            if not _download_ticket_matches(blob,ticket,getattr(factory,'dataset_checkpoint',dataset_checkpoint)):
                 raise SnapshotError('recovery_download_ticket_blob_changed')
             return await transfer.download(ticket,workspace(restore_operation,'download'),operation_key=transfer_operation)
     if (type(native_bundle) is not VerifiedNativeBundle
@@ -338,8 +340,10 @@ class WorkerRecoveryPhases:
             'apply':{'handle','command_b64','accepted','handler_sha256','original_pg_writer'},
             'finish':{'handle','expected_tail','final_head','control_b64','expected_schema_version'},
             'verify':{'reference'}}[phase]
-        if set(args)!=expected and not (phase=='apply' and set(args)==expected|{'retained_rejection'}):
-            raise SnapshotError('recovery_phase_arguments')
+        valid_arguments=set(args)==expected
+        if phase=='prepare' and set(args)==expected|{'dataset_checkpoint'}:valid_arguments=True
+        if phase=='apply' and set(args)==expected|{'retained_rejection'}:valid_arguments=True
+        if not valid_arguments:raise SnapshotError('recovery_phase_arguments')
         if phase=='capture':
             if self.snapshot_io is not None:
                 return self.snapshot_io.capture(key,binding,workspace=self.workspace(key,'capture'),**args)
@@ -355,15 +359,34 @@ class WorkerRecoveryPhases:
             if declared.get('blob')!=args['blob']:
                 raise SnapshotError('recovery_phase_blob_reference_changed')
             checkpoint=getattr(self.factory,'dataset_checkpoint',None)
+            changed_checkpoint=False
+            if 'dataset_checkpoint' in args:
+                if checkpoint is None:
+                    raise SnapshotError('dataset_restore_checkpoint_not_selected')
+                from .kaggle_dataset_base import DatasetCheckpoint
+                try:candidate=DatasetCheckpoint.from_wire(args['dataset_checkpoint'])
+                except Exception:raise SnapshotError('dataset_restore_checkpoint_invalid') from None
+                if ((candidate.owner_slug,candidate.dataset_slug,candidate.database_generation)!=(
+                        checkpoint.owner_slug,checkpoint.dataset_slug,checkpoint.database_generation)
+                        or candidate.dataset_version<checkpoint.dataset_version
+                        or candidate.base_sequence<checkpoint.base_sequence
+                        or candidate.dataset_version==checkpoint.dataset_version and candidate!=checkpoint):
+                    raise SnapshotError('dataset_restore_checkpoint_not_newer')
+                changed_checkpoint=candidate!=checkpoint
+                if changed_checkpoint and (self._initialized is not None or self._sessions
+                        or getattr(self.factory,'_owned_candidates',None)):
+                    raise SnapshotError('dataset_restore_checkpoint_already_started')
+                checkpoint=candidate
             if checkpoint is not None:
                 if (checkpoint.database_generation!=self.factory.database.database_generation
                         or declared.get('database_generation')!=checkpoint.database_generation
                         or (len(manifest),len(control))!=(checkpoint.manifest.size,checkpoint.control.size)
                         or sha(manifest)!=checkpoint.manifest.sha256 or sha(control)!=checkpoint.control.sha256
-                        or declared['blob']['key'].rsplit('/',1)[-1]!=checkpoint.archive.name
-                        or (declared['blob']['size'],declared['blob']['sha256'])!=(checkpoint.archive.size,checkpoint.archive.sha256)
+                        or declared.get('blob',{}).get('key','').rsplit('/',1)[-1]!=checkpoint.archive.name
+                        or (declared.get('blob',{}).get('size'),declared.get('blob',{}).get('sha256'))!=(checkpoint.archive.size,checkpoint.archive.sha256)
                         or declared.get('applied_sequence')!=checkpoint.base_sequence):
                     raise SnapshotError('dataset_restore_pinned_input_changed')
+                if changed_checkpoint:self.factory.dataset_checkpoint=checkpoint
             if checkpoint is not None and 'dataset_base' in frame:
                 from .kaggle_dataset_base import DatasetBasePin
                 pin=DatasetBasePin.from_wire(frame.get('dataset_base'))
