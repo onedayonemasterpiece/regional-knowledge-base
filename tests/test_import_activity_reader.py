@@ -151,7 +151,9 @@ async def test_activity_requires_matching_text_receipt_and_respects_unaccepted_r
         db.execute("UPDATE rkb_source_intake_control SET research_json=? WHERE ingestion_id=?",
             (json.dumps({"continuation":{"arguments":{"cursor":"3"}}}),w.ingestion))
     status=(await get(w)).json()
-    assert status["accepted_pages"]==2 and status["next_cursor"]=="4"
+    assert status["total_pages"]==9
+    assert status["accepted_pages"]==2 and status["completed_pages"]==0
+    assert status["semantic_pending_pages"]==2 and status["next_cursor"]=="4"
     with w.queue.connect() as db:
         db.execute("UPDATE rkb_source_intake_control SET research_json=? WHERE ingestion_id=?",
             (json.dumps({"continuation":{"arguments":{"cursor":"5"}}}),w.ingestion))
@@ -184,6 +186,8 @@ async def test_activity_199_page_journal_skips_stale_140_not_rejected_198(watche
     w=watcher
     with w.queue.connect() as db:
         db.execute("DELETE FROM rkb_control_operations")
+        db.execute("UPDATE rkb_original_intakes SET receipt_json=? WHERE ingestion_id=?",
+                   (json.dumps({"page_count":199}),w.ingestion))
         for index in range(199):
             synthetic_page_records(db,w,batch=index,physical=index,sequence=3*index+1)
             # These pages are complete; a TEXT-only fixture now has real SEM gaps.
@@ -203,7 +207,9 @@ async def test_activity_199_page_journal_skips_stale_140_not_rejected_198(watche
     result=(await get(w)).json()
     elapsed_ms=round(1000*(clock.perf_counter()-begin),2)
     print(f"synthetic 199 TEXT APPLIED pages + 1 rejected duplicate: watch={elapsed_ms} ms")
-    assert (result["state"],result["accepted_pages"],result["next_cursor"])==("staged",199,"199")
+    assert (result["state"],result["accepted_pages"],result["completed_pages"],
+            result["semantic_pending_pages"],result["total_pages"],result["next_cursor"]) == (
+                "staged",199,199,0,199,"199")
 
 
 @pytest.mark.parametrize('rejected',[None,31])
@@ -250,13 +256,15 @@ async def test_authorized_activity_is_redacted_read_only_and_cold_ready_book_res
     result=response.json()
     assert response.status_code==200
     assert response.headers["cache-control"]=="no-store"
-    assert set(result)=={"state","next_action","last_operation_at","accepted_pages","completed_pages","next_cursor"}
+    assert set(result)=={"state","next_action","last_operation_at","total_pages","accepted_pages",
+                           "completed_pages","semantic_pending_pages","next_cursor"}
     assert result["state"]=="staged" and result["next_action"]=="continue_pages"
-    assert result["accepted_pages"]==2 and result["next_cursor"]=="9"
+    assert result["total_pages"]==9 and result["accepted_pages"]==2
+    assert result["completed_pages"]==0 and result["semantic_pending_pages"]==2
+    assert result["next_cursor"]=="9"
     assert result["last_operation_at"].endswith("Z")
     assert w.actor not in str(result) and w.source not in str(result)
     assert read_timestamp(w)==original  # GET has zero activity side effects
-    w.startup.reads_current=lambda:False
     cold=(await get(w))
     assert cold.status_code==200
     assert (cold.json()["state"],cold.json()["next_action"])==("staged","continue_pages")
@@ -299,11 +307,54 @@ async def test_authorized_activity_is_redacted_read_only_and_cold_ready_book_res
                 (w.source,w.actor,f'source-packet:{w.ingestion}:{offset}:semantic',12+offset*3,'ACCEPTED','APPLIED',command))
     finalized = (await get(w)).json()
     assert (finalized["state"],finalized["next_action"]) == ("finalized","done")
+    assert finalized["total_pages"]==9 and finalized["completed_pages"]==9
+    assert finalized["semantic_pending_pages"]==0
     with w.queue.connect() as db:
         db.execute("UPDATE rkb_source_intake_control SET phase='failed'")
     failed=(await get(w)).json()
     assert (failed["state"],failed["next_action"])==("failed","blocker")
     assert read_timestamp(w)==original
+
+
+@pytest.mark.asyncio
+async def test_inventory_lists_only_owned_unfinished_ingestions_without_touching_activity(watcher):
+    w=watcher
+    second, second_source = str(uuid4()), str(uuid4())
+    finalized, finalized_source = str(uuid4()), str(uuid4())
+    foreign, foreign_source = str(uuid4()), str(uuid4())
+    second_time=time.time()-7200
+    with w.queue.connect() as db:
+        db.execute(
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
+            (second, second_source, w.actor, "staging", second_time-10, second_time, None),
+        )
+        db.execute(
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
+            (finalized, finalized_source, w.actor, "finalized", second_time-20, second_time-10, None),
+        )
+        db.execute(
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
+            (foreign, foreign_source, w.auth.p.other.subject, "staging", second_time-10, second_time, None),
+        )
+    before={w.ingestion:read_timestamp(w),second:second_time}
+    response=await get(w,query={})
+    assert response.status_code==200
+    assert response.headers["cache-control"]=="no-store"
+    payload=response.json()
+    assert set(payload)=={"books"}
+    books=payload["books"]
+    assert [item["ingestion_id"] for item in books]==[second,w.ingestion]
+    assert all(item["state"]=="staged" and item["next_action"]=="continue_pages" for item in books)
+    assert all(set(item)=={"ingestion_id","state","next_action","last_operation_at","total_pages",
+                           "accepted_pages","completed_pages","semantic_pending_pages","next_cursor"} for item in books)
+    assert books[0]["total_pages"] is None and books[0]["semantic_pending_pages"]==0
+    assert books[1]["total_pages"]==9 and books[1]["semantic_pending_pages"]==2
+    assert foreign not in str(payload) and finalized not in str(payload)
+    with w.queue.connect(write=False) as db:
+        assert db.execute("SELECT last_operation_at FROM rkb_source_intake_control WHERE ingestion_id=?",
+                          (w.ingestion,)).fetchone()[0]==before[w.ingestion]
+        assert db.execute("SELECT last_operation_at FROM rkb_source_intake_control WHERE ingestion_id=?",
+                          (second,)).fetchone()[0]==before[second]
 
 
 @pytest.mark.asyncio
