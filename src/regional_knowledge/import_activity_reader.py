@@ -153,7 +153,9 @@ class ImportActivityReader:
         return dict(state=state, next_action=action,
                     last_operation_at=(datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
                                        .replace("+00:00", "Z") if timestamp is not None else None),
-                    accepted_pages=len(accepted), completed_pages=len(completed), next_cursor=cursor)
+                    total_pages=row["page_count"] if type(row["page_count"]) is int and row["page_count"] >= 0 else None,
+                    accepted_pages=len(accepted), completed_pages=len(completed),
+                    semantic_pending_pages=len(accepted - completed), next_cursor=cursor)
 
     def list_snapshots(self, owner_person_id):
         # Owner-scoped inventory for Launcher discovery. It exposes only

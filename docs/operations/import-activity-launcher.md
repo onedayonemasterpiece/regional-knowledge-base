@@ -16,16 +16,21 @@ X-RKB-Service-Epoch: 1
 With `?ingestion_id=<canonical-UUID>`, the successful response contains
 **only** `state`, `next_action`, `last_operation_at` (UTC ISO-8601 or null
 for pre-installation ingestions with no subsequent reader operation),
-`accepted_pages` (distinct physical pages in applied **and published** native
-stage packets), `completed_pages` (pages with both required TEXT and SEM
-publication receipts), and `next_cursor` (saved numeric continuation or
-physical-page hint, otherwise null). `state` is one of `processing`,
+`total_pages` (physical page count from the verified original receipt, or null
+when unavailable), `accepted_pages` (distinct physical pages with applied and
+published TEXT receipts), `completed_pages` (those accepted pages with both
+TEXT and SEM publication receipts), `semantic_pending_pages` (accepted TEXT
+pages still missing their SEM publication receipt), and `next_cursor` (saved
+numeric continuation or physical-page hint, otherwise null). A page accepted
+as TEXT is not counted as complete until its SEM enrichment is also published;
+`finalized / done` is returned only after the remaining physical, TEXT and SEM
+gaps are resolved. `state` is one of `processing`,
 `staged`, `finalized`, `failed`; `next_action` is `wait`,
 `continue_pages`, `done`, or `blocker`. `next_cursor` remains a *hint*,
 not a reader-order instruction.
 
 With **no query parameters**, the same endpoint returns the owner-scoped inventory:
-`{"books":[{"ingestion_id":"…","state":"…","next_action":"…","last_operation_at":null,"accepted_pages":0,"completed_pages":0,"next_cursor":null}]}`.
+`{"books":[{"ingestion_id":"…","state":"…","next_action":"…","last_operation_at":null,"total_pages":null,"accepted_pages":0,"completed_pages":0,"semantic_pending_pages":0,"next_cursor":null}]}`.
 The list is restricted to the service credential's assigned owner and unfinished
 control rows, ordered oldest activity first. Each entry is the same redacted
 snapshot as the single-ingestion form plus its `ingestion_id`; no title, source
