@@ -14,7 +14,7 @@ X-RKB-Service-Epoch: 1
 ```
 
 With `?ingestion_id=<canonical-UUID>`, the successful response contains
-**only** `state`, `next_action`, `last_operation_at` (UTC ISO-8601 or null
+**only** `title` (the saved human-readable title from the existing intake metadata), `state`, `next_action`, `last_operation_at` (UTC ISO-8601 or null
 for pre-installation ingestions with no subsequent reader operation),
 `total_pages` (physical page count from the verified original receipt, or null
 when unavailable), `accepted_pages` (distinct physical pages with applied and
@@ -30,11 +30,12 @@ gaps are resolved. `state` is one of `processing`,
 not a reader-order instruction.
 
 With **no query parameters**, the same endpoint returns the owner-scoped inventory:
-`{"books":[{"ingestion_id":"…","state":"…","next_action":"…","last_operation_at":null,"total_pages":null,"accepted_pages":0,"completed_pages":0,"semantic_pending_pages":0,"next_cursor":null}]}`.
+`{"books":[{"ingestion_id":"…","title":"…","state":"…","next_action":"…","last_operation_at":null,"total_pages":null,"accepted_pages":0,"completed_pages":0,"semantic_pending_pages":0,"next_cursor":null}]}`.
 The list is restricted to the service credential's assigned owner and unfinished
 control rows, ordered oldest activity first. Each entry is the same redacted
-snapshot as the single-ingestion form plus its `ingestion_id`; no title, source
-text, page contents, other-owner IDs or credentials are returned. The inventory
+snapshot as the single-ingestion form plus its `ingestion_id`. The saved title is
+included for human-readable Launcher prompts; no source text, page contents,
+other-owner IDs or credentials are returned. The inventory
 GET is read-only and does not update activity timestamps.
 
 This is a local snapshot of existing SQLite control/progress rows and accepted

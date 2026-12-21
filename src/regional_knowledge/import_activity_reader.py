@@ -57,7 +57,7 @@ class ImportActivityReader:
         # commands and start Kaggle work. Only bounded local SQLite reads.
         with self.importer.queue.connect(write=False) as db:
             row = db.execute(
-                "SELECT ingestion_id,source_id,person_id,phase,last_operation_at,research_json, "
+                "SELECT ingestion_id,source_id,person_id,phase,last_operation_at,research_json,metadata_json, "
                 "(SELECT json_extract(receipt_json,'$.page_count') FROM rkb_original_intakes o WHERE o.ingestion_id=rkb_source_intake_control.ingestion_id) AS page_count "
                 "FROM rkb_source_intake_control WHERE ingestion_id=? AND person_id=?",
                 (ingestion_id, owner_person_id),
@@ -149,8 +149,14 @@ class ImportActivityReader:
             cursor = str(min(missing_semantic))
         if missing_physical and not (missing_semantic or pending or unpublished_rejection) and state=='staged':
             cursor=str(min(missing_physical))
+        metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        title = metadata.get("title") if isinstance(metadata, dict) else None
+        if not isinstance(title, str) or not title.strip():
+            title = None
+        else:
+            title = title.strip()[:300]
         timestamp = row["last_operation_at"]
-        return dict(state=state, next_action=action,
+        return dict(title=title, state=state, next_action=action,
                     last_operation_at=(datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
                                        .replace("+00:00", "Z") if timestamp is not None else None),
                     total_pages=row["page_count"] if type(row["page_count"]) is int and row["page_count"] >= 0 else None,
