@@ -243,7 +243,7 @@ async def test_verified_original_before_first_stage_is_ready_for_reader(watcher)
 
 
 @pytest.mark.asyncio
-async def test_authorized_activity_waits_for_verified_runtime_before_resuming_book(watcher):
+async def test_authorized_activity_is_redacted_read_only_and_cold_ready_book_resumes(watcher):
     w=watcher
     original=read_timestamp(w)
     response=await get(w)
@@ -256,19 +256,12 @@ async def test_authorized_activity_waits_for_verified_runtime_before_resuming_bo
     assert result["last_operation_at"].endswith("Z")
     assert w.actor not in str(result) and w.source not in str(result)
     assert read_timestamp(w)==original  # GET has zero activity side effects
-    w.startup.reads_current=lambda:False
-    waiting=(await get(w))
-    assert waiting.status_code==200
-    assert (waiting.json()["state"],waiting.json()["next_action"])==("processing","wait")
-    assert waiting.json()["next_cursor"]=="9"
-    assert waiting.json()["last_operation_at"]==result["last_operation_at"]
-    assert waiting.json()["accepted_pages"]==2 and read_timestamp(w)==original
-    w.startup.reads_current=lambda:True
-    ready=(await get(w)).json()
-    assert (ready["state"],ready["next_action"])==("staged","continue_pages")
-    assert ready["next_cursor"]=="9"
-    assert ready["last_operation_at"]==result["last_operation_at"]
-    assert read_timestamp(w)==original
+    cold=(await get(w))
+    assert cold.status_code==200
+    assert (cold.json()["state"],cold.json()["next_action"])==("staged","continue_pages")
+    assert cold.json()["next_cursor"]=="9"
+    assert cold.json()["last_operation_at"]==result["last_operation_at"]
+    assert cold.json()["accepted_pages"]==2 and read_timestamp(w)==original
     with w.queue.connect() as db:
         db.execute("UPDATE rkb_native_source_intake_state SET pending_operation_key='synthetic-pending'")
     pending=(await get(w)).json()
@@ -630,15 +623,13 @@ async def test_activity_waits_for_existing_runtime_but_preserves_cold_demand(wat
             db.execute('UPDATE runs SET ready_at=? WHERE id=?',(time.time()-60,run_id))
             db.execute('INSERT INTO bge_provider_terminal_receipts VALUES(?,?)',
                        (run_id,json.dumps({'observed_at':time.time()})))
-    w.startup.reads_current=lambda:runtime_state=='ready'
     result = (await get(w)).json()
-    expected = ('staged', 'continue_pages') if runtime_state == 'ready' else ('processing', 'wait')
+    expected = ('processing', 'wait') if runtime_state in ('starting', 'draining') else ('staged', 'continue_pages')
     assert (result['state'], result['next_action']) == expected
     assert result['accepted_pages'] == 2 and read_timestamp(w) == before
     with w.queue.connect() as db:
         db.execute("UPDATE runs SET status='ready' WHERE id=?", (run_id,))
         db.execute('UPDATE control SET current_run=? WHERE id=1',(run_id,))
-    w.startup.reads_current=lambda:True
     resumed = (await get(w)).json()
     assert (resumed['state'], resumed['next_action']) == ('staged', 'continue_pages')
     assert resumed['accepted_pages'] == 2 and resumed['last_operation_at'] == result['last_operation_at']
