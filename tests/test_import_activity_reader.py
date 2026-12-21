@@ -33,7 +33,8 @@ def watcher(tmp_path, auth):
     with queue.connect() as db:
         db.execute("""CREATE TABLE rkb_source_intake_control (
             ingestion_id TEXT PRIMARY KEY, source_id TEXT, person_id TEXT,
-            phase TEXT, created REAL, last_operation_at REAL, research_json TEXT)""")
+            phase TEXT, created REAL, last_operation_at REAL, research_json TEXT,
+            metadata_json TEXT)""")
         db.execute("""CREATE TABLE rkb_native_source_intake_state (
             ingestion_id TEXT PRIMARY KEY, source_id TEXT, person_id TEXT,
             phase TEXT, pending_operation_key TEXT, packet_mode INTEGER,
@@ -47,9 +48,10 @@ def watcher(tmp_path, auth):
             sequence INTEGER, seal_state TEXT, apply_state TEXT,
             command_bytes BLOB,outcome_bytes BLOB,progress_json TEXT)""")
         db.execute(
-            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?,?)",
             (ingestion, source, actor, "staging", now - 10, now - 5,
-             json.dumps({"continuation":{"tool":"book_pages","arguments":{"cursor":"9"}}})),
+             json.dumps({"continuation":{"tool":"book_pages","arguments":{"cursor":"9"}}}),
+             json.dumps({"title":"Synthetic Watcher Book"})),
         )
         db.execute(
             "INSERT INTO rkb_native_source_intake_state VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -109,6 +111,9 @@ async def get(w, *, headers=None, client="127.0.0.1", query=None):
 async def test_activity_counts_complete_physical_pages_only_after_text_and_semantic(watcher):
     w=watcher
     assert (await get(w)).json()['completed_pages']==0
+    assert (await get(w)).json()['title']=="Synthetic Watcher Book"
+    inventory=w.receiver.list_snapshots(w.actor)
+    assert inventory['books'][0]['title']=="Synthetic Watcher Book"
     with w.queue.connect() as db:
         text=db.execute("SELECT command_bytes FROM rkb_control_operations WHERE operation_key=?",
                         (f'source-packet:{w.ingestion}:0:text',)).fetchone()[0]
@@ -256,8 +261,9 @@ async def test_authorized_activity_is_redacted_read_only_and_cold_ready_book_res
     result=response.json()
     assert response.status_code==200
     assert response.headers["cache-control"]=="no-store"
-    assert set(result)=={"state","next_action","last_operation_at","total_pages","accepted_pages",
+    assert set(result)=={"title","state","next_action","last_operation_at","total_pages","accepted_pages",
                            "completed_pages","semantic_pending_pages","next_cursor"}
+    assert result["title"]=="Synthetic Watcher Book"
     assert result["state"]=="staged" and result["next_action"]=="continue_pages"
     assert result["total_pages"]==9 and result["accepted_pages"]==2
     assert result["completed_pages"]==0 and result["semantic_pending_pages"]==2
@@ -325,16 +331,19 @@ async def test_inventory_lists_only_owned_unfinished_ingestions_without_touching
     second_time=time.time()-7200
     with w.queue.connect() as db:
         db.execute(
-            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
-            (second, second_source, w.actor, "staging", second_time-10, second_time, None),
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?,?)",
+            (second, second_source, w.actor, "staging", second_time-10, second_time, None,
+             json.dumps({"title":"Second Synthetic Book"})),
         )
         db.execute(
-            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
-            (finalized, finalized_source, w.actor, "finalized", second_time-20, second_time-10, None),
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?,?)",
+            (finalized, finalized_source, w.actor, "finalized", second_time-20, second_time-10, None,
+             json.dumps({"title":"Finished Synthetic Book"})),
         )
         db.execute(
-            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
-            (foreign, foreign_source, w.auth.p.other.subject, "staging", second_time-10, second_time, None),
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?,?)",
+            (foreign, foreign_source, w.auth.p.other.subject, "staging", second_time-10, second_time, None,
+             json.dumps({"title":"Foreign Synthetic Book"})),
         )
     before={w.ingestion:read_timestamp(w),second:second_time}
     response=await get(w,query={})
@@ -345,8 +354,9 @@ async def test_inventory_lists_only_owned_unfinished_ingestions_without_touching
     books=payload["books"]
     assert [item["ingestion_id"] for item in books]==[second,w.ingestion]
     assert all(item["state"]=="staged" and item["next_action"]=="continue_pages" for item in books)
-    assert all(set(item)=={"ingestion_id","state","next_action","last_operation_at","total_pages",
+    assert all(set(item)=={"ingestion_id","title","state","next_action","last_operation_at","total_pages",
                            "accepted_pages","completed_pages","semantic_pending_pages","next_cursor"} for item in books)
+    assert [item['title'] for item in books]==["Second Synthetic Book","Synthetic Watcher Book"]
     assert books[0]["total_pages"] is None and books[0]["semantic_pending_pages"]==0
     assert books[1]["total_pages"]==9 and books[1]["semantic_pending_pages"]==2
     assert foreign not in str(payload) and finalized not in str(payload)
@@ -365,9 +375,9 @@ async def test_scoped_service_can_read_assigned_ingestion_not_real_foreign_owner
     foreign_timestamp = time.time() - 20
     with w.queue.connect() as db:
         db.execute(
-            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?,?)",
             (foreign_ingestion, foreign_source, foreign_owner, "staging",
-             foreign_timestamp - 10, foreign_timestamp, None),
+             foreign_timestamp - 10, foreign_timestamp, None, json.dumps({"title":"Foreign Book"})),
         )
         assert db.execute("SELECT person_id FROM rkb_source_intake_control WHERE ingestion_id=?",
                           (foreign_ingestion,)).fetchone()[0] == foreign_owner
