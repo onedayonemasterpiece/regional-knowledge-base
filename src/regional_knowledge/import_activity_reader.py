@@ -125,6 +125,11 @@ class ImportActivityReader:
         elif native and (pending
               or native["enriched_batch_count"] < native["batch_count"]):
             state, action = "processing", "wait"
+        elif not self.importer.startup.reads_current():
+            # Launcher may start a reader only while the existing notebook
+            # has a fresh verified read binding and restored corpus coverage.
+            # Do not wake a cold/unknown runtime from the activity endpoint.
+            state, action = "processing", "wait"
         else:
             state, action = "staged", "continue_pages"
 

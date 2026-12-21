@@ -24,7 +24,7 @@ physical-page hint, otherwise null). `state` is one of `processing`,
 `continue_pages`, `done`, or `blocker`. `next_cursor` remains a *hint*,
 not a reader-order instruction.
 
-With **no query parameters**, the same endpoint returns a bounded inventory:
+With **no query parameters**, the same endpoint returns the owner-scoped inventory:
 `{"books":[{"ingestion_id":"…","state":"…","next_action":"…","last_operation_at":null,"accepted_pages":0,"completed_pages":0,"next_cursor":null}]}`.
 The list is restricted to the service credential's assigned owner and unfinished
 control rows, ordered oldest activity first. Each entry is the same redacted
@@ -38,9 +38,12 @@ reading of book text, participant lookup or mutation happens on GET.** The
 service credential pins one existing ingestion owner; the row's stored
 `person_id` must match that scope **before** native state or stage data is read.
 New books from the same assigned owner remain eligible without changing scope.
-Locally ready ingestions report `staged / continue_pages` even if Kaggle is
-cold; true pending/acquiring (or unfinished enrichment) stays `processing / wait`.
-GET never starts Kaggle; a resumed reader's `book_ingest(status)` triggers startup. The
+An ingestion reports `staged / continue_pages` only while the existing
+`TargetServiceStartup.reads_current()` proof confirms a current verified notebook
+binding and restored corpus coverage. A cold, starting, draining, runtime-rest or
+otherwise unverified notebook reports `processing / wait`, even when the local
+page journal is resumable. GET never starts or wakes Kaggle; only a resumed reader's
+`book_ingest(status)` may trigger the existing startup path. The
 last reader operation timestamp is updated on the existing ingestion control
 row after authorized `book_pages` and `book_ingest` operations (all supported
 commands, including status and stage). Background packet processing does not
@@ -96,9 +99,10 @@ bodies are fixed, without book text, URLs, user identifiers or credentials.
 4. Launcher polls the owner-scoped inventory and per-task snapshots through
    the existing relay tick. Discovery may enqueue only `staged / continue_pages`
    with a non-null `last_operation_at` at least 60 minutes old; its own current
-   Chrome heartbeat must also be valid. A cold `staged / continue_pages` is
-   resumable; true pending/acquiring or runtime warming stays
-   `processing / wait`. GET never starts Kaggle; a resumed reader's
+   Chrome heartbeat must also be valid. RKB returns `staged / continue_pages`
+   only with a fresh verified notebook read binding; cold, pending/acquiring,
+   runtime-rest or unknown readiness stays `processing / wait`. GET never starts
+   Kaggle; a resumed reader's
    `book_ingest(status)` triggers normal startup. Unknown outcomes remain unknown.
 
 ## Boundary and acceptance
