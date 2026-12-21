@@ -155,6 +155,26 @@ class ImportActivityReader:
                                        .replace("+00:00", "Z") if timestamp is not None else None),
                     accepted_pages=len(accepted), completed_pages=len(completed), next_cursor=cursor)
 
+    def list_snapshots(self, owner_person_id):
+        # Owner-scoped inventory for Launcher discovery. It exposes only
+        # ingestion IDs and the same redacted per-book progress as the
+        # existing single-ingestion endpoint; it never reads source text or
+        # starts/reconciles Kaggle work.
+        with self.importer.queue.connect(write=False) as db:
+            rows = db.execute(
+                "SELECT ingestion_id FROM rkb_source_intake_control "
+                "WHERE person_id=? AND phase NOT IN ('finalized','failed') "
+                "ORDER BY COALESCE(last_operation_at,created,0),ingestion_id",
+                (owner_person_id,),
+            ).fetchall()
+        books = []
+        for row in rows:
+            ingestion_id = row["ingestion_id"]
+            state = self.snapshot(ingestion_id, owner_person_id)
+            if state is not None:
+                books.append({"ingestion_id": ingestion_id, **state})
+        return {"books": books}
+
     async def __call__(self, request):
         client = request.scope.get("client")
         supplied = request.headers.get("authorization", "")
@@ -166,7 +186,7 @@ class ImportActivityReader:
                 or not 32 <= len(token) <= 128):
             return JSONResponse({"error": "service_scope_required"}, status_code=403)
         params = list(request.query_params.multi_items())
-        valid = len(params) == 1 and params[0][0] == "ingestion_id" and _uuid(params[0][1])
+        valid = not params or (len(params) == 1 and params[0][0] == "ingestion_id" and _uuid(params[0][1]))
 
         def serve():
             # Credential checks read and decrypt the OAuth state file: keep them, like the
@@ -179,7 +199,8 @@ class ImportActivityReader:
                 raise PermissionError
             if not valid:
                 return "invalid"
-            result = self.snapshot(params[0][1], service.scope_owner_person_id)
+            result = (self.list_snapshots(service.scope_owner_person_id) if not params else
+                      self.snapshot(params[0][1], service.scope_owner_person_id))
             if not self.current() or not self.provider.service_credential_current(service):
                 raise PermissionError
             return result

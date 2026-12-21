@@ -13,14 +13,24 @@ X-RKB-Service-Credential: <credential-UUID>
 X-RKB-Service-Epoch: 1
 ```
 
-Successful response contains **only** `state`, `next_action`,
-`last_operation_at` (UTC ISO-8601 or null for pre-installation ingestions with
-no subsequent reader operation), `accepted_pages` (distinct physical pages in
-applied **and published** native stage packets), `next_cursor` (model's
-saved numeric continuation or physical-page hint, otherwise null).
-`state` is one of `processing`, `staged`, `finalized`, `failed`;
-`next_action` is `wait`, `continue_pages`, `done`, or `blocker`.
-`next_cursor` remains a *hint*, not a reader-order instruction.
+With `?ingestion_id=<canonical-UUID>`, the successful response contains
+**only** `state`, `next_action`, `last_operation_at` (UTC ISO-8601 or null
+for pre-installation ingestions with no subsequent reader operation),
+`accepted_pages` (distinct physical pages in applied **and published** native
+stage packets), `completed_pages` (pages with both required TEXT and SEM
+publication receipts), and `next_cursor` (saved numeric continuation or
+physical-page hint, otherwise null). `state` is one of `processing`,
+`staged`, `finalized`, `failed`; `next_action` is `wait`,
+`continue_pages`, `done`, or `blocker`. `next_cursor` remains a *hint*,
+not a reader-order instruction.
+
+With **no query parameters**, the same endpoint returns a bounded inventory:
+`{"books":[{"ingestion_id":"…","state":"…","next_action":"…","last_operation_at":null,"accepted_pages":0,"completed_pages":0,"next_cursor":null}]}`.
+The list is restricted to the service credential's assigned owner and unfinished
+control rows, ordered oldest activity first. Each entry is the same redacted
+snapshot as the single-ingestion form plus its `ingestion_id`; no title, source
+text, page contents, other-owner IDs or credentials are returned. The inventory
+GET is read-only and does not update activity timestamps.
 
 This is a local snapshot of existing SQLite control/progress rows and accepted
 command receipts. **No Kaggle access, background wakeup, status reconciliation,
@@ -83,11 +93,13 @@ bodies are fixed, without book text, URLs, user identifiers or credentials.
    extending `last_operation_at` on either GET. Also deny missing/foreign
    credentials. Operator can revoke by credential ID and epoch
    using the existing `service revoke` command.
-4. Poll only the known ingestion ID. An idle timer uses `last_operation_at`;
-   A cold `staged / continue_pages` is resumable; true pending/acquiring stays
-   `processing / wait`. Watcher GET never starts runtime or a new ingestion;
-   the existing reader's `book_ingest(status)` triggers normal startup.
-   Unknown outcomes remain unknown.
+4. Launcher polls the owner-scoped inventory and per-task snapshots through
+   the existing relay tick. Discovery may enqueue only `staged / continue_pages`
+   with a non-null `last_operation_at` at least 60 minutes old; its own current
+   Chrome heartbeat must also be valid. A cold `staged / continue_pages` is
+   resumable; true pending/acquiring or runtime warming stays
+   `processing / wait`. GET never starts Kaggle; a resumed reader's
+   `book_ingest(status)` triggers normal startup. Unknown outcomes remain unknown.
 
 ## Boundary and acceptance
 

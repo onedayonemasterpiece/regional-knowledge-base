@@ -307,6 +307,45 @@ async def test_authorized_activity_is_redacted_read_only_and_cold_ready_book_res
 
 
 @pytest.mark.asyncio
+async def test_inventory_lists_only_owned_unfinished_ingestions_without_touching_activity(watcher):
+    w=watcher
+    second, second_source = str(uuid4()), str(uuid4())
+    finalized, finalized_source = str(uuid4()), str(uuid4())
+    foreign, foreign_source = str(uuid4()), str(uuid4())
+    second_time=time.time()-7200
+    with w.queue.connect() as db:
+        db.execute(
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
+            (second, second_source, w.actor, "staging", second_time-10, second_time, None),
+        )
+        db.execute(
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
+            (finalized, finalized_source, w.actor, "finalized", second_time-20, second_time-10, None),
+        )
+        db.execute(
+            "INSERT INTO rkb_source_intake_control VALUES(?,?,?,?,?,?,?)",
+            (foreign, foreign_source, w.auth.p.other.subject, "staging", second_time-10, second_time, None),
+        )
+    before={w.ingestion:read_timestamp(w),second:second_time}
+    response=await get(w,query={})
+    assert response.status_code==200
+    assert response.headers["cache-control"]=="no-store"
+    payload=response.json()
+    assert set(payload)=={"books"}
+    books=payload["books"]
+    assert [item["ingestion_id"] for item in books]==[second,w.ingestion]
+    assert all(item["state"]=="staged" and item["next_action"]=="continue_pages" for item in books)
+    assert all(set(item)=={"ingestion_id","state","next_action","last_operation_at",
+                           "accepted_pages","completed_pages","next_cursor"} for item in books)
+    assert foreign not in str(payload) and finalized not in str(payload)
+    with w.queue.connect(write=False) as db:
+        assert db.execute("SELECT last_operation_at FROM rkb_source_intake_control WHERE ingestion_id=?",
+                          (w.ingestion,)).fetchone()[0]==before[w.ingestion]
+        assert db.execute("SELECT last_operation_at FROM rkb_source_intake_control WHERE ingestion_id=?",
+                          (second,)).fetchone()[0]==before[second]
+
+
+@pytest.mark.asyncio
 async def test_scoped_service_can_read_assigned_ingestion_not_real_foreign_owner(watcher):
     w = watcher
     foreign_ingestion, foreign_source = str(uuid4()), str(uuid4())
