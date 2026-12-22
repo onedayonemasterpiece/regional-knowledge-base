@@ -28,7 +28,7 @@ A start with only `duplicate_policy` was rejected by the live RKB profile with:
 new_small_source_metadata_required
 ```
 
-This is a metadata-validation error, not evidence of a full catalogue, active-import or storage-capacity limit. The following minimum metadata shape was accepted in the live owner profile:
+This is a metadata-validation error, distinct from the separate active-control capacity guard described in §5. It does not by itself prove a capacity problem. The following minimum metadata shape was accepted in the live owner profile:
 
 ```json
 {
@@ -110,6 +110,24 @@ Do **not** read and stage the entire book, build all semantic passages, run stor
 
 For a batch of Telegram links, process each exact message independently with `reuse`, keep a small receipt table (`message_id`, returned `ingestion_id`, `document_id`, verified title, duplicate/reuse outcome, source-archive status), and do not infer duplicates from adjacent message numbers. Two adjacent messages may be different editions/books; two different message IDs may also carry the same original. Let the RKB identity/deduplication result decide whether an existing intake is reused, then verify the bibliographic record.
 
+### Bounded active import controls — do not open an unbounded registration queue
+
+The native importer enforces a real control budget: at most **32 unsettled intake rows** and **8 MiB** of combined control metadata. The budget counts rows whose phase is neither `finalized` nor `failed`; it measures the stored metadata, rights, stage, research and semantic JSON plus a per-row overhead. The implementation is in [`kaggle_importer.py`](../../src/regional_knowledge/kaggle_importer.py#L53-L59) and [the budget check](../../src/regional_knowledge/kaggle_importer.py#L293-L302).
+
+Important distinctions:
+
+- `source_archive_status: "verified"` releases the original-upload slot, but **does not** make an intake control row terminal. A `staged` book still consumes the active control budget.
+- A descriptive `catalog_update` corrects metadata but does not finalize the import or release its control row.
+- Terminal control identities and receipts are retained; they are not deleted to make room. Only a genuinely `finalized` or `failed` intake stops consuming the active row/byte budget.
+- When `book_ingest(start)` returns `small_import_control_capacity`, stop opening new intakes. It means the active-row limit, the 8 MiB active-control limit, or both were exceeded. The error does not state which threshold was crossed; do not guess.
+- Do not call `finalize` on an incompletely read book, mark a healthy import failed, delete controls, or start a second intake for the same source just to free capacity. Resume the proper existing import workflow, or leave the new Telegram message pending until genuine capacity is available.
+
+Therefore a batch of links is processed in bounded waves, not by opening every book and leaving all of them at `staged`. A successful source archive is not the same as a completed intake. If the owner’s task is registration-only, report the exact number accepted and stop at the capacity response rather than pretending that more books were registered.
+
+### Choose the source kind before start
+
+`metadata.catalog.kind` is an intake-time classification (`book`, `journal_issue` or `article`). The metadata-only `catalog_update` path deliberately rejects a change of kind with `catalog_update_catalog_kind_requires_registration`; it corrects descriptive fields, not source identity or component registration. An article is a component of an existing journal issue and uses the existing parent/region registration path. Do not register an obvious two-page extract or isolated timetable as a normal book merely because the intake default is `book`. Establish the source form before creating the intake. If the source is already opened under the wrong kind, record the mismatch honestly and do not try to change the kind through `catalog_update`; use the project’s supported component-registration/correction route or escalate the required reclassification rather than inventing a second book.
+
 ## 6. Safe catalogue metadata audit
 
 A catalogue audit is a read/compare/correct task, not a re-import:
@@ -125,4 +143,4 @@ The current owner MCP profile may not expose every catalogue-list operation. A r
 
 ## Live validation note
 
-On 22 December 2026, the owner profile rejected a start that supplied only `duplicate_policy` with `new_small_source_metadata_required`. The start succeeded when the caller supplied a provisional `title`, `authors: []`, `language: "unknown"` and `duplicate_policy: "reuse"`. The same session successfully registered Telegram messages 562 and 563, visually reviewed their opening pages, and applied separate metadata-only corrections. These are live observations, not a blanket claim that every import profile or future runtime has identical behavior.
+On 22 December 2026, the owner profile rejected a start that supplied only `duplicate_policy` with `new_small_source_metadata_required`. The start succeeded when the caller supplied a provisional `title`, `authors: []`, `language: "unknown"` and `duplicate_policy: "reuse"`. The same session successfully registered Telegram messages 562–568 and applied separate metadata-only bibliographic corrections. A subsequent start for message 569 returned `small_import_control_capacity`; no intake identity was returned for that message. The active-control budget and the non-terminal-row accounting above were verified against the current source contract. These are live observations, not a blanket claim that every import profile or future runtime has identical behavior.
