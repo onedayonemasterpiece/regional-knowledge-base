@@ -1,5 +1,7 @@
 # Импорт: source fidelity, знания и сохранённые рассказы
 
+Регистрация новых книг из приватной Telegram-темы описана отдельно: [owner book registration how-to](operations/owner-book-registration-howto.md). Транспорт и штатный native start — [Telegram message import](operations/telegram-message-import.md).
+
 Уточнения владельца 21.10.2026: [owner alignment](designs/rkb-owner-alignment-20261021.md). Ровно один active owner-only import, включая resume/reprocess; reads продолжаются. Все рабочие stages/graph, проверка complete BGE input и установка document vectors выполняются в Kaggle/PG. Dev не хранит второй рабочий книжный graph. Целевой Telegram archive — direct Telethon, presence-only media verification; Dataset primary и weekly Yandex backup, без ложного Saved до доказанной внешней сохранности.
 
 Контракт20.10.2026 для target PostgreSQL/pgvector+BGE в Kaggle. [Единое задание](prompts/rkb-scalable-kaggle-implementation-20261019.md) содержит полный prompt, recovery и gates. Смена документа не означает выполненный импорт.
