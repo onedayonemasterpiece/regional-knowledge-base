@@ -237,12 +237,79 @@ def retarget_override(previous, source, *, late=False):
     return "".join(lines)
 
 
-def configuration_plan(source, sha, *, with_indexer=False, with_graph_worker=False):
-    """One candidate, all existing pins, exact snapshots before any service change.
+def latest_release_working_directory_pin(unit):
+    """Find the last existing release-backed WorkingDirectory drop-in."""
+    dropin_dir = UNIT_DIR / (unit + ".d")
+    selected = None
+    selected_value = None
+    for path in sorted(dropin_dir.glob("*.conf")):
+        raw = snapshot(path)
+        if raw is None:
+            continue
+        service = False
+        for line in raw.decode("utf8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("["):
+                service = stripped == "[Service]"
+                continue
+            if not service or "=" not in stripped:
+                continue
+            key, value = stripped.split("=", 1)
+            if key.strip() == "WorkingDirectory":
+                selected = path
+                selected_value = value.strip()
+    if selected is not None and not selected_value.startswith(str(RUNTIME) + os.sep):
+        raise RuntimeError("latest WorkingDirectory pin is not a versioned release")
+    return selected
 
-    EnvironmentFile overrides Environment regardless of drop-in order. The
-    existing late archive envfile and WorkingDirectory pins must follow the
-    canonical release too; adding another zzz drop-in would only hide the drift.
+
+def latest_release_environment_file(unit):
+    """Find the last EnvironmentFile that supplies either release identity key."""
+    dropin_dir = UNIT_DIR / (unit + ".d")
+    files = [UNIT_DIR / unit, *sorted(dropin_dir.glob("*.conf"))]
+    environment_files = []
+    for path in files:
+        raw = snapshot(path)
+        if raw is None:
+            continue
+        service = False
+        for line in raw.decode("utf8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("["):
+                service = stripped == "[Service]"
+                continue
+            if not service or not stripped.startswith("EnvironmentFile="):
+                continue
+            value = stripped.split("=", 1)[1].strip()
+            tokens = shlex.split(value) if value else []
+            if not tokens:
+                environment_files.clear()
+                continue
+            for token in tokens:
+                candidate = Path(token[1:] if token.startswith("-") else token)
+                environment_files.append(candidate)
+
+    selected = None
+    for path in environment_files:
+        raw = snapshot(path)
+        if raw is None:
+            continue
+        keys = {
+            line.split("=", 1)[0].strip()
+            for line in raw.decode("utf8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#") and "=" in line
+        }
+        if keys & {"PYTHONPATH", "RKB_RELEASE_SHA"}:
+            selected = path
+    return selected
+
+
+def configuration_plan(source, sha, *, with_indexer=False, with_graph_worker=False):
+    """One candidate, all effective release pins, exact snapshots before changes.
+
+    EnvironmentFile overrides Environment. Retarget the final release-backed
+    WorkingDirectory and the last envfile carrying either release key; leave
+    older superseded runtime receipts and unrelated envfiles untouched.
     """
     override = ("[Service]\nWorkingDirectory={source}\nEnvironmentFile=\n"
                 "EnvironmentFile={env}\nEnvironmentFile={extra}\n").format(
@@ -268,6 +335,12 @@ def configuration_plan(source, sha, *, with_indexer=False, with_graph_worker=Fal
         late = UNIT_DIR / (unit + ".d") / LATE_PIN_NAME
         if late.exists():
             add(late, lambda old: retarget_override(old, source, late=True), 0o644)
+        active_pin = latest_release_working_directory_pin(unit)
+        if active_pin is not None and active_pin not in plan:
+            add(active_pin, lambda old: retarget_override(old, source), 0o644)
+        active_environment = latest_release_environment_file(unit)
+        if active_environment is not None and active_environment not in plan:
+            add(active_environment, lambda old: release_environment(old, source, sha), 0o600)
     if with_indexer and ARCHIVE_ENV.exists():
         add(ARCHIVE_ENV, lambda old: release_environment(old, source, sha), 0o600)
     return plan
