@@ -1757,10 +1757,12 @@ def build_server(
         command: IngestCommand,
         file: ChatFile | None = None,
         source_url: Annotated[AnyHttpUrl | None, Field(
-            description=("Public HTTPS URL pointing directly to a PDF or DjVu file. Resolve a supplied "
-                        "library/catalogue page using the available web/browser tools and pass its direct "
-                        "download link here; do not pass the landing or reader page. The existing Kaggle "
-                        "original-intake downloads and archives the file; redirects are not followed.")
+            description=("Public HTTPS URL pointing directly to a PDF or DjVu original. This is the "
+                        "normal fresh-source route: Kaggle downloads the file and the existing original-"
+                        "archive phase sends it to the private Telegram originals topic through Telethon. "
+                        "Do not upload it separately or pass telegram_original for a new external source. "
+                        "If given a catalogue/reader page, pass its direct download link instead; redirects "
+                        "are not followed.")
         )] = None,
         document_id: str | None = None,
         ingestion_id: str | None = None,

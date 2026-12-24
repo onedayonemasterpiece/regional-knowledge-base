@@ -34,6 +34,13 @@ Use the single [implementation/debugging handoff](docs/prompts/rkb-scalable-kagg
 
 Use handoff §§5.5–5.6: control/auth stays on Dev, supported bulk bytes move directly between client hosting/storage and Kaggle. Keep existing top-level fileParams and real ImageContent. Distinguish expiring client refs from controller-issued tickets; do not assume arbitrary client PUT. Verify immutable attempt-specific uploads before binding. Keep tickets/private data out of source/logs/committed outputs. Temporary Dataset cleanup shares the lease/ref guard, waits for actual consumers/UNKNOWN and confirms exact native absence; TTL/delete ACK is insufficient. Preserve existing suitable MCP methods with truthful hints and server authorization; never bypass a denied action or invent server knowledge of client-side refusal.
 
+
+## External book URLs: canonical registration route
+
+For a fresh public website source supplied as a direct HTTPS PDF/DjVu URL, use the existing owner MCP path in [the book-registration how-to](docs/operations/owner-book-registration-howto.md) §1: call `book_ingest(start, source_url=..., metadata=...)`. The existing Kaggle-native intake downloads the file and archives it in the private Telegram originals topic through the leased Telethon client. That is one normal flow: **do not** send the file manually, route it through VibePublish, download it on DevCoveer, or add `telegram_original` for a new external URL. Use `telegram_original` only when the original already exists as an exact Telegram message (§2 of the how-to).
+
+Keep the returned `ingestion_id` and `document_id`; check `source_archive_status` and resume with `book_ingest(status)` on the same identity. `source_archive_status=verified` plus `state=staged` means the original is registered and in Telegram; it does not mean the book's pages have already been imported. When a direct file URL is already supplied, do not rediscover the workflow or search for another uploader.
+
 ## Authorization and channels
 
 All private reads and all writes are server-authorized. Model annotations and supplied actor IDs do not grant rights. Resolve provider+tenant+subject to one canonical person. Expert weight is not a capability. Import/reprocess and participant administration remain owner personal-route actions; delegated bots cannot impersonate owner.
