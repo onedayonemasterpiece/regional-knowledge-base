@@ -72,7 +72,7 @@ async def test_actual_mcp_declarations_teach_both_user_flows(monkeypatch):
     assert "follow the site's own download link" in ingest.description
     assert "title and edition match" in ingest.description
     assert "does not follow redirects" in ingest.description
-    assert "download link here" in ingest.input_schema["properties"]["source_url"]["description"]
+    assert "direct download link" in ingest.input_schema["properties"]["source_url"]["description"]
     assert "model-authored stage" in ingest.description
     assert "same logical document" in ingest.description
     assert "title, author and year" in find.description
