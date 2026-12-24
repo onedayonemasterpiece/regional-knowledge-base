@@ -213,7 +213,7 @@ async def test_registered_native_book_ingest_instruction_is_truthful_and_legacy_
     assert 'NEW region_key' not in native.instructions
     assert 'NEW chunk_key' not in native.instructions
     assert 'Revising an accepted book is unsupported in this profile' not in native.instructions
-    assert imported.title == "Import and continue an attached scanned book"
+    assert imported.title == "Import and continue a scanned book"
     for phrase in ("book_ingest(command=start)", "book_pages (default 1, maximum 4",
                    "book_ingest(command=stage)", "after actual accepted text-packet apply",
                    "book_ingest(command=finalize) means only reading ended",

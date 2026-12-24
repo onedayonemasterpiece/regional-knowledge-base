@@ -66,7 +66,13 @@ async def test_actual_mcp_declarations_teach_both_user_flows(monkeypatch):
     actions = ingest.output_schema["properties"]["next_action"]["anyOf"][0]["enum"]
     assert set(actions) == {"continue_pages", "continue_tail", "validate", "finalize", "wait", "resume_finalize", "done", "blocker"}
     assert "book_find first" in ingest.description
-    assert "new attached PDF/DjVu use start" in ingest.description
+    assert "new direct-link or attached PDF/DjVu use start" in ingest.description
+    assert "source_url" in ingest.input_schema["properties"]
+    assert "library/catalogue website" in ingest.description
+    assert "follow the site's own download link" in ingest.description
+    assert "title and edition match" in ingest.description
+    assert "does not follow redirects" in ingest.description
+    assert "download link here" in ingest.input_schema["properties"]["source_url"]["description"]
     assert "model-authored stage" in ingest.description
     assert "same logical document" in ingest.description
     assert "title, author and year" in find.description
