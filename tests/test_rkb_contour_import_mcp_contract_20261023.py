@@ -518,6 +518,10 @@ async def test_mcp_starts_direct_https_source_url_through_existing_original_inta
     server = build_server(target_startup=s.startup)
     tool = next(t for t in await server.list_tools() if t.name == "book_ingest")
     assert "source_url" in tool.input_schema["properties"]
+    source_url_description = tool.input_schema["properties"]["source_url"]["description"]
+    assert "Kaggle downloads" in source_url_description
+    assert "Telethon" in source_url_description
+    assert "Do not upload it separately" in source_url_description
     assert tool.meta == {"openai/fileParams": ["file"]}
 
     source_url = "https://files.example.test/archive/Koenigsberg%20adressbuch.djvu?signature=synthetic"

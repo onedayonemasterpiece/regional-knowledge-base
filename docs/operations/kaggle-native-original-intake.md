@@ -163,7 +163,9 @@ claimed by these tests.
 
 
 
-## Direct Telegram PDF ingress (source seam, not a live credential binding)
+## Optional input: import a document already present in Telegram
+
+This is the inbound `telegram_original` option for an original that has **already** been posted to Telegram. It is not the normal route for a fresh external website URL. For a new direct PDF/DjVu link, use the canonical [owner registration how-to](owner-book-registration-howto.md) §1: Kaggle acquires the URL and the existing `original_archive` phase sends the retained file to Telegram through Telethon. Do not require a separate manual Telegram upload.
 
 `book_ingest(start, telegram_original=...)` is an alternative to the existing
 `file` attachment, only on the configured Kaggle source profile. Do not combine

@@ -1,6 +1,6 @@
 # Импорт: source fidelity, знания и сохранённые рассказы
 
-Регистрация новых книг из приватной Telegram-темы описана отдельно: [owner book registration how-to](operations/owner-book-registration-howto.md). Транспорт и штатный native start — [Telegram message import](operations/telegram-message-import.md).
+Регистрация новых книг описана в едином [owner book registration how-to](operations/owner-book-registration-howto.md): для нового внешнего источника передавай прямой HTTPS PDF/DjVu URL через `book_ingest(start, source_url=...)`; Kaggle скачивает оригинал и архивирует его в Telegram через существующий Telethon. Если документ уже находится в Telegram, используй точный locator из §2 того же how-to. Транспорт и отдельные детали Telegram-входа — [Telegram message import](operations/telegram-message-import.md).
 
 Уточнения владельца 21.10.2026: [owner alignment](designs/rkb-owner-alignment-20261021.md). Ровно один active owner-only import, включая resume/reprocess; reads продолжаются. Все рабочие stages/graph, проверка complete BGE input и установка document vectors выполняются в Kaggle/PG. Dev не хранит второй рабочий книжный graph. Целевой Telegram archive — direct Telethon, presence-only media verification; Dataset primary и weekly Yandex backup, без ложного Saved до доказанной внешней сохранности.
 

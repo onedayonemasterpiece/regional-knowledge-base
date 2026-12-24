@@ -1,8 +1,55 @@
-# Owner how-to: register a book from the private Telegram originals topic
+# Owner how-to: register a book from an external URL or Telegram original
 
-This is the operator-facing path for adding one book to the existing Regional Knowledge Base (RKB) through the owner MCP profile. It complements [Telegram message import](telegram-message-import.md) and the main [ingestion contract](../ingestion.md). It does not create a second importer or queue.
+This is the canonical operator path for adding one source to Regional Knowledge Base (RKB) through the owner MCP profile. It covers both fresh external file URLs and originals already present in the private Telegram archive. Both use the existing Kaggle original-intake and the same RKB importer; this guide does not create a second uploader, sender or queue. The main [ingestion contract](../ingestion.md) describes the later page-reading and source-staging workflow.
 
-## 1. Resolve the exact Telegram source
+## 1. Start from a direct file URL on a website
+
+**Use this path first whenever the source is available as a direct public PDF/DjVu URL.** A website does not need its own special importer, and the original does not need to be sent to Telegram manually.
+
+Call the existing owner MCP tool `book_ingest` once, with `command="start"`, the direct link in the top-level `source_url`, and the verified bibliographic metadata:
+
+```json
+{
+  "command": "start",
+  "source_url": "https://repository.example.org/files/dissertation.pdf",
+  "metadata": {
+    "title": "Verified title from the document",
+    "authors": ["Verified author"],
+    "publication_year": 2016,
+    "language": "de",
+    "duplicate_policy": "reuse"
+  }
+}
+```
+
+Omit an author, year or language that is not known; do not invent bibliographic facts. The owner route does not need a per-book `public_rights` declaration. File accessibility is not a licence to republish the work.
+
+### What the single start does
+
+1. MCP passes the URL and metadata to the existing Kaggle-native original intake.
+2. Kaggle downloads the original directly, with the existing public-HTTPS and bounded-transfer checks. DevCoveer does not download or proxy the book bytes.
+3. The same intake sends the retained original as a document to the configured private Telegram originals topic (topic 2) through the existing leased Telethon client. It records the Telegram locator and confirms that the document is present.
+4. RKB returns the server-assigned `ingestion_id` and `document_id`; no IDs are to be invented or supplied by the caller.
+
+Do not add `telegram_original` for this new external source. That parameter is only for a document that is **already present** in Telegram; see §2. Do not route the file through VibePublish, a Dev-side download, a manual Telegram upload or a second sender.
+
+### Link requirements
+
+- Pass a direct public `https://` URL that returns the file itself. A catalogue/landing/reader page is not the file URL.
+- Redirects are not followed. If a repository page is supplied instead of a direct link, resolve its actual PDF/DjVu download URL once, then call `book_ingest` with that URL.
+- A direct URL already supplied in the task should be used as-is; do not start a new web search or devise another transport.
+- Keep the exact URL stable for a resume. The URL is part of the server-generated file identity; changing a signed query string or other URL characters can create a different intake identity.
+
+### How to read the result
+
+- `source_archive_status: "verified"` means the original archive step completed and the document is present at its registered Telegram locator.
+- `state: "staged"` with `next_action: "continue_pages"` means **registration is complete and the original is ready for page reading**. It does not mean that the pages have already been read, staged as semantic passages or fully imported.
+- `state: "processing"` or `source_archive_status: "pending"` means the intake is not yet confirmed. Call `book_ingest(status, ingestion_id)` using the returned ID. Do not issue another start, change metadata or invent a second identity to get around a pending result.
+- If the task asks only to register the original, stop after the verified archive result. If it asks to import the book's contents, continue through the existing `book_pages` and `book_ingest(stage)` workflow in [the ingestion contract](../ingestion.md).
+
+For a batch, process each source with `duplicate_policy: "reuse"`, retain each returned identity and status, and let RKB decide whether the same source is already registered. Do not equate archive verification with completed reading or indexing.
+
+## 2. Resolve the exact Telegram source
 
 For an internal link of the form:
 
@@ -20,7 +67,7 @@ The message ID is the final path component. Preserve the exact message ID; do no
 
 Do not pass Telegram session data, API hashes, tokens, cookies, signed download URLs, local paths or file bytes. The ordinary owner-personal `book_ingest(start)` route is sufficient; do not add a per-book `public_rights` declaration to this ordinary owner import.
 
-## 2. Start with the minimum required bibliographic metadata
+## 3. Start with the minimum required bibliographic metadata
 
 A start with only `duplicate_policy` was rejected by the live RKB profile with:
 
@@ -51,7 +98,7 @@ Prefer a verified bibliographic title, author list and language when they are al
 
 Use `duplicate_policy: "reuse"` for ordinary registration. Do not request `new_revision` merely to get past a duplicate response. A new revision is a deliberate source-reprocessing decision, not a routine retry.
 
-## 3. Verify the registration result and retain its identity
+## 4. Verify the registration result and retain its identity
 
 Save the returned `ingestion_id` and `document_id`. Check the returned state, `source_archive_status`, `next_action` and warnings.
 
@@ -62,7 +109,7 @@ Save the returned `ingestion_id` and `document_id`. Check the returned state, `s
 
 Use `book_ingest(status, ingestion_id)` as the operational status source. Telegram caption marks are useful projections but can lag; they are not a replacement for the RKB status receipt.
 
-## 4. Check the original title page before leaving provisional metadata
+## 5. Check the original title page before leaving provisional metadata
 
 After start, request the first actual page using the returned ingestion ID:
 
@@ -98,7 +145,7 @@ Use only observed/verified fields. Omit an unverified year or author rather than
 
 Then call `book_ingest(status)` for that same ingestion and confirm that the correction was applied. A command accepted/processing response is not by itself proof that the catalogue update is durable.
 
-## 5. What “registered” means in this workflow
+## 6. What “registered” means in this workflow
 
 For an owner request limited to registration, stop after:
 
@@ -128,7 +175,7 @@ Therefore a batch of links is processed in bounded waves, not by opening every b
 
 `metadata.catalog.kind` is an intake-time classification (`book`, `journal_issue` or `article`). The metadata-only `catalog_update` path deliberately rejects a change of kind with `catalog_update_catalog_kind_requires_registration`; it corrects descriptive fields, not source identity or component registration. An article is a component of an existing journal issue and uses the existing parent/region registration path. Do not register an obvious two-page extract or isolated timetable as a normal book merely because the intake default is `book`. Establish the source form before creating the intake. If the source is already opened under the wrong kind, record the mismatch honestly and do not try to change the kind through `catalog_update`; use the project’s supported component-registration/correction route or escalate the required reclassification rather than inventing a second book.
 
-## 6. Safe catalogue metadata audit
+## 7. Safe catalogue metadata audit
 
 A catalogue audit is a read/compare/correct task, not a re-import:
 
