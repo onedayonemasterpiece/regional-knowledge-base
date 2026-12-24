@@ -21,7 +21,7 @@ class ReleaseConfigurationTests(unittest.TestCase):
         (self.source / "src/regional_knowledge/story_ingestion.py").write_text("# fixture\n")
         self.sha = "c" * 40
         self.patch = mock.patch.multiple(
-            deploy, UNIT_DIR=self.root / "units", STATE=self.root / "state",
+            deploy, UNIT_DIR=self.root / "units", RUNTIME=self.root / "releases", STATE=self.root / "state",
             ENV=self.root / "state/service.env",
             OVERRIDE_ENV=self.root / "state/story-registry-release.env",
             ARCHIVE_ENV=self.root / "state/archive-s2s-pythonpath.env",
@@ -39,12 +39,34 @@ class ReleaseConfigurationTests(unittest.TestCase):
                        "EnvironmentFile=service.env\nEnvironmentFile=story-registry-release.env\n"
                        "EnvironmentFile=bridge.env\n", 0o644)
         self.late = []
+        self.obsolete_pins = []
+        self.obsolete_envs = []
+        self.active_pins = []
+        self.active_envs = []
         for unit in (deploy.SERVICE, deploy.INDEXER_SERVICE):
-            path = deploy.UNIT_DIR / (unit + ".d") / deploy.LATE_PIN_NAME
+            dropin_dir = deploy.UNIT_DIR / (unit + ".d")
+            path = dropin_dir / deploy.LATE_PIN_NAME
             self.late.append(path)
             extra = "EnvironmentFile=archive-s2s-pythonpath.env\n" if unit == deploy.INDEXER_SERVICE else ""
-            self.write(path, "[Service]\nWorkingDirectory=/old/source\n"
+            self.write(path, "[Service]\nWorkingDirectory=" + str(deploy.RUNTIME / "local-archive/source") + "\n"
                        "Environment=PYTHONPATH=/old/source/src\n" + extra, 0o644)
+
+            unit_tag = "api" if unit == deploy.SERVICE else "indexer"
+            obsolete_env = self.root / "state" / (unit_tag + "-runtime958.env")
+            obsolete_pin = dropin_dir / "zzzzzzzzzzzzzzzzzzzz-runtime958.conf"
+            self.write(obsolete_env, "PYTHONPATH=/old/runtime958/src\nRKB_RELEASE_SHA=runtime958\nRKB_BACKEND_PROFILE=kaggle_source\n", 0o600)
+            self.write(obsolete_pin, "[Service]\nWorkingDirectory=" + str(deploy.RUNTIME / "runtime958/source") + "\n"
+                       "EnvironmentFile=" + str(obsolete_env) + "\n", 0o644)
+            self.obsolete_envs.append(obsolete_env)
+            self.obsolete_pins.append(obsolete_pin)
+
+            active_env = self.root / "state" / (unit_tag + "-runtime959.env")
+            active_pin = dropin_dir / "zzzzzzzzzzzzzzzzzzzz-runtime959.conf"
+            self.write(active_env, "PYTHONPATH=/old/runtime959/src\nRKB_RELEASE_SHA=runtime959\nRKB_BACKEND_PROFILE=kaggle_source\n", 0o600)
+            self.write(active_pin, "[Service]\nWorkingDirectory=" + str(deploy.RUNTIME / "runtime959/source") + "\n"
+                       "EnvironmentFile=" + str(active_env) + "\n", 0o644)
+            self.active_envs.append(active_env)
+            self.active_pins.append(active_pin)
 
     def write(self, path, text, mode):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,11 +132,15 @@ class ReleaseConfigurationTests(unittest.TestCase):
                          [("systemctl", "--user", "daemon-reload")] * 2)
 
     def test_both_existing_late_pins_and_envfiles_follow_one_candidate(self):
-        before = {p: p.read_bytes() for p in [deploy.ENV, deploy.OVERRIDE_ENV, deploy.ARCHIVE_ENV, *self.late]}
+        before = {p: p.read_bytes() for p in [
+            deploy.ENV, deploy.OVERRIDE_ENV, deploy.ARCHIVE_ENV, *self.late,
+            *self.obsolete_pins, *self.obsolete_envs, *self.active_pins, *self.active_envs]}
         plan = self.plan()
         self.assertNotIn(deploy.ENV, plan)
         self.assertNotIn(deploy.GRAPH_OVERRIDE, plan)
-        self.assertEqual(len(plan), 6)
+        self.assertEqual(len(plan), 10)
+        for path in [*self.obsolete_pins, *self.obsolete_envs]:
+            self.assertNotIn(path, plan)
         changed = []
         deploy.configure(plan, changed)
         for path in (deploy.OVERRIDE_ENV, deploy.ARCHIVE_ENV):
@@ -129,6 +155,12 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertIn("OTHER=keep\n", deploy.OVERRIDE_ENV.read_text())
         self.assertIn("EnvironmentFile=archive-s2s-pythonpath.env\n", self.late[1].read_text())
         self.assertIn("EnvironmentFile=bridge.env\n", deploy.OVERRIDE.read_text())
+        for path in self.active_pins:
+            self.assertIn("WorkingDirectory=" + str(self.source), path.read_text())
+        for path in self.active_envs:
+            self.assertIn('PYTHONPATH="' + str(self.source / "src") + '"', path.read_text())
+            self.assertIn('RKB_RELEASE_SHA="' + self.sha + '"', path.read_text())
+            self.assertIn("RKB_BACKEND_PROFILE=kaggle_source\n", path.read_text())
         self.assertEqual(deploy.ENV.read_bytes(), before[deploy.ENV])
         # Existing late EnvironmentFile used to override the release value.
         merged = {}
@@ -147,6 +179,10 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertNotIn(deploy.ARCHIVE_ENV, plan)
         self.assertNotIn(deploy.INDEXER_OVERRIDE, plan)
         self.assertNotIn(self.late[1], plan)
+        self.assertIn(self.active_pins[0], plan)
+        self.assertIn(self.active_envs[0], plan)
+        self.assertNotIn(self.active_pins[1], plan)
+        self.assertNotIn(self.active_envs[1], plan)
 
     def test_absent_late_files_are_not_created(self):
         for path in [deploy.ARCHIVE_ENV, *self.late]:
