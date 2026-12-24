@@ -1,0 +1,91 @@
+# Реестр диссертаций и научных работ: Кёнигсберг и Восточная Пруссия
+
+**Срез:** 24 декабря 2026 года  
+**Назначение:** список научных работ, рассматриваемых для последующей регистрации и импорта в Regional Knowledge Base (RKB).  
+**География:** Кёнигсберг / современный Калининград и Калининградская область; историческая Восточная Пруссия — когда работа касается территорий региона или даёт необходимый контекст.  
+**Важно:** это реестр кандидатов, а не список уже импортированных источников. Внешняя доступность PDF не означает общественное достояние или разрешение на распространение.
+
+## Как читать статус импорта
+
+По каждой позиции выполнен поиск в доступном текущему подключению каталоге RKB через `book_find` по названию и автору. На дату среза совпадений не найдено.
+
+- **Импорт в RKB: НЕ НАЙДЕН.** В доступном каталоге RKB запись не обнаружена на 24.12.2026. Это не абсолютное доказательство отсутствия записи в иных, недоступных этому подключению областях каталога.
+- **Файл:** «Прямой PDF» ведёт непосредственно к файлу; «карточка + файл» означает, что файл нужно открыть на странице репозитория.
+- **Права:** перед импортом отдельно проверить условия репозитория и правовой статус. Доступный для скачивания PDF не равен разрешению на повторное распространение. Публичный доступ в RKB не предполагается.
+
+## Сводка по языкам
+
+| Язык оригинала | Работы в реестре | Примечание |
+|---|---:|---|
+| Английский | 9 | Все девять имеют ссылку на полный текст |
+| Немецкий | 8 | 4 с файлом; 3 с ограниченным доступом; 1 исходная работа Борма |
+| Чешский | 4 | 3 с файлом/кнопкой скачивания; 1 только библиографическая запись |
+| Финский | 1 | Полный PDF |
+| Французский | 1 | Диссертация, полный текст без свободного анонимного доступа |
+
+**Итого:** 23 записи на пяти языках. Из них 18 имеют прямую ссылку на PDF или страницу репозитория с доступным файлом; 1 чешская работа пока подтверждена только библиографической записью; 4 позиции отложены из-за ограниченного/платного доступа. В это число включена исходная диссертация Андреаса Борма, с которой начался поиск.
+
+---
+
+## A. Кандидаты с доступным полным текстом — первоочередная очередь
+
+| ID | Автор, название, год | Вид работы / учреждение | Язык | География и предмет | Файл для скачивания / карточка | Импорт в RKB |
+|---|---|---|---|---|---|---|
+| RKB-DIS-001 | Sergey Sukhankin — *Bridge to Nowhere: Kaliningrad on Geopolitical Map Between Russia and Europe* (2018) | PhD thesis, Universitat Autònoma de Barcelona | Английский | Послевоенная история области, 1945–2010; заселение, общество, экономика и отношения России с Европой | [Прямой PDF](https://ddd.uab.cat/pub/tesis/2018/hdl_10803_663980/sesu1de1.pdf) · [Карточка](http://hdl.handle.net/10803/663980) | **НЕ НАЙДЕН** |
+| RKB-DIS-002 | Jamie Freeman — *Constructing Identity: Kaliningrad and the Appropriation of Place* (2018) | PhD thesis, University of East Anglia | Английский | Преобразование Кёнигсберга в Калининград; городское пространство, память и региональная идентичность | [PDF](https://ueaeprints.uea.ac.uk/id/eprint/70418/1/Jamie_Freeman_-_PhD%28HIS%29%2C_Constructing_Identity.pdf) · [Карточка](https://ueaeprints.uea.ac.uk/id/eprint/70418/) | **НЕ НАЙДЕН** |
+| RKB-DIS-003 | Bastiaan Pieter Valentijn Willems — *Violence in Defeat: The Wehrmacht and Late-War Society in East Prussia, 1944–1945* (2017) | PhD thesis, University of Edinburgh | Английский | Восточная Пруссия в 1944–1945 годах; общество, военные и гражданские, осада Кёнигсберга | [Прямой PDF](https://era.ed.ac.uk/server/api/core/bitstreams/9075ceb8-c2e9-4985-9305-0ace7270b8a6/content) · [Карточка](https://era.ed.ac.uk/items/46ae5b50-84be-4b4b-9d21-f7703b83f7b7/full) | **НЕ НАЙДЕН** |
+| RKB-DIS-004 | Alex Breitkreuz — *Zurück zum Glauben: Christliches Zeugnis im Kaliningrader Gebiet in postsowjetischer Zeit* (запись репозитория — 2009; на титульном листе — June 2006) | Dissertation по метаданным UNISA; титульный лист указывает Master of Theology, University of South Africa | Немецкий | Послевоенная и постсоветская религиозная жизнь области; христианские общины и интервью | [Прямой PDF](https://ir.unisa.ac.za/bitstream/handle/10500/713/dissertation.pdf?isAllowed=y&sequence=1) · [Карточка](https://ir.unisa.ac.za/handle/10500/713) | **НЕ НАЙДЕН** |
+| RKB-DIS-005 | Ginevra Gadioli — *Shaping Identities Through the Spatio-Temporal Fusion: The Case Study of Kaliningrad* (2012) | Master's thesis, University of Tartu | Английский | Региональная идентичность, коллективная память, немецкое прошлое и связь жителей с местом | [Прямой PDF](https://dspace.ut.ee/bitstreams/61ab0ea9-b9db-4011-a315-1ca0e40d652b/download) · [Карточка](https://dspace.ut.ee/items/2d9e82ab-6039-4b1b-8276-a2a0846d5786) | **НЕ НАЙДЕН** |
+| RKB-DIS-006 | Maria Savinova — *Kaliningrad vs. Königsberg: The Role of the Renaming Discussion for the Formation of the Kaliningrad Regional Identity* (2015) | Master's thesis, University of Tampere | Английский | Дискуссия о переименовании города, региональные СМИ и идентичность | [Прямой PDF](https://trepo.tuni.fi/bitstream/handle/10024/97630/GRADU-1435650711.pdf?sequence=1) · [Карточка](https://trepo.tuni.fi/handle/10024/97630) | **НЕ НАЙДЕН** |
+| RKB-DIS-007 | Antti Karttunen — *Potsdamin perinnöstä pohjoiseen ulottuvuuteen: keskustelu Kaliningradin asemasta 1990- ja 2000-luvuilla* (2006) | Master's thesis, University of Helsinki | Финский | Политический статус области, транзит, безопасность и отношения с ЕС, Польшей и Литвой | [Прямой PDF](https://helda.helsinki.fi/server/api/core/bitstreams/d9aca815-a0d5-4bc9-87d3-1a09225b8f90/content) | **НЕ НАЙДЕН** |
+| RKB-DIS-008 | Dominik Schwitzer — *A Basket Full of Poland with a Taste of Shopping Desire and Imaginations of Europe: A Study on Kaliningrader Cross-Border Shopping in the Polish Tri-city* | Master's thesis, Human Geography, Radboud University | Английский | Приграничные поездки калининградцев в Гданьск, Гдыню и Сопот; потребительские практики и восприятие границы | [Прямой PDF](https://theses.ubn.ru.nl/bitstreams/976d7299-488b-4c2d-899c-524ded1fb801/download) | **НЕ НАЙДЕН** |
+| RKB-DIS-009 | Pavel Grabalov — *Dacha Sweet Dacha: Place Attachment in the Urban Allotment Gardens of Kaliningrad, Russia* (2017) | Master of Science thesis, Malmö University | Английский | Городские садоводческие территории, дачная повседневность, привязанность к месту и трансформация города | [Прямой PDF](https://mau.diva-portal.org/smash/get/diva2%3A1481221/FULLTEXT01.pdf) · [Карточка](https://mau.diva-portal.org/smash/record.jsf?pid=diva2:1481221) | **НЕ НАЙДЕН** |
+| RKB-DIS-010 | Vladimír Kadlec — *Rusko a Kaliningradská oblast: Řešení exklávní problematiky v letech 2000–2010* (2011) | Rigorózní práce, Charles University | Чешский | Эксклавное положение области, отношения с Россией и ЕС, транзит и безопасность; исторический контекст до 1991 года | [Прямой PDF](https://dspace.cuni.cz/bitstream/handle/20.500.11956/31042/120012100.pdf?sequence=1) · [Карточка](https://dspace.cuni.cz/handle/20.500.11956/1544) | **НЕ НАЙДЕН** |
+| RKB-DIS-011 | Petr Pirunčík — *Kaliningradská oblast jako „pilotní region“ ve vztahu Evropské unie a Ruska* (2008) | Master's diploma thesis, Charles University | Чешский | Социально-политическое, демографическое, экономическое и внешнеполитическое положение области | [Карточка с файлом «Text práce» (2.819 Mb)](https://dspace.cuni.cz/handle/20.500.11956/15607) | **НЕ НАЙДЕН** |
+| RKB-DIS-012 | Pavel Břeň — *The Impact of the Presence of Russian Armed Forces in the Kaliningrad Oblast on Regional Security in the Baltic Region* (2025) | Diploma thesis, Charles University | Английский | Современная военная и региональная безопасность в Балтийском регионе | [Прямой PDF](https://dspace.cuni.cz/bitstream/handle/20.500.11956/203700/120521515.pdf?isAllowed=y&sequence=1) · [Карточка](https://dspace.cuni.cz/handle/20.500.11956/203700) | **НЕ НАЙДЕН** |
+| RKB-DIS-013 | Ekaterina Borisova — *Dům Sovětů: minulost, současnost, budoucnost. Příběh proměny Královské hory jako kvintesence kulturních a architektonických transformací města Kaliningrad* (2016) | Bachelor thesis, Charles University | Чешский | Королевский замок, Королевская гора, Дом Советов, архитектурные и градостроительные трансформации | [Прямой PDF](https://dspace.cuni.cz/bitstream/handle/20.500.11956/78832/BPTX_2015_2_11260_0_411083_0_177758.pdf?isAllowed=y&sequence=1) · [Карточка](https://dspace.cuni.cz/handle/20.500.11956/78832) | **НЕ НАЙДЕН** |
+| RKB-DIS-014 | Rudolf Jankowsky — *Samland und seine Bevölkerung* (1902) | Inaugural-Dissertation, Albertus-Universität Königsberg | Немецкий | Самбия: историческая география, население и расселение на территории современной Калининградской области | [Прямой PDF](https://prussia.online/Data/Book/sa/samland-und-seine-bevoelkerung/Jankowsky%20R.%20Samland%20und%20seine%20Bev%C3%B6lkerung%20%281902%29%20text.pdf) | **НЕ НАЙДЕН** |
+| RKB-DIS-015 | Gerhard Kraus — *Landwirtschaftliche Betriebsverhältnisse in Ostpreußen 1815–1870* (1913) | Inaugural-Dissertation, Albertus-Universität Königsberg | Немецкий | Сельское хозяйство и хозяйственные отношения Восточной Пруссии в XIX веке; география шире современной области | [Прямой PDF](https://pbc.gda.pl/Content/90247/Landwirtschaftliche_Kraus_G.pdf) | **НЕ НАЙДЕН** |
+| RKB-DIS-016 | Gertrud Braun — *Die Königsberger Zeitschriften von 1800 bis zu den Karlsbader Beschlüssen: Ein Beitrag zur Publizistik* (1936) | Inaugural-Dissertation, Albertus-Universität Königsberg | Немецкий | История периодической печати, общественная и интеллектуальная жизнь Кёнигсберга в первой половине XIX века | [Прямой PDF](https://wmbc.olsztyn.pl/Content/15248/Die_Koningsberger_081-008716.pdf) | **НЕ НАЙДЕН** |
+| RKB-DIS-017 | Maria Polugodina — *Essays in International and Comparative Economics* (2020) | Doctoral dissertation, Freie Universität Berlin | Английский | Экономические исследования; отдельная глава *East Prussia 2.0* о долгосрочных региональных эффектах бывшей Восточной Пруссии (территории нескольких современных государств) | [Прямой PDF](https://refubium.fu-berlin.de/bitstream/handle/fub188/28394/Dissertation_Polugodina_2020_online.pdf?isAllowed=y&sequence=3) · [Карточка](https://refubium.fu-berlin.de/handle/fub188/28394) | **НЕ НАЙДЕН** |
+| RKB-DIS-018 | Andreas Kurt Borm — *Die Entwicklung Königsbergs i. Pr. zu einer modernen Großstadt in der Weimarer Republik* (2016) | Dissertation, Universität Greifswald | Немецкий | Городское развитие Кёнигсберга в Веймарской республике; исходная работа, послужившая поводом для расширения поиска | [Прямой PDF](https://epub.ub.uni-greifswald.de/files/1782/diss_borm_andreas.pdf) · [Альтернативная копия DNB](https://d-nb.info/1111579466/34) · [Карточка](https://epub.ub.uni-greifswald.de/frontdoor/index/index/docId/1782) | **НЕ НАЙДЕН** |
+
+### Отдельная позиция: запись найдена, но открытый файл не подтверждён
+
+| ID | Автор, название, год | Вид / язык | Почему оставлена в реестре | Ссылка | Импорт в RKB |
+|---|---|---|---|---|---|
+| RKB-DIS-019 | Iva Chromčáková — *Geoekonomický a geopolitický potenciál Kaliningradské oblasti Ruské federace* (2010) | Diploma thesis; чешский | Релевантное исследование геополитического и геоэкономического положения области, отношений с Россией, ЕС, Польшей и Литвой. Репозиторная запись доступна, но открытый полный PDF в ходе проверки не подтверждён; альтернативный каталог ограничивает полный текст. Не считать готовым файлом для импорта до получения копии. | [Карточка VŠE](https://vskp.vse.cz/19693) | **НЕ НАЙДЕН** |
+
+---
+
+## B. Научные работы с ограниченным доступом — отложенная очередь
+
+Включены для сохранения библиографической наводки. На текущем этапе не являются готовыми кандидатами на регистрацию: публичный прямой файл не обнаружен либо полный текст доступен по подписке/авторизации.
+
+| ID | Автор, название, год | Вид / язык | Тематика | Доступ | Импорт в RKB |
+|---|---|---|---|---|---|
+| RKB-DIS-020 | Florian Ferrebeuf — *Au pays des sombres forêts et des lacs cristallins* (2016) | Докторская диссертация; французский | Экономическая, социальная и политическая история Кёнигсбергского округа в 1850–1914 годах; два тома, около 1050 страниц | [Карточка ECRIN](https://ecrin.app.unistra.fr/search/notice/view/2016STRAG024); полный текст требует университетского доступа | **НЕ НАЙДЕН** |
+| RKB-DIS-021 | Markus Podehl — *Architektura Kaliningrada 1917–1991: Wie aus Königsberg Kaliningrad wurde* (2010) | Докторская диссертация; немецкий | Архитектурная история города и превращение Кёнигсберга в Калининград | [Карточка ETH Zürich](https://www.research-collection.ethz.ch/entities/publication/f61985e2-9e7e-473c-8c7b-a43449e7811f); полный текст не открыт, доступен автореферат | **НЕ НАЙДЕН** |
+| RKB-DIS-022 | Sven Freitag — *Ortsumbenennungen im sowjetischen Russland* (2013/2015) | Научная книга / тип требует окончательной сверки; немецкий | Переименование населённых пунктов в советской России, в том числе Калининградской области | [Страница издателя](https://www.peterlang.com/document/1048833); платный доступ | **НЕ НАЙДЕН** |
+| RKB-DIS-023 | Rikako Shindo — *Ostpreußen, Litauen und die Sowjetunion in der Zeit der Weimarer Republik* (2008) | Научная монография; немецкий | Восточная Пруссия, Литва и СССР в межвоенный период; политические и экономические связи | [Страница издателя](https://elibrary.duncker-humblot.com/book/33150/ostpreuszligen-litauen-und-die-sowjetunion-in-der-zeit-der-weimarer-republik); полный текст платный | **НЕ НАЙДЕН** |
+
+---
+
+## C. Порядок передачи на регистрацию импорта
+
+1. Начинать с раздела A: записи с прямым PDF или файлом на странице университетского репозитория.
+2. Передавать в регистрацию по одной работе, сохраняя исходное название, автора, год, язык, учреждение и исходный URL PDF.
+3. Для работ, где дана только страница репозитория (Pirunčík), сначала получить фактический файл с кнопки `Text práce`; не подменять его карточкой.
+4. Chromčáková не передавать как готовый файл, пока не найден свободно доступный полный текст.
+5. Работы раздела B не передавать на импорт без получения полного файла и проверки условий доступа.
+6. После каждой регистрации обновлять только поле статуса: `Не найден` → `Зарегистрирован / импорт начат` → `Импорт завершён` (с идентификатором ingestion и датой, когда появится подтверждение). Не считать регистрацию доказательством завершённого импорта.
+7. Поле статуса изменять по результату фактического `book_ingest(status)` и подтверждённой записи RKB, а не по факту отправки ссылки.
+
+## Ограничения и примечания проверки
+
+- Поиск RKB — проверка доступного текущему подключению каталога, не глобальная проверка всех возможных скрытых/недоступных документов.
+- У части репозиториев автоматический просмотр PDF блокируется, но сохраняется ссылка на документ/карточку. Перед передачей проверяйте, что ссылка открывает полный текст, а не только метаданные.
+- В работе Breitkreuz дата записи репозитория и дата на титульном листе различаются; сохранены обе.
+- В записи Borisova название автора на титульном листе и нормализованное имя в каталоге могут различаться; при регистрации сверить титульный лист.
+- В работе Willems, а также в ряде университетских репозиториев, условия использования ограничивают копирование/распространение. Наличие PDF не означает public domain.
+- Исторические диссертации по Восточной Пруссии в целом могут выходить за современные границы Калининградской области; их географическую релевантность следует отмечать при регистрации, а не отбрасывать автоматически.
