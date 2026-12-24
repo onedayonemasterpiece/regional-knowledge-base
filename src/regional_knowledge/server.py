@@ -1,3 +1,4 @@
+import hashlib
 import json
 import asyncio
 from functools import wraps
@@ -5,7 +6,7 @@ import logging
 import re
 import os
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -1748,6 +1749,10 @@ def build_server(
     async def book_ingest(
         command: IngestCommand,
         file: ChatFile | None = None,
+        source_url: Annotated[AnyHttpUrl | None, Field(
+            description=("Public HTTPS URL pointing directly to a PDF or DjVu file. "
+                        "The existing Kaggle original-intake downloads and archives it; redirects are not followed.")
+        )] = None,
         document_id: str | None = None,
         ingestion_id: str | None = None,
         metadata: StartMetadataInput | None = None,
@@ -1781,8 +1786,23 @@ def build_server(
                 "is a compatibility alternative; do not pass both.")] = None,
         telegram_original: TelegramOriginalInput | None = None,
     ) -> BookIngestOutput:
-        if telegram_original is not None and (selected != 'kaggle_source' or command != 'start' or file is not None):
+        if telegram_original is not None and (selected != 'kaggle_source' or command != 'start' or file is not None or source_url is not None):
             raise ToolError('telegram_original_requires_target_start_without_attachment')
+        if source_url is not None:
+            if selected != 'kaggle_source' or command != 'start' or file is not None:
+                raise ToolError('source_url_requires_target_start_without_other_original')
+            source_url_text = str(source_url)
+            source_url_parts = urlsplit(source_url_text)
+            if source_url_parts.scheme.lower() != 'https':
+                raise ToolError('source_url_requires_https')
+            file_name = unquote(source_url_parts.path.rsplit('/', 1)[-1])
+            file_name = file_name.replace('/', '_').replace(chr(92), '_')
+            file_name = ''.join(char for char in file_name if ord(char) >= 32 and ord(char) != 127)[:180]
+            file = ChatFile(
+                download_url=source_url,
+                file_id='https-source:' + hashlib.sha256(source_url_text.encode('utf-8')).hexdigest(),
+                file_name=file_name or 'external-original',
+            )
         payload: dict[str, Any] | None = None
         if metadata is not None:
             if metadata.source_import is not None:

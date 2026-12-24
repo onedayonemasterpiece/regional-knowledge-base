@@ -508,6 +508,43 @@ async def test_mcp_accepts_each_existing_source_import_location(native_intake, m
 
 
 @pytest.mark.asyncio
+async def test_mcp_starts_direct_https_source_url_through_existing_original_intake(native_intake, monkeypatch):
+    import regional_knowledge.server as source_server
+    import regional_knowledge.read_issuance as read_issuance
+    s = native_intake
+    monkeypatch.setattr(source_server, "_principal", lambda: s.principal)
+    monkeypatch.setattr(read_issuance, "bind_request_output",
+                        lambda context, calls: False)
+    server = build_server(target_startup=s.startup)
+    tool = next(t for t in await server.list_tools() if t.name == "book_ingest")
+    assert "source_url" in tool.input_schema["properties"]
+    assert tool.meta == {"openai/fileParams": ["file"]}
+
+    source_url = "https://files.example.test/archive/Koenigsberg%20adressbuch.djvu?signature=synthetic"
+    received_files = []
+    existing_begin = s.originals.begin
+
+    async def capture_begin(context, **kwargs):
+        received_files.append(kwargs["file"])
+        return await existing_begin(context, **kwargs)
+
+    s.originals.begin = capture_begin
+    await server.call_tool("book_ingest", {
+        "command": "start",
+        "source_url": source_url,
+        "metadata": {"title": "Synthetic external archive source"},
+    })
+
+    assert len(received_files) == 1
+    assert isinstance(received_files[0], ChatFile)
+    assert str(received_files[0].download_url) == source_url
+    assert received_files[0].file_name == "Koenigsberg adressbuch.djvu"
+    assert received_files[0].file_id.startswith("https-source:")
+    assert len(s.originals.calls) == 1
+
+
+
+@pytest.mark.asyncio
 async def test_mcp_rejects_both_source_import_locations_before_original(native_intake, monkeypatch):
     import regional_knowledge.server as source_server
     s = native_intake
