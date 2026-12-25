@@ -578,26 +578,42 @@ def test_allocated_standby_waits_before_wss_model_and_pg(tmp_path,monkeypatch):
     assert calls==['observe',('park',30),'observe',('park',30),'observe','wss']
 
 
-def test_standby_exits_after_bounded_activation_network_failure(monkeypatch,capsys):
+def test_standby_retries_transient_broker_failures_until_activation(monkeypatch,capsys,tmp_path):
+    import io
     spec=importlib.util.spec_from_file_location('offline_parked_worker',Path(__file__).parents[1]/'scripts/production/bge_kaggle_worker.py')
     worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
     worker.RUN_CONFIG={'run_id':'offline-standby','token':'fixture','broker':'https://example.invalid/bge-worker',
         'transport':'wss','wait_for_activation':True}
-    worker.STANDBY_WAIT_SECONDS=65
     now=[0.];sleeps=[];attempts=[]
+    outcomes=[
+        worker.urllib.error.URLError('synthetic broker outage'),
+        worker.urllib.error.HTTPError('https://example.invalid',502,'bad gateway',{},io.BytesIO(b'gateway')),
+        {'activate':False,'reason':'predecessor_serving'},
+        {'activate':False,'reason':'predecessor_serving'},
+        {'activate':True},
+    ]
     monkeypatch.setattr(worker.time,'monotonic',lambda:now[0])
     def sleep(seconds):
         sleeps.append(seconds);now[0]+=seconds
     monkeypatch.setattr(worker.time,'sleep',sleep)
-    def unavailable(request,timeout):
+    def observe(request,timeout):
         attempts.append(timeout)
-        raise worker.urllib.error.URLError('synthetic broker outage')
-    monkeypatch.setattr(worker.urllib.request,'urlopen',unavailable)
-    with pytest.raises(RuntimeError,match='bge_standby_activation_timeout'):
-        worker.main()
-    assert attempts==[30,30,5]
-    assert sleeps==[30,30,5]
-    assert 'bge_standby_timeout' in capsys.readouterr().out
+        outcome=outcomes[len(attempts)-1]
+        if isinstance(outcome,BaseException):raise outcome
+        return io.StringIO(json.dumps(outcome))
+    monkeypatch.setattr(worker.urllib.request,'urlopen',observe)
+    monkeypatch.setattr(worker,'Path',lambda _:tmp_path/'summary.json')
+    monkeypatch.setattr(worker,'run_wss_worker',lambda *a,**kw:None,raising=False)
+    worker.main()
+    assert attempts==[30]*5
+    assert sleeps==[30]*4
+    events=[json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event['event'] for event in events].count('bge_standby_observation_failed')==2
+    pending=[event for event in events if event['event']=='bge_standby_pending']
+    assert len(pending)==2 and all(event['reason']=='predecessor_serving' for event in pending)
+    activated=next(event for event in events if event['event']=='bge_standby_activated')
+    assert activated['attempt']==5 and activated['waited_seconds']==120
+    assert 'bge_standby_timeout' not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('current_started',[False,True])
