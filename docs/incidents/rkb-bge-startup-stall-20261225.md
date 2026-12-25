@@ -1131,3 +1131,9 @@ PR description на момент проверки был устаревшим и
 - Шестая и седьмая успешные структурированные проверки `book_ingest(command=status)` exact ingestion `7c718f03-75c0-4b44-ac29-4918ded1b349` вновь вернули `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`; остальные сигналы остались `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
 - Суммарно в этой сессии получено семь структурированных status-ответов с одинаковым wait. Никаких page/stage/validate/finalize вызовов не было. Это подтверждает длительную недоступность target в рамках наблюдаемого окна, но не устанавливает причину или SEM backlog ранее принятых страниц.
 - Работа по данному окну остановлена на инфраструктурном блокере; возобновление — только после восстановления target и следующего exact `book_ingest(status)`. Не запускать новый ingestion и не обходить `next_action=wait`.
+
+
+#### 17.20.5. Eighth check
+
+- Восьмая точная проверка ingestion `7c718f03-75c0-4b44-ac29-4918ded1b349` снова вернула `processing / Target warming / next_cursor=null / next_action=wait`, `tail_refs=[]`, `indexing=null`, `source_archive_status=null`. Наиболее позднее authoritative состояние в этом окне не изменилось.
+- В сумме зафиксировано восемь структурированных status-ответов с одинаковым ожиданием. Не читать страницы, не отправлять stage, не валидировать и не финализировать, пока RKB не выдаст другое authoritative действие.
