@@ -198,19 +198,19 @@ async def test_initialization_wait_does_not_kill_progressing_recovery(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_initialization_wait_expires_only_after_recovery_stops_progressing(capsys):
+async def test_initialization_no_progress_is_diagnostic_and_never_cancels_waiter(capsys):
     native=object.__new__(NativeSnapshotFactory)
     native.database=database();native.identity=('r','nonce','inc')
     worker=WorkerRecoveryPhases(factory=native,download=lambda *_:None,workspace=lambda *_:None)
     worker.initialization_no_progress_seconds=.04
     waiter=asyncio.create_task(worker.wait_initialized(native.database,*native.identity))
-    await asyncio.sleep(.025)
-    worker._note_progress()
-    await asyncio.sleep(.025)
+    await asyncio.sleep(.08)
     assert not waiter.done()
-    with pytest.raises(TimeoutError,match='native_recovery_initialization_no_progress'):
-        await asyncio.wait_for(waiter,.2)
-    assert 'native_recovery_initialization_stalled' in capsys.readouterr().out
+    output=capsys.readouterr().out
+    assert 'native_recovery_initialization_waiting' in output
+    assert 'diagnostic_only_no_cancellation' in output
+    worker._initialized=object();worker._ready.set();worker._progress.set()
+    assert await asyncio.wait_for(waiter,.2) is worker._initialized
 
 
 @pytest.mark.asyncio
