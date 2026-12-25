@@ -297,7 +297,6 @@ PR description на момент проверки был устаревшим и
 
 **Для следующего окна:** начни с этого документа; проверь, не обновился ли production status и PR #969; сохрани пользовательские новые логи в секции истории. Не повторяй старые выводы без проверки их источника. Не переписывай всю архитектуру и не начинай новую пачку кода, пока нет одной доказанной первопричины.
 
-
 ## 13. Продолжение импорта существующей книги — 2026-12-25
 
 **Источник:** `Die Entwicklung Königsbergs i. Pr. zu einer modernen Großstadt in der Weimarer Republik` (Andreas Kurt Borm, 2016).  
@@ -652,3 +651,13 @@ PR description на момент проверки был устаревшим и
 - Launcher reconciliation of the preceding start job returned `reconcile_status=sent`, `reconcile_evidence=unconfirmed`, message `ChatGPT conversation unavailable; no completion proof`. The current start job remains in progress; the predecessor's work cannot be reconstructed from a confirmed reply.
 - Read-only `fetch(source_id=document_id,page_start=4,page_end=4)` returned `deadline_exceeded`; page-level accepted chunk availability could not be established. `indexing_status(document_id)` and `catalog(get)` are unsupported in the active tool profile; this is not evidence that vectors/catalog entries are absent.
 - Do not resend a new stage payload, do not request the next page, and do not finalize. Resolve the exact native pending operation and its durable outcome through the RKB owner/maintainer's existing operation/journal recovery path; then continue only from the authoritative status. Launcher counters remain supplementary, not a substitute for RKB receipts.
+
+
+#### 17.9.5. p6 stage admitted, then exact native command remains pending — 2026-12-25
+
+- After the p6 `prior_write_pending` guard described in 17.9.4, the exact same p6 payload was retried once the next read-only status showed `staged / continue_pages / next_cursor=6`. This time the stage handler accepted it: `state=processing`, `next_action=continue_pages`, `next_cursor=7`, `source_archive_status=verified`, `warnings=[]`.
+- p6 stage identity is physical index 6, printed page 6, `page_id=59de0ec7-4ff9-5fa5-a03a-b252217921b9`, source-image receipt `81eeca96336d13e55bbd8829308fe3f7b4349d19c109209d92e0379ced689202`. It includes two chunks (historical discussion 1941–42 and an open Tehran 1943 quote tail), and the previous physical page index 5. The final quotation ends at the literal source tail `...незамерзающие порты Кенигсберг и`; its completion is not inferred.
+- Two subsequent `book_pages(cursor=7,batch_size=4)` requests each failed internally without returning any page payload. No p7 page ID, source image receipt, or new cursor was produced, so p7 is not reviewed or staged.
+- Subsequent exact ingestion statuses are `processing / wait`, `next_cursor=null`, `warnings=[]`, `source_archive_status=verified`, with message `Exact native command pending apply and durable outcome; resume same operation`. The stage admission is not treated as durable application or TEXT/SEM receipt. The next action is wait/reconcile the same pending operation; do not read p7 or alter/replay the admitted p6 payload until status authoritatively resolves the pending command.
+- RKB code inspection (current `kaggle_native_source_intake.py`) shows that this status represents an existing `pending_operation_key`; `_drive` settles it only with accepted command plus durable apply receipt, and retains wait when Dataset durability has not yet been proved. A new stage admission is separately guarded by scoped pending/unknown writer state and journal sequence equality. This explains why a successful stage handler response is not yet a durable text/semantic completion; it does not identify which external subsystem is responsible for the current delay.
+- No physical EOF, tail, complete archive/page receipt, source-research completion, zero semantic backlog, or finalization has been established. Continue read-only status at 30–60 second intervals until this same command is resolved, then resume only from the authoritative cursor. Never create a new ingestion, skip p7, resend p0–p5, or finalize. Slack not used.
