@@ -1111,3 +1111,9 @@ PR description на момент проверки был устаревшим и
 - Не связывать этот ingestion с общим startup reference без receipt, возвращённого именно для него; повторяемый `Target warming` не устанавливает root cause.
 - После получения authoritative action/cursor работать только с реально выданными renderer страницами; для каждой принятой страницы отдельно подтверждать TEXT и SEM. Не переотправлять уже принятые страницы и не создавать другой ingestion.
 - Перед finalize проверить physical EOF/tail, исходный archive/page receipt, source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
+
+
+#### 17.20.3. Repeated status remains wait
+
+- Четвёртая и пятая структурированные проверки `book_ingest(command=status)` exact ingestion `7c718f03-75c0-4b44-ac29-4918ded1b349` снова вернули `processing / Target warming / next_cursor=null / next_action=wait`, `tail_refs=[]`, `indexing=null`, `source_archive_status=null`. Успешные ответы подтверждают только текущее ожидание target; более ранние неизвестные состояния страниц и SEM backlog не раскрыты.
+- Ни `book_pages`, ни `stage`, `validate` или `finalize` не выполнялись. Следующее действие остаётся exact `book_ingest(status)` после нормального интервала; не связывать ingestion с чужим startup reference и не обходить ожидание.
