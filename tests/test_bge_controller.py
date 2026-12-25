@@ -113,7 +113,8 @@ def test_controller_uses_compute_peer_instead_of_writer_successor(monkeypatch,tm
     module=controller()
     monkeypatch.setenv('KAGGLE_USERNAME','fixture-owner')
     monkeypatch.setenv('RKB_BGE_KERNEL_SLUG','rkb-bge-m3-cpu')
-    queue=BgeQueue(tmp_path/'compute-role.sqlite',clock=lambda:1000.)
+    now=[1000.]
+    queue=BgeQueue(tmp_path/'compute-role.sqlite',clock=lambda:now[0])
     writer_ref='fixture-owner/rkb-bge-m3-cpu'
     current=queue.request_startup()['run_id']
     token=queue.launch_claim(current,provider_ref=writer_ref)
@@ -128,16 +129,29 @@ def test_controller_uses_compute_peer_instead_of_writer_successor(monkeypatch,tm
 
     runs=module.maintain_worker_roles(queue,object())
     helper_ref='fixture-owner/rkb-bge-m3-cpu-compute'
-    helper=next(row for row in runs if row['provider_ref']==helper_ref)
     with queue.connect(write=False) as db:
         pointers=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
         parked_row=db.execute('SELECT status,launch_state FROM runs WHERE id=?',(parked,)).fetchone()
-        helper_row=db.execute('SELECT compute_only,status FROM runs WHERE id=?',(helper['id'],)).fetchone()
+        helper_count=db.execute("SELECT count(*) FROM runs WHERE compute_only=1 AND provider_ref=?",(helper_ref,)).fetchone()[0]
     assert tuple(pointers)==(current,None)
     assert tuple(parked_row)==('expired','dispatched')
+    assert helper_count==0  # Never launch a third CPU session before exact terminal proof.
+    assert parked in queue.provider_owned_run_ids()
+
+    from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof,_SNAPSHOT,_OBSERVED
+    now[0]+=1
+    with queue.connect(write=False) as db:parked_row=dict(db.execute('SELECT * FROM runs WHERE id=?',(parked,)).fetchone())
+    proof=_NativeTerminalProof({key:parked_row[key] for key in _SNAPSHOT},
+        now[0],now[0],'COMPLETE',_seal=_OBSERVED)
+    assert queue.retire_provider_reservation(proof)
+
+    runs=module.maintain_worker_roles(queue,object())
+    helper=next(row for row in runs if row['provider_ref']==helper_ref)
+    with queue.connect(write=False) as db:
+        helper_row=db.execute('SELECT compute_only,status FROM runs WHERE id=?',(helper['id'],)).fetchone()
     assert tuple(helper_row)==(1,'starting')
     assert helper['id'] in queue.provider_owned_run_ids()
-    assert parked in queue.provider_owned_run_ids()  # Still awaits exact provider terminal proof.
+    assert parked not in queue.provider_owned_run_ids()
     assert module.compute_notebook_ref()==helper_ref
     runs_again=module.maintain_worker_roles(queue,object())
     assert next(row for row in runs_again if row['provider_ref']==helper_ref)['id']==helper['id']
@@ -160,8 +174,20 @@ def test_controller_keeps_unknown_or_attached_successors_fenced(tmp_path):
     unknown=queue.reserve_successor()
     queue.launch_claim(unknown,provider_ref=writer_ref)  # Submission outcome is not known.
     assert queue.retire_unattached_successor() is None
-    with queue.connect(write=False) as db:
-        assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
+    module=controller()
+    monkeypatch_env={'KAGGLE_USERNAME':'owner','RKB_BGE_KERNEL_SLUG':'rkb-bge-m3-cpu'}
+    import os
+    prior={key:os.environ.get(key) for key in monkeypatch_env}
+    try:
+        os.environ.update(monkeypatch_env)
+        module.maintain_worker_roles(queue,object())
+        with queue.connect(write=False) as db:
+            assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1").fetchone()[0]==0
+            assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
+    finally:
+        for key,value in prior.items():
+            if value is None:os.environ.pop(key,None)
+            else:os.environ[key]=value
 
     with queue.connect() as db:
         db.execute("UPDATE runs SET launch_state='dispatched',provider_version=8 WHERE id=?",(unknown,))
@@ -169,6 +195,7 @@ def test_controller_keeps_unknown_or_attached_successors_fenced(tmp_path):
     assert queue.retire_unattached_successor() is None
     with queue.connect(write=False) as db:
         assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
+        assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1").fetchone()[0]==0
 
 
 def test_preparation_failure_receipt_identifies_stage_without_secrets():
