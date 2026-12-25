@@ -328,3 +328,25 @@ PR description на момент проверки был устаревшим и
 - Нельзя обходить ошибку, исключая точный 13-символьный хвост, повторно импортируя принятую стр. 134, создавая новый ingestion или финализируя с незакрытой SEM-семантикой.
 - Следующая диагностика должна сохранить точный ingestion/cursor/tail refs и выяснить причину `source_history_unavailable` в существующем source-history path. После восстановления этого пути следует повторить тот же reviewed stage-пакет без изменения source_text, identity, cursor и уже принятых chunks.
 - Slack не использовался. Runtime-завершение импорта и `state=finalized / next_action=done` не подтверждены.
+
+
+## 14. Недоступность выдачи оригинальной страницы при продолжении другого ingestion — 2026-12-25
+
+**Источник:** Otto Natau, *Mundart und Siedelung im nordöstlichen Ostpreußen* (1937).  
+**document_id:** `dcbed6f0-690c-4f17-a269-7a8326aaf611`  
+**ingestion_id:** `758d4e83-247d-4e26-84aa-d0fe18bc4d47`
+
+### 14.1. Наблюдение
+
+- Первичный `book_ingest(status)` для точного ingestion вернул `state=staged`, `next_action=continue_pages`, `next_cursor=32`, `source_archive_status=verified`; сообщение указывает, что предыдущий пакет опубликован и нужно продолжить чтение.
+- Единственный вызов `book_pages(ingestion_id=758d4e83-247d-4e26-84aa-d0fe18bc4d47, cursor="32", batch_size=4)` завершился доменной ошибкой `status=unavailable, reason=native_original_page_unavailable, error_class=domain`.
+- Повторный `book_ingest(status)` не изменил состояние: `staged / continue_pages / next_cursor=32`, архив по-прежнему `verified`. Следовательно, новая страница не была выдана или принята; stage не отправлялся, SEM backlog/EOF не проверялись, finalize не выполнялся.
+- Попытка чтения каталога через `catalog(command=get, document_id=...)` вернула `tool_not_supported_in_profile`; это отдельное ограничение доступного профиля и не объясняет сбой выдачи оригинала.
+
+### 14.2. Граница вывода
+
+Подтверждена неисправность/недоступность штатной выдачи оригинальной страницы для конкретного активного ingestion при том, что status сообщает `source_archive_status=verified`. Это ещё не локализует причину в хранилище, receipt resolution, renderer или другом нижележащем компоненте и не доказывает общий отказ всех импортов. Не объявлять архив повреждённым и не обходить native page path сторонней копией PDF.
+
+### 14.3. Безопасное продолжение
+
+Сохранить тот же ingestion и cursor `32`; после восстановления штатной выдачи продолжить чтение с этого курсора, визуально проверить реально выданные страницы, stage только новые reviewed pages и обеспечить TEXT+SEM. Не создавать новый ingestion, не менять cursor, не переотправлять принятые страницы и не финализировать при непроверенном EOF или ненулевом SEM backlog.
