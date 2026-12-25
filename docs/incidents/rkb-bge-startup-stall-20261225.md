@@ -1082,3 +1082,9 @@ PR description на момент проверки был устаревшим и
 
 - После трёх внутренних ошибок status очередная успешная точная проверка ingestion `ec608610-de22-417c-baec-0cdbe6290454` снова вернула `processing / Target warming / next_cursor=null / next_action=wait`, `tail_refs=[]`, `indexing=null`, `source_archive_status=null`.
 - Это обновляет последний authoritative ответ, но не меняет блокирующее действие: cursor отсутствует, чтение/staging/finalize не разрешены. Статус архивного receipt и SEM backlog остаётся неизвестным.
+
+
+#### 17.18.5. Latest status remains processing and wait
+
+- Ещё одна точная проверка `book_ingest(command=status)` для `ec608610-de22-417c-baec-0cdbe6290454` снова вернула `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
+- Следовательно, на последней проверке target всё ещё не выдаёт разрешённое действие для продолжения страниц. Это не доказывает потерю оригинала или root cause; новые `book_pages`, `stage`, `validate` и `finalize` не запускались.
