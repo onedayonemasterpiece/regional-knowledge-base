@@ -380,3 +380,15 @@ PR description на момент проверки был устаревшим и
 - Во время pending stage `book_pages(cursor=33, batch_size=4)` выдал физическую стр. 33 (печатная стр. 20), page id `6196c54d-2b3a-5366-911f-1794427669c6`, full image and native text; receipt `031854fb27df7e760680572376927efb9112e5fb5fa7ef6453353c548ff96d49`. Она продолжает обрыв текста стр. 19 `... Schaufel (as.` → `scüfla)` и далее §43–45. Её stage отложен до durable outcome предыдущей команды.
 - Дополнительная попытка чтения cursor 34 завершилась внутренней ошибкой инструмента без page payload; не повторялась. `book_find(view=units)` для первых 8 units подтвердил открытый `natau1937-hauptteil`, однако дополнительная пагинация units завершилась `deadline_exceeded`; точные unit IDs §§42–45 пока не подтверждены.
 - В текущем состоянии не утверждать Saved, SEM-complete или finalized. Продолжить status не чаще 30–60 секунд; при `next_action=wait` повторять только идентичную pending stage-команду. После подтверждения APPLIED проверить tail refs, корректно соединить перенос через стр. 19–20 и продолжить с cursor 34.
+
+
+### 14.5. Дальнейшее восстановление импорта Natau — 2026-12-25
+
+- Стр. 19 (physical index 32) подтверждена staged, cursor 33; initial page read error `native_original_page_unavailable` удалось обойти повторным выдачей той же страницы с тем же cursor после временной ошибки.
+- Стр. 20 (physical index 33) первый stage был отклонён строго по отсутствующим semantic chunk refs для `p33_r09` и `p33_r10`; в corrective stage изменено только покрытие этих двух регионов, page ID, source text, region keys, receipt и остальная chunk selection сохранены. Затем status вернул staged, cursor 34, без review warning.
+- Стр. 21–22 (physical indices 34–35) staged одним двухстраничным packet; стр. 23 (physical index 36) staged; её SEM graph дополнен существующими identity IDs для A. Lasch и Lexer на основании страниц/цитат и библиотечного исследования, без изменения source text/chunk selections.
+- Стр. 24 (physical index 37) stage input принят, но последующий status вернул `processing/wait` и сообщение `Exact native command pending apply and durable outcome; resume same operation`. Неизменённый stage должен быть восстановлен дословно после следующего status; до этого не отправлять новый stage.
+- Native page reads с cursor 37 ранее временно падали internal error, затем восстановились. Стр. 25 (physical 38) и 26 (physical 39) уже выданы и визуально прочитаны, но не staged, чтобы не перекрывать pending write стр. 24.
+- Каталог подтверждает title, Otto Natau, 1937, PDF archive verified. Описательная catalog_update без изменения kind отправлена отдельно; authoritative check её завершения ещё требуется. Предупреждение `model_authored_research_pending` оставалось в последнем durable status; SEM backlog и EOF ещё не проверены.
+- Существующие графовые ссылки: Walter Mitzka, Samland, A. Lasch, Lexer, Wilmanns. Для Wilmanns graph_fetch подтвердил существующий same-kind node, а каталог KIT идентифицирует автора как Wilhelm Wilmanns.
+- Книга не finalized; это восстановительная запись процесса, не заявление о полноте.
