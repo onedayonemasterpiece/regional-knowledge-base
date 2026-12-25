@@ -524,3 +524,23 @@ PR description на момент проверки был устаревшим и
 - Page-reader для cursor 58 сейчас не предоставляет визуальный page payload, хотя авторитетный status и чтение ранее принятой страницы 57 работают. Это не локализует причину в reader, target runtime, BGE, PostgreSQL, controller, receipt resolution или Dataset persistence; root cause не установлен.
 - Не создавать новый ingestion, не менять cursor и не пытаться заменить `book_pages` неподтверждённым источником текста. Не отправлять stage для cursor 58 без выданной и визуально проверенной страницы. Принятые страницы не переотправлять.
 - После восстановления reader продолжить тот же ingestion с cursor 58, проверить каждую страницу и SEM до нулевого backlog, физически подтвердить EOF/хвост, завершить source research и только затем вызвать finalize. На момент этой записи `finalized/done`, EOF и zero SEM backlog не подтверждены. Slack не использовался.
+
+
+### 17.8. Женщины Пруссии: status и поиск недоступны на уровне инструмента — 2026-12-25
+
+**Источник:** *Женщины Пруссии*; Telegram original: https://t.me/c/4368830579/2/554  
+**ingestion_id:** `0235596b-b798-4f0c-ba95-77cf33f0526d`
+
+#### 17.8.1. Подтверждённые наблюдения
+
+- По прямому указанию сначала вызван `book_ingest(command=status)` для exact ingestion. Вызов завершился ошибкой транспортно-инструментального уровня `The tool failed internally`; структурированного ответа RKB handler не получено.
+- Повтор того же read-only status-вызова завершился той же внутренней ошибкой.
+- Дополнительный read-only `book_find(query="Женщины Пруссии")` также завершился внутренней ошибкой без результата.
+- Task Launcher job `ef471a2c-c4bb-470d-b81e-45b619754d22` принял `status=started`.
+- `book_pages`, `book_ingest(stage)` и `book_ingest(finalize)` не вызывались. Новый ingestion не создавался. Нет подтверждённых document_id, cursor, TEXT receipt, SEM state или archive receipt.
+
+#### 17.8.2. Граница вывода и безопасное продолжение
+
+- Эти ошибки не содержат ответа handler и не локализуют дефект в reader, target runtime, BGE, PostgreSQL, controller, transport или Dataset persistence. Не считать их доказательством `target_runtime_changed` либо конкретной первопричины.
+- До продолжения получить авторитетный `book_ingest(status)` для того же ingestion. Не угадывать cursor/document_id, не читать страницы без подтверждённого continuation state, не отправлять stage и не финализировать.
+- После восстановления status продолжить тот же ingestion по фактическому `next_action`, отдельно подтвердить TEXT и SEM для каждой страницы, физический EOF/хвост, полный архив/receipt, source research и нулевой SEM backlog до finalize.
