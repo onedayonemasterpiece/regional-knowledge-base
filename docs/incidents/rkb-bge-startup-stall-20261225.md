@@ -247,7 +247,6 @@ PR description на момент проверки был устаревшим и
 Это объясняет, почему наличие SOURCE_VECTOR_RESULT в server journal само по себе не означает, что второй notebook реально вычислял векторы. Для подтверждения нужны либо существующие логи source_vector_result outcome=computed/cache, либо точное значение результата каждого запроса. В доступных фрагментах этого нет.
 
 ### 11.4. Вывод после нового evidence
-
 Подтверждено:
 - worker #473 был подключён к DevCoveer WSS и выполнял последовательный replay;
 - replay продолжался спустя пользовательский снимок на 2139.3 с;
@@ -500,7 +499,6 @@ PR description на момент проверки был устаревшим и
 - До продолжения получить авторитетный status для **того же** ingestion. Не перечитывать принятые страницы 0–9, не создавать новый ingestion, не отправлять изменённый пакет и не финализировать. После восстановления штатной выдачи продолжить с физ. p10 только при подтверждённом `continue_pages` и отсутствии pending write; затем отдельно подтвердить TEXT и SEM для новых страниц, физический EOF/хвост, research и только после этого finalize.
 
 
-
 ### 17.7. Mundart und Siedelung: reader internal error при cursor 58 — 2026-12-25
 
 **Источник:** *Mundart und Siedelung im nordöstlichen Ostpreußen*, Otto Natau, 1937.  
@@ -696,7 +694,6 @@ PR description на момент проверки был устаревшим и
 - После восстановления чтения продолжить тот же ingestion с подтверждённого `cursor=11`; обрабатывать только реально выданные страницы. При новом authoritative `processing / wait` соблюдать интервал status 30–60 секунд и не менять pending payload.
 - До finalize отдельно подтвердить TEXT и SEM для каждой страницы, физический EOF/хвост, полный archive receipt, completed source research и `semantic_pending_pages=0`. Только `state=finalized / next_action=done` завершает импорт. Slack не использовался.
 
-
 #### 17.10.4. Rejected SEM-only packet refined against accepted chunk UUIDs — 2026-12-25
 
 - `fetch(source_id, page_start=381, page_end=381)` now succeeded. It confirmed the three already-applied accepted chunks and their exact source evidence IDs:
@@ -745,3 +742,27 @@ PR description на момент проверки был устаревшим и
 - Повторяемые `Target warming`/внутренняя ошибка инструмента не локализуют дефект в renderer, BGE, PostgreSQL, controller, transport, archive receipt или Dataset persistence и не доказывают общий root cause с другими ingestion.
 - Не создавать новый ingestion, не переотправлять принятые страницы 0–6, не менять identity/source text/region/chunk keys ожидающего пакета p7 и не stage-ить p8 до снятия previous-packet guard. Следующий безопасный шаг — authoritative `book_ingest(status)` того же ingestion с интервалом 30–60 секунд; после восстановления использовать только возвращённый `next_action/next_cursor`, затем повторить прежний неизменённый p8 stage.
 - SEM zero backlog, физический EOF/хвост, полный archive/page receipt, completed research и `state=finalized / next_action=done` не подтверждены. `finalize` не вызывался. Slack не использовался.
+
+### 17.13. Kuršių Nerijos vietų vardai — pending stage и target warming — 2026-12-25
+
+**Источник:** *Kuršių Nerijos vietų vardai* (Dalia Kiseliūnaitė, Laima Simutytė; Klaipėda, 2005).  
+**document_id:** `66e78c4e-9b0b-4ab7-aa0c-0fd9822efe66`  
+**ingestion_id:** `0abf3b4b-676b-4f48-9b13-9e937a537713`
+
+#### 17.13.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для exact ingestion подтвердил `staged / continue_pages / next_cursor=172`, `source_archive_status=verified`; source-research warning присутствовал.
+- Физические страницы 174–177 были визуально прочитаны и приняты последовательными stage-пакетами. После p177 status подтвердил `staged / continue_pages / next_cursor=176`, archive `verified`.
+- Пакет страницы 178 был принят и после обработки подтверждён как `staged / continue_pages / next_cursor=177`, archive `verified`. Страница содержит начало раздела о микротопонимах, ранние упоминания Cropsteyn, Gaussutte, Bollwik и ссылку на C. Hennenberger.
+- Пакет страницы 179 был принят; последующий status подтвердил `staged / continue_pages / next_cursor=178`, archive `verified`. В нём записаны балтийские, германские, финские и переводные названия дюн/холмов; `Schwarzer Berg` переиспользован как уже существующая сущность.
+- Пакет страницы 180 первоначально был отклонён из-за повторного graph candidate key для Birßt; исправленный пакет с единой записью Birßt был отправлен и handler вернул `processing / continue_pages / next_cursor=179`, archive `verified`. Далее handler и status неоднократно возвращали `processing / wait`, `next_cursor=null`, `next_action=wait`. Отдельные чтения статуса сообщали `Target warming; resume book_ingest(status)`, без текущего archive/indexing поля. Последнее положительное archive receipt до warming — `verified`.
+- Физическая страница 181 была выдана и визуально прочитана. Она завершает рассуждение о происхождении cape names, начинает раздел о бухтах, сообщает counts 33 Baltic / 8 German / 11 translations и приводит один объект с вариантами `Borkupas / Alsmins Bucht / Alksnių įlanka`. Повторная stage-попытка страницы 181 была отклонена с `previous_packet_applying`; это не принятие страницы 181.
+- `profile()` подтвердил только service `regional_knowledge`; `indexing_status(document_id)` в активном tool profile вернул `tool_not_supported_in_profile`. Это ограничение доступного профиля, а не доказательство отсутствия или наличия векторов.
+- Внешняя библиографическая сверка указывает на издание 2005 года с ISBN 9955-18-036-6; каталоговое описание книги охватывает 430 лексем и 1 042 орфографических варианта. Эти сведения не заменяют проверку физического хвоста оригинала.
+
+#### 17.13.2. Граница вывода и безопасное продолжение
+
+- Durable TEXT/SEM apply для страницы 180 не подтверждён последним авторитетным status; handler admission не трактуется как Dataset Saved. Страница 181 визуально проверена, но её stage был явно отвергнут previous-packet guard и должен быть повторён неизменным только после разрешения предыдущего пакета.
+- Повторяемый `Target warming` показывает недоступность текущего target для завершения операции на момент наблюдения, но не локализует причину в renderer, BGE, PostgreSQL, controller/broker, transport, archive или Dataset persistence. Не считать его доказанным root cause.
+- Не создавать новый ingestion, не менять pending p180 payload и не продвигать cursor вслепую. Сверять exact ingestion status с интервалом 30–60 секунд; при снятии wait повторить тот же pending stage, если status этого требует, затем отправить ранее прочитанный p181 payload без изменения. Только после подтверждения — читать следующую страницу с authoritative cursor.
+- EOF, полный физический хвост/receipt, completed source research, zero SEM backlog и `state=finalized / next_action=done` не подтверждены. Finalize не вызывался. Slack не использовался.
