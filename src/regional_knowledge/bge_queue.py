@@ -246,8 +246,19 @@ class BgeQueue:
                 _LOG.warning('bge_run_expired run_id=%s provider_version=%s state=%s age_s=%.3f runtime_age_s=%.3f heartbeat_age_s=%.3f useful_age_s=%.3f',
                              run['id'],run['provider_version'],run['status'],now-run['started'],now-runtime_started(run),now-run['heartbeat'],now-run['useful'])
                 db.execute("update jobs set state='pending',run_id=null,claim=null,lease_until=null where run_id=? and state='claimed' and kind!='recovery_phase'",(run['id'],))
-                db.execute('update control set current_run=null where current_run=?',(run['id'],))
-                db.execute('update control set successor=null where successor=?',(run['id'],))
+                terminal=db.execute("SELECT 1 FROM bge_provider_terminal_receipts WHERE run_id=?",
+                    (run['id'],)).fetchone()
+                provider_execution_unknown=(run['launch_state'] in ('dispatching','dispatched')
+                    or run['provider_version'] is not None) and terminal is None
+                if provider_execution_unknown:
+                    # Local lease expiry is not a provider Stop receipt. Keep
+                    # the current/successor pointer so the exact version remains
+                    # owned, periodically observed, and fenced against relaunch.
+                    _LOG.warning('bge_provider_owner_retained run_id=%s provider_version=%s reason=terminal_receipt_missing',
+                        run['id'],run['provider_version'])
+                else:
+                    db.execute('update control set current_run=null where current_run=?',(run['id'],))
+                    db.execute('update control set successor=null where successor=?',(run['id'],))
         self._retire_recovery_jobs(db,now)
         db.execute("update jobs set state='pending',run_id=null,claim=null where state='claimed' and lease_until<=?",(now,))
         self._finalize_provider_terminal_pointers(db)
