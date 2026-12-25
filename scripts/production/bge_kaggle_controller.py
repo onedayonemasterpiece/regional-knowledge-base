@@ -83,6 +83,31 @@ def notebook_ref(run, state):
         raise ValueError('invalid stable BGE notebook slug')
     return os.environ['KAGGLE_USERNAME']+'/'+slug
 
+def compute_notebook_ref():
+    """Stable compute-only slug, distinct from the canonical writer notebook."""
+    owner=os.environ.get('KAGGLE_USERNAME','')
+    writer_slug=os.environ.get('RKB_BGE_KERNEL_SLUG','rkb-bge-m3-cpu')
+    if (not re.fullmatch(r'[A-Za-z0-9-]+',owner)
+            or not 5<=len(writer_slug)<=100
+            or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*',writer_slug)):
+        raise ValueError('valid Kaggle owner and writer slug required for compute worker')
+    slug=writer_slug+'-compute'
+    if len(slug)>100:raise ValueError('compute notebook slug exceeds Kaggle limit')
+    return owner+'/'+slug
+
+
+def ensure_compute_worker(queue,target_spec):
+    if target_spec is None:return None
+    return queue.reserve_compute(compute_notebook_ref())
+
+
+def maintain_worker_roles(queue,target_spec):
+    """Keep one canonical writer and provision the distinct compute-only peer."""
+    queue.retire_unattached_successor()
+    ensure_compute_worker(queue,target_spec)
+    return queue.maintenance(preallocate=False)
+
+
 def source_run_id(source):
     try:
         for node in ast.parse(source).body:
@@ -145,14 +170,17 @@ LEASE_TERMINAL_PROBE_SECONDS=30
 
 
 def lease_terminal_probe_due(queue, run, *, now=None):
-    if run['status']=='expired':return True
+    now=time.monotonic() if now is None else now
+    previous=_LEASE_TERMINAL_PROBED.get(run['id'])
+    if run['status']=='expired':
+        if previous is not None and now-previous<LEASE_TERMINAL_PROBE_SECONDS:return False
+        _LEASE_TERMINAL_PROBED[run['id']]=now
+        return True
     if run['status'] not in ('starting','ready','draining') or not (
             run['status'] in ('starting','draining') and not run.get('channel_active',1)
             and (run['status']=='draining' or run.get('connection_generation',0)>0 or run.get('provider_version'))
             or queue._run_expired(run,queue.clock())):
         return False
-    now=time.monotonic() if now is None else now
-    previous=_LEASE_TERMINAL_PROBED.get(run['id'])
     if previous is not None and now-previous<LEASE_TERMINAL_PROBE_SECONDS:return False
     _LEASE_TERMINAL_PROBED[run['id']]=now
     return True
@@ -172,7 +200,7 @@ def reconcile_provider_history(api, queue, *, limit=2, current_only=False):
         with queue.connect(write=False) as db:
             marks=','.join('?' for _ in owners)
             runs=[dict(r) for r in db.execute(
-                f"select rowid as _cursor,* from runs where id in ({marks}) and launch_state in ('dispatching','dispatched') limit ?",
+                f"select rowid as _cursor,* from runs where id in ({marks}) and launch_state in ('dispatching','dispatched') order by rowid desc limit ?",
                 (*owners,limit))] if owners else []
     else:runs=queue.provider_reconciliation_page(limit=limit)
     for run in runs:
@@ -311,7 +339,7 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
     while True:
         reconcile_provider_history(api,queue,current_only=True,limit=8)
         try:
-            runs=queue.maintenance(preallocate=os.getenv('RKB_BGE_PREQUEUE_SUCCESSOR')=='1')
+            runs=maintain_worker_roles(queue,target_spec)
         except Exception as error:
             retry=(isinstance(error,sqlite3.OperationalError)
                    and getattr(error,'sqlite_errorcode',None)==sqlite3.SQLITE_BUSY)
