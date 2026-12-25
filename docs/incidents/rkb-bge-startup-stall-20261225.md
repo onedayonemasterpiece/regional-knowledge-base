@@ -956,3 +956,27 @@ PR description на момент проверки был устаревшим и
 - `startup_status` for that shared reference returned `pending / runtime_termination_pending`, `eta_seconds=null`; health: notebook `draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `read_ready=false`, `reason=notebook_not_ready`. Later startup-status calls remained pending or failed internally.
 - `book_ingest(status)` for this exact ingestion also later failed internally; the last structured exact ingestion status before those internal errors was `processing / wait / Target warming`, `next_cursor=null`, `source_archive_status=null`. The startup ref is a general RKB runtime observation and is not proven to be the causal startup ref for this ingestion.
 - No new page was issued, no stage retried, no accepted page re-read, and no finalize attempted while warming. The corrected four-page packet is not yet submitted; p6–p9 remain only visually read, not durably accepted.
+
+
+### 17.17. Балтийские судьбы (2007) — ingestion blocked by target warming — 2026-12-25
+
+**Источник:** *Балтийские судьбы (2007)* (название и год переданы владельцем; библиографические поля оригинала отдельно не сверены).  
+**document_id:** `51b53443-a754-47db-84af-205723def2ca`  
+**ingestion_id:** `9719f91b-1c1f-4f22-a04d-457c410e9ff9`  
+**Task Launcher job:** `42e10618-74d1-4132-b13b-ef25b156d754`
+
+#### 17.17.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(command=status)` был выполнен первым для exact ingestion. Он вернул `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
+- Ещё две успешные структурированные проверки того же exact ingestion вернули те же значения. Это подтверждает повторяющийся `processing / wait / Target warming` на момент трёх ответов; текущая причина или подсистема не установлена.
+- Последующие вызовы `book_ingest(status)` и отдельного общего `startup_status` завершились внутренней ошибкой MCP без структурированного ответа. Их нельзя трактовать как подтверждение готовности, недоступности конкретного сервиса или изменения состояния ingestion.
+- Общий startup ref `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4` проверялся отдельно; он не был возвращён exact status этого ingestion и не является его собственным startup receipt. Внутренние ошибки при проверке ref не дают нового health-сигнала и не доказывают причинную связь с книгой.
+- Пока exact ingestion оставался в `wait`, в этой сессии не вызывались `book_pages`, `stage`, `validate` или `finalize`. Поэтому чтение/принятие новых страниц этой сессией не подтверждено. Сведения о ранее принятых TEXT/SEM страницах и `semantic_pending_pages` не были предоставлены ответами status и остаются неизвестными; `source_archive_status=null` не доказывает потерю оригинала.
+- Физический EOF/хвост, полный archive/page receipt, source research, нулевой SEM backlog и `state=finalized / next_action=done` не подтверждены. Новый ingestion не создавался; Slack не использовался.
+
+#### 17.17.2. Безопасное продолжение
+
+- Продолжать только exact `book_ingest(status)` для `9719f91b-1c1f-4f22-a04d-457c410e9ff9`, соблюдая интервал 30–60 секунд между успешными проверками. При `next_action=wait` не вызывать `book_pages`, `stage`, `validate` или `finalize`.
+- После получения структурированного ответа использовать только его authoritative `next_action` и cursor. Отдельно подтверждать TEXT и SEM для каждой страницы; при SEM backlog или `continue_pages` дочитывать только реально выданные страницы.
+- Перед finalize проверить physical EOF/tail, исходный archive/receipt, завершённое source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
+- Не связывать этот ingestion с общим startup ref без собственного receipt и не выводить root cause из повторяемого `Target warming` или внутренних ошибок MCP.
