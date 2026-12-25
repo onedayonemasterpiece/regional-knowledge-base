@@ -438,3 +438,11 @@ PR description на момент проверки был устаревшим и
 - Запрос cursor 41 для следующей страницы трижды завершился internal reader error без payload, включая batch_size=1; курсор не сдвигать и эту страницу не считать прочитанной.
 - SEM поиски по страницам 19–25 вернули подтверждённые source passages в режиме `bge_lexical`, `main_state=ready`, `prior_write_pending=false`. Это подтверждает доступность retrieval на проверенных отрывках, но не глобальный SEM backlog=0.
 - Последний авторитетный status: `processing / wait`, warnings пусты, archive verified. Из предупреждений ранее оставался `model_authored_research_pending`; следует разрешить его до finalize. Книга не finalized.
+
+
+### 17.3. Дополнительная проверка pending packet
+
+- После нескольких попыток replay stage для p42 ещё один `book_ingest(stage)` был отклонён как `status=invalid_query, reason=native_pending_payload_changed, error_class=domain`. Это означает, что handler не признал присланный payload идентичным текущему pending payload; точный ожидаемый digest/состав в status не раскрыт. Не продолжать слепые повторы с потенциально отличающимся содержимым.
+- Следующий status оставил то же `processing / wait`, `next_cursor=null`, `source_archive_status=verified`; финального apply receipt нет.
+- Read-only `fetch(page_start=42,page_end=42)` завершился `deadline_exceeded`; повторное чтение `book_pages(cursor=42,batch_size=1)` завершилось внутренней ошибкой. Поэтому ни TEXT/Saved, ни page-level SEM для p42 сейчас не подтверждены.
+- Следующий безопасный шаг — выяснить точный pending packet identity через существующий RKB operation/source-history path или дождаться авторитетного изменения status; не создавать другой пакет, не менять page ID/regions/chunks и не продвигаться к p43 до снятия wait.
