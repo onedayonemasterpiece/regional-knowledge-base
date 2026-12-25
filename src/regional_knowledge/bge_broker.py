@@ -40,10 +40,26 @@ def register_routes(mcp,queue):
                     else:
                         result={'status':await asyncio.to_thread(queue.complete,run_id,token,payload['job_id'],payload['claim'],payload['space'],payload['vectors'],payload.get('timings',{}))}
                     return JSONResponse(result,headers={'Cache-Control':'no-store'})
-                except StaleClaim:return JSONResponse({'error':'stale_claim'},status_code=409)
-                except StaleAttachment:return JSONResponse({'error':'stale_attachment'},status_code=409)
-                except RevokedRun:return JSONResponse({'error':'revoked_run'},status_code=403)
-                except PermissionError:return JSONResponse({'error':'invalid_or_stale_worker'},status_code=403)
+                except StaleClaim as error:
+                    if action=='activation':
+                        _LOG.warning('bge_broker_activation_rejected run_id=%s error_type=%s elapsed_ms=%.3f',
+                            run_id,type(error).__name__,(time.monotonic()-started)*1000)
+                    return JSONResponse({'error':'stale_claim'},status_code=409)
+                except StaleAttachment as error:
+                    if action=='activation':
+                        _LOG.warning('bge_broker_activation_rejected run_id=%s error_type=%s elapsed_ms=%.3f',
+                            run_id,type(error).__name__,(time.monotonic()-started)*1000)
+                    return JSONResponse({'error':'stale_attachment'},status_code=409)
+                except RevokedRun as error:
+                    if action=='activation':
+                        _LOG.warning('bge_broker_activation_rejected run_id=%s error_type=%s elapsed_ms=%.3f',
+                            run_id,type(error).__name__,(time.monotonic()-started)*1000)
+                    return JSONResponse({'error':'revoked_run'},status_code=403)
+                except PermissionError as error:
+                    if action=='activation':
+                        _LOG.warning('bge_broker_activation_rejected run_id=%s error_type=%s elapsed_ms=%.3f',
+                            run_id,type(error).__name__,(time.monotonic()-started)*1000)
+                    return JSONResponse({'error':'invalid_or_stale_worker'},status_code=403)
                 except (ValueError,KeyError,TypeError) as error:
                     if action=='activation':
                         _LOG.warning('bge_broker_activation_rejected run_id=%s error_type=%s elapsed_ms=%.3f',
