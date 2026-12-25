@@ -198,7 +198,7 @@ async def test_initialization_wait_does_not_kill_progressing_recovery(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_initialization_wait_expires_only_after_recovery_stops_progressing(caplog):
+async def test_initialization_wait_expires_only_after_recovery_stops_progressing(capsys):
     native=object.__new__(NativeSnapshotFactory)
     native.database=database();native.identity=('r','nonce','inc')
     worker=WorkerRecoveryPhases(factory=native,download=lambda *_:None,workspace=lambda *_:None)
@@ -210,11 +210,11 @@ async def test_initialization_wait_expires_only_after_recovery_stops_progressing
     assert not waiter.done()
     with pytest.raises(TimeoutError,match='native_recovery_initialization_no_progress'):
         await asyncio.wait_for(waiter,.2)
-    assert 'native_recovery_initialization_stalled' in caplog.text
+    assert 'native_recovery_initialization_stalled' in capsys.readouterr().out
 
 
 @pytest.mark.asyncio
-async def test_recovery_phase_logs_operation_progress_without_payload(caplog):
+async def test_recovery_phase_logs_operation_progress_without_payload(capsys):
     native=object.__new__(NativeSnapshotFactory)
     native.identity=('run-safe','nonce','inc')
     worker=WorkerRecoveryPhases(factory=native,download=lambda *_:None,workspace=lambda *_:None)
@@ -224,10 +224,11 @@ async def test_recovery_phase_logs_operation_progress_without_payload(caplog):
     result=await worker._execute_reported('apply',{'secret':'never-log'},'private-operation-key',
         ('run-safe','inc',1),{})
     assert result=={'status':'ok'}
-    assert 'native_recovery_phase_start' in caplog.text
-    assert 'native_recovery_phase_complete' in caplog.text
-    assert 'private-operation-key' not in caplog.text
-    assert 'never-log' not in caplog.text
+    output=capsys.readouterr().out
+    assert 'native_recovery_phase_start' in output
+    assert 'native_recovery_phase_complete' in output
+    assert 'private-operation-key' not in output
+    assert 'never-log' not in output
 
 
 @pytest.mark.asyncio
