@@ -1260,9 +1260,17 @@ class BgeQueue:
         pointers=db.execute('select current_run,successor from control where id=1').fetchone()
         for run_id in set(pointers):
             if run_id is None:continue
-            closed=db.execute("""select 1 from runs r where r.id=? and r.status='expired'""",
+            closed=db.execute("SELECT launch_state FROM runs WHERE id=? AND status='expired'",
                 (run_id,)).fetchone()
-            if not closed or pending(db,run_id):continue
+            if not closed:continue
+            if closed['launch_state'] in ('dispatching','dispatched'):
+                # Local expiry/lease loss cannot release a physical Kaggle
+                # execution. Keep its exact owner reachable until the sealed
+                # provider-terminal receipt is committed.
+                receipt=db.execute("SELECT 1 FROM bge_provider_terminal_receipts WHERE run_id=?",
+                    (run_id,)).fetchone()
+                if receipt is None:continue
+            if pending(db,run_id):continue
             claimed=db.execute("""select 1 from jobs where run_id=? and state='claimed'
                 and kind in ('source_command','recovery_phase') limit 1""",(run_id,)).fetchone()
             if claimed:continue
