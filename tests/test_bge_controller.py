@@ -285,7 +285,7 @@ def test_installed_rotation_refreshes_main_before_any_provider_claim(monkeypatch
 
 def assert_maintenance_log(caplog,tmp_path,*,retry):
     events=[json.loads(record.message) for record in caplog.records
-        if 'bge_controller_maintenance_failed' in record.message]
+        if 'bge_controller_queue_tick_failed' in record.message]
     assert len(events)==1
     event=events[0]
     assert event['error_type']=='OperationalError'
@@ -368,7 +368,7 @@ def test_maintenance_busy_rolls_back_before_next_tick(monkeypatch,tmp_path,caplo
 
 
 @pytest.mark.parametrize('code,name',[
-    (10,'SQLITE_IOERR'),(1,'SQLITE_ERROR'),(6,'SQLITE_LOCKED'),
+    (1,'SQLITE_ERROR'),(6,'SQLITE_LOCKED'),
     (517,'SQLITE_BUSY_SNAPSHOT'),(None,None),
 ])
 def test_maintenance_nonbusy_failure_is_logged_and_reraised(monkeypatch,tmp_path,caplog,code,name):
@@ -380,6 +380,50 @@ def test_maintenance_nonbusy_failure_is_logged_and_reraised(monkeypatch,tmp_path
     with pytest.raises(type(error)) as caught:module.main()
     assert caught.value is error
     assert_maintenance_log(caplog,tmp_path,retry=False)
+
+
+@pytest.mark.parametrize('stage',['provider_reconciliation','role_maintenance','provider_owner_read'])
+def test_controller_sqlite_ioerr_retries_whole_tick_without_restart_or_launch(
+        monkeypatch,tmp_path,caplog,stage):
+    import sqlite3
+    module,queue=maintenance_main_fixture(monkeypatch,tmp_path)
+    error=sqlite_failure(sqlite3.SQLITE_IOERR,'SQLITE_IOERR')
+    attempts=[]
+    if stage=='provider_reconciliation':
+        def fail_once(*args,**kwargs):
+            if not attempts:
+                attempts.append(True)
+                raise error
+        monkeypatch.setattr(module,'reconcile_provider_history',fail_once)
+    elif stage=='role_maintenance':
+        def fail_once(*args,**kwargs):
+            if not attempts:
+                attempts.append(True)
+                raise error
+            return []
+        monkeypatch.setattr(module,'maintain_worker_roles',fail_once)
+    else:
+        def fail_once():
+            if not attempts:
+                attempts.append(True)
+                raise error
+            return []
+        monkeypatch.setattr(queue,'provider_owned_run_ids',fail_once)
+
+    class StopLoop(BaseException):pass
+    sleeps=[]
+    def tick(seconds):
+        assert seconds==5
+        sleeps.append(seconds)
+        if len(sleeps)==2:raise StopLoop
+    monkeypatch.setattr(module.time,'sleep',tick)
+    with pytest.raises(StopLoop):module.main()
+    assert attempts==[True] and sleeps==[5,5]
+    event=assert_maintenance_log(caplog,tmp_path,retry=True)
+    assert event['stage']==stage
+    assert event['sqlite_errorcode']==sqlite3.SQLITE_IOERR
+    assert event['sqlite_errorname']=='SQLITE_IOERR'
+
 
 @pytest.mark.parametrize('status',['draining','starting'])
 def test_disconnected_attached_run_probes_before_lease_expiry_with_existing_rate_limit(status):
@@ -659,3 +703,43 @@ def test_parked_worker_preserves_current_attachment_and_unresolved_previous_writ
     assert q.activation_status(successor,token)['activate'] is False
     with q.connect(write=False) as db:
         assert tuple(db.execute('select current_run,successor from control').fetchone())==(current,successor)
+
+
+def test_activation_broker_returns_retryable_503_for_unexpected_queue_failure(caplog):
+    import asyncio
+    import sqlite3
+    from starlette.requests import Request
+    from regional_knowledge.bge_broker import register_routes
+    from regional_knowledge.bge_contract import SPACE
+
+    routes={}
+    class App:
+        def custom_route(self,path,methods):
+            assert methods==['POST']
+            return lambda handler:routes.setdefault(path,handler)
+    class Queue:
+        def activation_status(self,run_id,token):
+            assert (run_id,token)==('fixture-run','fixture-token')
+            error=sqlite3.OperationalError('PRIVATE sqlite path')
+            error.sqlite_errorcode=sqlite3.SQLITE_IOERR
+            error.sqlite_errorname='SQLITE_IOERR'
+            raise error
+
+    register_routes(App(),Queue())
+    body=json.dumps({'space':SPACE,'run_id':'fixture-run'}).encode()
+    scope={'type':'http','http_version':'1.1','method':'POST','scheme':'https',
+        'path':'/bge-worker/activation','raw_path':b'/bge-worker/activation',
+        'query_string':b'','headers':[(b'authorization',b'Bearer fixture-token'),
+            (b'content-length',str(len(body)).encode())],
+        'server':('fixture.invalid',443),'client':('127.0.0.1',12345)}
+    async def receive():
+        return {'type':'http.request','body':body,'more_body':False}
+    response=asyncio.run(routes['/bge-worker/activation'](Request(scope,receive)))
+    assert response.status_code==503
+    assert json.loads(response.body)=={'error':'activation_unavailable'}
+    messages=' '.join(record.message for record in caplog.records)
+    assert 'bge_broker_activation_failed' in messages
+    assert 'OperationalError' in messages
+    assert 'sqlite_errorcode=10' in messages
+    assert 'sqlite_errorname=SQLITE_IOERR' in messages
+    assert 'PRIVATE sqlite path' not in messages

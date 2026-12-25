@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from starlette.responses import JSONResponse
 from .bge_contract import SPACE,REVISION
@@ -68,8 +69,16 @@ def register_routes(mcp,queue):
                     return JSONResponse({'error':'invalid_worker_payload'},status_code=400)
                 except Exception as error:
                     if action!='activation':raise
-                    _LOG.warning('bge_broker_activation_failed run_id=%s error_type=%s elapsed_ms=%.3f',
-                        run_id,type(error).__name__,(time.monotonic()-started)*1000)
+                    sqlite_errorcode=getattr(error,'sqlite_errorcode',None)
+                    sqlite_errorname=getattr(error,'sqlite_errorname',None)
+                    if type(sqlite_errorcode) is not int:sqlite_errorcode=None
+                    if (type(sqlite_errorname) is not str
+                            or re.fullmatch(r'SQLITE_[A-Z0-9_]{1,48}',sqlite_errorname) is None):
+                        sqlite_errorname=None
+                    _LOG.warning('bge_broker_activation_failed run_id=%s error_type=%s '
+                        'sqlite_errorcode=%s sqlite_errorname=%s elapsed_ms=%.3f',
+                        run_id,type(error).__name__,sqlite_errorcode,sqlite_errorname,
+                        (time.monotonic()-started)*1000)
                     return JSONResponse({'error':'activation_unavailable'},status_code=503)
             return handler
         mcp.custom_route('/bge-worker/'+action,methods=['POST'])(endpoint(action))

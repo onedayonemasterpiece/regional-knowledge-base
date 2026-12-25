@@ -49,6 +49,21 @@ def provider_boundary_report(error, run_id, boundary, preparation_step):
     return facts
 
 
+def retryable_controller_queue_error(error):
+    """Retry a whole queue tick after SQLite contention or transient I/O failure.
+
+    BgeQueue.connect() rolls back and closes before propagating an OperationalError.
+    No provider launch/status action is performed until the next complete tick.
+    IOERR is retryable here: it is not evidence that a provider run terminated or
+    that its ownership reservation may be released.
+    """
+    if not isinstance(error,sqlite3.OperationalError):return False
+    code=getattr(error,'sqlite_errorcode',None)
+    if type(code) is not int:return False
+    return (code==sqlite3.SQLITE_BUSY
+        or (code & 0xff)==getattr(sqlite3,'SQLITE_IOERR',10))
+
+
 def provider_phase(status):
     phase=status.get('status') if isinstance(status,dict) else getattr(status,'status',None)
     return str(getattr(phase,'name',phase)).rsplit('.',1)[-1].upper()
@@ -362,21 +377,25 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
     probed={}
     dataset_probe_at=None;dataset_probe=None
     while True:
-        reconcile_provider_history(api,queue,current_only=True,limit=8)
+        queue_step='provider_reconciliation'
         try:
+            reconcile_provider_history(api,queue,current_only=True,limit=8)
+            queue_step='role_maintenance'
             runs=maintain_worker_roles(queue,target_spec)
+            queue_step='provider_owner_read'
+            owners=queue.provider_owned_run_ids()
         except Exception as error:
-            retry=(isinstance(error,sqlite3.OperationalError)
-                   and getattr(error,'sqlite_errorcode',None)==sqlite3.SQLITE_BUSY)
-            logging.error(json.dumps({'event':'bge_controller_maintenance_failed',
-                'error_type':type(error).__name__,'retry_next_tick':retry, **failure_facts(error)}))
+            retry=retryable_controller_queue_error(error)
+            logging.error(json.dumps({'event':'bge_controller_queue_tick_failed',
+                'stage':queue_step,'error_type':type(error).__name__,
+                'retry_next_tick':retry, **failure_facts(error)}))
             if retry:
-                # The queue transaction already rolled back/closed. Skip all
-                # launch processing and retry only on the existing loop cadence.
+                # Never turn SQLite I/O failure into a controller restart or
+                # infer terminal provider state. Skip all launch processing;
+                # retry the entire idempotent/read-first queue tick after 5s.
                 time.sleep(5)
                 continue
             raise
-        owners=queue.provider_owned_run_ids()
         for run in runs:
             if run['id'] not in owners:continue
             run_id=run['id'];ref=notebook_ref(run,state);slug=ref.rsplit('/',1)[-1]
