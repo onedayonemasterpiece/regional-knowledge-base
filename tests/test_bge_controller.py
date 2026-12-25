@@ -261,6 +261,26 @@ def sqlite_failure(code=None,name=None):
     if name is not None:error.sqlite_errorname=name
     return error
 
+@pytest.mark.parametrize('code,name,expected',[
+    (5,'SQLITE_BUSY',True),(517,'SQLITE_BUSY_SNAPSHOT',True),
+    (261,'SQLITE_BUSY_RECOVERY',True),(10,'SQLITE_IOERR',True),
+    (266,'SQLITE_IOERR_READ',True),(6,'SQLITE_LOCKED',False),
+    (262,'SQLITE_LOCKED_SHAREDCACHE',False),(13,'SQLITE_FULL',False),
+    (None,None,False),
+])
+def test_controller_retry_classifies_sqlite_primary_code(code,name,expected):
+    module=controller()
+    assert module.retryable_controller_queue_error(sqlite_failure(code,name)) is expected
+
+
+@pytest.mark.parametrize('failures,expected',[
+    (1,5),(2,10),(3,20),(4,40),(5,60),(6,60),(30,60),
+])
+def test_controller_queue_retry_delay_is_capped(failures,expected):
+    module=controller()
+    assert module.controller_queue_retry_delay(failures)==expected
+
+
 
 def test_installed_rotation_refreshes_main_before_any_provider_claim(monkeypatch,tmp_path):
     import sys
@@ -347,7 +367,7 @@ def test_maintenance_busy_rolls_back_before_next_tick(monkeypatch,tmp_path,caplo
         if not failed:
             failed.append(True)
             db.execute('UPDATE runs SET useful=-1 WHERE id=?',(run,))
-            raise sqlite_failure(sqlite3.SQLITE_BUSY,'SQLITE_BUSY')
+            raise sqlite_failure(517,'SQLITE_BUSY_SNAPSHOT')
         return expire(db,now)
     monkeypatch.setattr(queue,'_expire',fail_once)
     def owners():
@@ -369,7 +389,7 @@ def test_maintenance_busy_rolls_back_before_next_tick(monkeypatch,tmp_path,caplo
 
 @pytest.mark.parametrize('code,name',[
     (1,'SQLITE_ERROR'),(6,'SQLITE_LOCKED'),
-    (517,'SQLITE_BUSY_SNAPSHOT'),(None,None),
+    (262,'SQLITE_LOCKED_SHAREDCACHE'),(13,'SQLITE_FULL'),(None,None),
 ])
 def test_maintenance_nonbusy_failure_is_logged_and_reraised(monkeypatch,tmp_path,caplog,code,name):
     module,queue=maintenance_main_fixture(monkeypatch,tmp_path)
@@ -632,6 +652,7 @@ def test_standby_retries_transient_broker_failures_until_activation(monkeypatch,
     outcomes=[
         worker.urllib.error.URLError('synthetic broker outage'),
         worker.urllib.error.HTTPError('https://example.invalid',502,'bad gateway',{},io.BytesIO(b'gateway')),
+        worker.urllib.error.HTTPError('https://example.invalid',503,'service unavailable',{},io.BytesIO(b'unavailable')),
         {'activate':False,'reason':'predecessor_serving'},
         {'activate':False,'reason':'predecessor_serving'},
         {'activate':True},
@@ -649,15 +670,15 @@ def test_standby_retries_transient_broker_failures_until_activation(monkeypatch,
     monkeypatch.setattr(worker,'Path',lambda _:tmp_path/'summary.json')
     monkeypatch.setattr(worker,'run_wss_worker',lambda *a,**kw:None,raising=False)
     worker.main()
-    assert attempts==[30]*5
-    assert sleeps==[30]*4
+    assert attempts==[30]*6
+    assert sleeps==[30]*5
     output=capsys.readouterr().out
     events=[json.loads(line) for line in output.splitlines()]
-    assert [event['event'] for event in events].count('bge_standby_observation_failed')==2
+    assert [event['event'] for event in events].count('bge_standby_observation_failed')==3
     pending=[event for event in events if event['event']=='bge_standby_pending']
     assert len(pending)==2 and all(event['reason']=='predecessor_serving' for event in pending)
     activated=next(event for event in events if event['event']=='bge_standby_activated')
-    assert activated['attempt']==5 and activated['waited_seconds']==120
+    assert activated['attempt']==6 and activated['waited_seconds']==150
     assert 'bge_standby_timeout' not in output
 
 
