@@ -164,9 +164,10 @@ class WorkerRecoveryPhases:
         self._ready=asyncio.Event();self._progress=asyncio.Event()
         self._initialized=None;self._initialization_error=None;self.drill=None
         self._last_progress_at=time.monotonic()
-        # One recovery dispatch is bounded to 900s by its existing controller
-        # owner. Allow a small reconciliation margin, but never let a missing
-        # phase/owner keep the Kaggle process attached forever.
+        self._last_no_progress_log_at=0.0
+        # This is a diagnostic threshold only. A long restore or a blocked
+        # transfer must remain alive; the existing phase owner/reconciliation
+        # decides whether an operation can safely continue or must be retried.
         self.initialization_no_progress_seconds=16*60
         # Assigned only by the already prepared TargetRuntime. No uploaded
         # pathname, module bytes or resource reference enters this WSS phase.
@@ -202,13 +203,19 @@ class WorkerRecoveryPhases:
             raise SnapshotError('recovery_runtime_identity_changed')
         while not self._ready.is_set():
             self._progress.clear()
-            remaining=self.initialization_no_progress_seconds-(time.monotonic()-self._last_progress_at)
-            if remaining<=0:
-                print(encode(dict(event='native_recovery_initialization_stalled',
-                    run_id=run_id,stalled_seconds=round(time.monotonic()-self._last_progress_at,3))).decode(),flush=True)
-                raise TimeoutError('native_recovery_initialization_no_progress')
+            now=time.monotonic()
+            stalled=now-self._last_progress_at
+            remaining=self.initialization_no_progress_seconds-stalled
+            if (remaining<=0 and now-self._last_no_progress_log_at>=60):
+                print(encode(dict(event='native_recovery_initialization_waiting',
+                    run_id=run_id,stalled_seconds=round(stalled,3),
+                    note='diagnostic_only_no_cancellation')).decode(),flush=True)
+                self._last_no_progress_log_at=now
+            # Wake at the diagnostic threshold once, then every 30 seconds.
+            # No elapsed-time threshold cancels the waiter or native recovery.
+            timeout=min(30,max(0.01,remaining)) if remaining>0 else 30
             try:
-                await asyncio.wait_for(self._progress.wait(),timeout=min(30,remaining))
+                await asyncio.wait_for(self._progress.wait(),timeout=timeout)
             except asyncio.TimeoutError:
                 continue
         if self._initialization_error is not None:raise self._initialization_error
