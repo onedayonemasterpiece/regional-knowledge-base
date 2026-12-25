@@ -96,8 +96,24 @@ def compute_notebook_ref():
     return owner+'/'+slug
 
 
+def compute_peer_slot_available(queue):
+    """Do not exceed writer+helper when an old Kaggle execution is unproven."""
+    with queue.connect(write=False) as db:
+        control=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
+        if control['successor'] is not None:return False
+        current=control['current_run']
+        unresolved=db.execute("""
+            SELECT 1 FROM runs r
+            WHERE r.compute_only=0 AND r.id IS NOT ?
+              AND r.launch_state IN ('dispatching','dispatched')
+              AND NOT EXISTS(SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=r.id)
+            LIMIT 1
+        """,(current,)).fetchone()
+        return unresolved is None
+
+
 def ensure_compute_worker(queue,target_spec):
-    if target_spec is None:return None
+    if target_spec is None or not compute_peer_slot_available(queue):return None
     return queue.reserve_compute(compute_notebook_ref())
 
 
