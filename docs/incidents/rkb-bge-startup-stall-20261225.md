@@ -926,3 +926,10 @@ PR description на момент проверки был устаревшим и
 - Two further exact `book_ingest(status)` calls for ingestion `af045ddd-8557-481a-8a61-ccc3358127ba`, separated by the startup checks, returned the same `processing / Target warming / next_cursor=null / next_action=wait`, with `indexing=null` and `source_archive_status=null`.
 - No new book page stage or finalization was attempted during this interval. p326–329 remain the last positively accepted TEXT packet; p330–335 remain read-only visual review, not confirmed applied. SEM zero-backlog remains unproven.
 - This confirms persistent non-readiness in the exact startup reference and persistent target warming in the exact ingestion, but still does not establish a causal subsystem or root cause. Do not start a successor runtime or change the ingestion payload as a workaround. Continue the same 30–60 s status protocol; only resume pages when the exact ingestion returns a usable authoritative action/cursor.
+
+
+#### 17.16.3. Продолжение ожидания в той же сессии — 2026-12-25
+
+- После первоначальной записи 17.16.1 выполнены дополнительные read-only проверки exact ingestion с интервалами около 35 секунд. Все они вернули `processing / Target warming / next_action=wait / next_cursor=null`; последний контроль после дополнительной паузы также не изменил состояние.
+- Повторная проверка общего startup reference между этими опросами всё ещё возвращала `pending / runtime_termination_pending`, notebook `draining`, `read_ready=false`, provider version 474, connection generation 19. Это остаётся независимым health-наблюдением, не отдельным startup_ref этого ingestion.
+- На момент завершения этой сессии ни одна физическая страница не была выдана или stage-applied. Импорт остановлен на ожидании target; новый start, book_pages, stage и finalize не выполнялись.
