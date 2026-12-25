@@ -482,3 +482,24 @@ PR description на момент проверки был устаревшим и
 - Не создавать новый ingestion. До восстановления штатного target и выяснения исхода pending write не отправлять изменённый payload и не продвигаться к следующему cursor. Сначала получить авторитетный `book_ingest(status)` для того же ingestion и определить, завершена ли pending-команда; при `next_action=wait` допустим только точный replay исходного ожидающего payload согласно status, не его реконструкция/изменение.
 - После разрешения pending-состояния проверить, выданы ли принятые страницы через `book_pages`; только непринятые страницы читать и stage. Затем продолжить физический хвост, устранить `model_authored_research_pending`, проверить SEM backlog=0 и только после EOF выполнять finalize.
 - Архив исходника на последнем успешном status был `verified`; это не доказывает успешность отдельных page receipts или SEM. Slack не использовался.
+
+### 17.6. Statistisch-topographisches Adreß-Handbuch vom Reg.-Bez. Königsberg — 2026-12-25
+
+**document_id:** `20972fe7-65fb-4121-b8e7-d293d46afc26`  
+**ingestion_id:** `ce12c452-c692-4977-a295-f7482f112525`
+
+#### 17.6.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для точного ingestion подтвердил `state=staged`, `next_action=continue_pages`, `next_cursor=null`, `source_archive_status=verified`; сообщение: принятый пакет опубликован, чтение страниц продолжается.
+- Последовательно прочитаны физические страницы 0–9 (один фактически выданный лист на каждый запрос `book_pages(batch_size=4)`). Все десять ответов содержали `accepted_page` с уже зарегистрированными page/regions/chunks. Принятые страницы не переотправлялись на stage.
+- Среди проверенного содержимого: титульный лист физ. p4 — *Statistisch-topographisches Adreß-Handbuch vom Reg.-Bez. Königsberg*, Königsberg, 1857, «In Commission bei Wilhelm Koch»; p6 — редакционное предисловие, Königsberg im Januar 1857; p7 — таблица сокращений; p8–9 — начало главы I с описанием административных границ, 20 Kreis и рек/озёр. На p9 chunk с описанием прибрежных лагун продолжает фрагмент предыдущего листа с cross-page region refs.
+- Запрос физ. p10 (`book_pages(cursor="10", batch_size=4)`) завершился внутренней ошибкой инструмента без page payload. Последующие три вызова `book_ingest(status)` для того же ingestion также завершились внутренней ошибкой без авторитетного ответа.
+- Для p10 stage не отправлялся. Повторный ingestion не создавался. `finalize` не вызывался. После ошибки статус того же ingestion не удалось подтвердить.
+
+#### 17.6.2. Граница вывода и безопасное продолжение
+
+- `next_cursor=null` при `next_action=continue_pages` не трактуется как EOF: физические страницы 1–9 были получены запросами с явными физическими cursor; проверка хвоста источника не завершена.
+- `source_archive_status=verified` подтверждает архивный receipt на последнем успешном status, но не доказывает полноту чтения, отсутствие pending stage или нулевой SEM backlog.
+- Внутренние ошибки p10/status не локализуют дефект в reader, target runtime, BGE, PostgreSQL, controller, receipt resolution или Dataset persistence. Не считать текущий случай подтверждением того же root cause, что и предыдущие инциденты.
+- До продолжения получить авторитетный status для **того же** ingestion. Не перечитывать принятые страницы 0–9, не создавать новый ingestion, не отправлять изменённый пакет и не финализировать. После восстановления штатной выдачи продолжить с физ. p10 только при подтверждённом `continue_pages` и отсутствии pending write; затем отдельно подтвердить TEXT и SEM для новых страниц, физический EOF/хвост, research и только после этого finalize.
+
