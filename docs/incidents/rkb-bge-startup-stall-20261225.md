@@ -933,3 +933,10 @@ PR description на момент проверки был устаревшим и
 - После первоначальной записи 17.16.1 выполнены дополнительные read-only проверки exact ingestion с интервалами около 35 секунд. Все они вернули `processing / Target warming / next_action=wait / next_cursor=null`; последний контроль после дополнительной паузы также не изменил состояние.
 - Повторная проверка общего startup reference между этими опросами всё ещё возвращала `pending / runtime_termination_pending`, notebook `draining`, `read_ready=false`, provider version 474, connection generation 19. Это остаётся независимым health-наблюдением, не отдельным startup_ref этого ingestion.
 - На момент завершения этой сессии ни одна физическая страница не была выдана или stage-applied. Импорт остановлен на ожидании target; новый start, book_pages, stage и finalize не выполнялись.
+
+
+#### 17.10.9. Seventh startup check and latest book status — 2026-12-25
+
+- Seventh structured `startup_status` response for exact ref `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`: `pending/runtime_termination_pending`, provider v474, notebook `draining`, `launch_state=dispatched`, `connection_generation=19`, `read_ready=false`, heartbeat age 8.499 s.
+- Latest exact `book_ingest(status)` for ingestion `a4d881b1-72a1-40e5-a595-0d580b20c5f1`: `processing / Target warming / next_cursor=null / next_action=wait`, `indexing=null`, `source_archive_status=null`. The last positive archive value for this ingestion was `verified`.
+- No next page read, competing stage, new ingestion, or finalize was attempted. Continue same startup_ref/status route and accepted-page metadata re-read before correction retry; only `state=finalized / next_action=done` completes the import.
