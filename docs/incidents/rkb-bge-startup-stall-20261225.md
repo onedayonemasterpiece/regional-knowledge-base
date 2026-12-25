@@ -264,6 +264,38 @@ PR description на момент проверки был устаревшим и
 
 Следующий диагностический приоритет — получить точный base cursor/current accepted head и общий replay count, а для одного конкретного source vector request различить remote computed/cache и local fallback. Параллельно надо установить время/результат _upgrade_restored() в этом run, не меняя его поведение и не добавляя новый watchdog. Не считать текущие PR-изменения production доказательством: этот run выполнялся на старом deployed release.
 
+## 12. Сверка для независимого окна Slack — 2026-12-25, 11:06 UTC
+
+### 12.1. Фактическое состояние двух runs
+
+- #473 / run 39bdb595-4705-4dc5-960c-e57586ad1173 / provider v473: controller продолжал наблюдать RUNNING. MCP journal подтверждает WSS generation=2; между 11:03:52 и 11:04:20 UTC шесть read attempts закончили со status=ok и executed_branches=[lexical,dense]. Это реальный признак восстановленного поиска, не просто provider RUNNING.
+- Тот же run оставался подключённым к MCP как минимум до 11:06:16 UTC: generation=2 получил/отправил HEARTBEAT_ACK, а snapshot_status recovery operations получали accepted receipts. В доступной последней выборке не было target_warming. Выборка journal была truncated, поэтому точный момент READY/finish и полное число операций по ней не утверждать.
+- #474 / run 9c02574f-882f-4dad-9659-de589be80d9f / provider v474: controller продолжал видеть RUNNING, но в доступной MCP выборке по этому run нет recovery dispatch, WSS read, search или других операций. Controller ранее явно зарезервировал его как writer successor predecessor #473. Это parked successor, не compute-only worker.
+- Kaggle API read-only exact-version status v473/v474 возвращает Unauthenticated. Физический terminal/readback receipt недоступен; ни одну из этих сессий не отменяли и не объявляли terminal.
+
+### 12.2. Основная гипотеза и сильнейшая альтернатива
+
+**Основная гипотеза для idle v474:** он не завис внутри model/PG. Старый production controller выдал второй notebook как writer successor; worker выполняет unbounded wait_for_activation до WSS attach/model loading. Его запуск зависит от передачи роли после predecessor. Два HTTP 502 — transient broker observation failures, но они не объясняют саму длительную блокировку так хорошо, как ownership gate. Сильные факты: bge_successor_reserved(predecessor=#473), bge_dispatched(v474), dataset preflight ready, repeated provider RUNNING и полное отсутствие MCP activity для v474.
+
+**Сильнейшая альтернатива для 18m50s gap у #473:** после native_pg_restore_startup первый apply появился только около 10:54:41 UTC. Это ограничивает паузу post-start частью NativeSnapshotFactory._prepare(), но не доказывает конкретно SQL migrations. Задержка могла быть в Dataset signed GET, распаковке, pg_verifybackup, запуске/проверке PG или _upgrade_restored (pgvector/schema migration/probe). Старый production worker не логировал эти внутренние этапы достаточно подробно.
+
+Отдельная вторичная находка: production controller не смог автоматически перейти на новый main в pre-launch main_rotation; в логах есть deferred FileNotFoundError и RuntimeError. На момент проверки controller всё ещё исполнялся из старого release 62d9700…, а MCP — из release c8f6f28…. Следовательно, PR #969 не был production deployed и не мог изменить эти два runs.
+
+### 12.3. PR #969 — проверка именно актуальной головы
+
+- PR открыт и draft, 53 коммита, 21 файл, +737/-95. Актуальная ветка содержит поздние изменения прогресса скачивания/pg_verifybackup и broker activation.
+- CI на текущей голове: actual-metadata PASS; Python 3.12 и 3.13 пока QUEUED. Предыдущий прогон на более раннем SHA 06d841… завершился 9 failed / 4568 passed / 42 skipped; основные причины были bootstrap_timing_identity и provider terminal reconciliation. Эти падения нельзя приписывать текущей голове без нового CI.
+- Описание PR устарело относительно его последних коммитов: оно всё ещё обещает 10-minute standby timeout и 16-minute no-progress expiry. В текущем коде standby остаётся ожидающим predecessor; 16 минут — diagnostic-only порог с note=diagnostic_only_no_cancellation. Перед review описание должно соответствовать этому поведению.
+
+### 12.4. Минимальные проверки, различающие причины
+
+1. Для следующего нового run использовать уже добавленные в текущую голову PR метки одной временной шкалы: native_snapshot_download_start/response/progress/complete; pg_verifybackup stage start/complete; native_pg_restore_process_start/startup; native_recovery_phase_start/complete/failed по prepare/apply/finish. Вычислить exact длительность между метками. Это различит медленный download/unpack/PG verify от migrations/probe и replay, без новых сервисов.
+2. Для v474 смотреть broker activation start/result/reason по тому же run_id. Повторяющийся predecessor_serving / predecessor_terminal_receipt_pending при отсутствии ATTACH/WSS доказывает ownership wait; HTTP 502 сам по себе — только неуспешная попытка наблюдения.
+3. Для compute-helper проверить уже существующий ready_compute_slots и один source_vector_request: есть ли compute_only worker и появился ли source_vector_result outcome=computed/cache либо local encoder fallback. Сам факт SOURCE_VECTOR_RESULT в server log не доказывает, что вектор вычислил второй notebook.
+4. Не отменять v474 и не освобождать физический slot по локальному expiry: нужен точный provider terminal receipt или явная ручная/provider отмена. Kaggle status сейчас недоступен из-за Unauthenticated.
+
+Итог: idle #474 объясняется ролью successor существенно лучше, чем гипотезой model startup stall. Для #473 поиск фактически заработал на WSS generation 2; конкретный владелец прежнего 18m50s post-PG gap остаётся неустановленным, пока нет внутренних stage timings нового instrumented worker. PR #969 улучшает возможность различить этапы, но ещё не прошёл текущие pytest checks и не установлен.
+
 ---
 
 **Для следующего окна:** начни с этого документа; проверь, не обновился ли production status и PR #969; сохрани пользовательские новые логи в секции истории. Не повторяй старые выводы без проверки их источника. Не переписывай всю архитектуру и не начинай новую пачку кода, пока нет одной доказанной первопричины.
