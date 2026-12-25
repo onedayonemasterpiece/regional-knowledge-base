@@ -130,7 +130,8 @@ async def test_snapshot_download_ticket_uses_the_configured_900_second_window(de
         allowed_origins=base.allowed_origins,max_single_bytes=base.max_single_bytes,
         ttl_seconds=900,clock=lambda:100)
     digest=hashlib.sha256(raw).hexdigest()
-    ref=await issuer.issue_upload(binding,'slow-restore',size=len(raw),sha256=digest)
+    await issuer.issue_upload(binding,'slow-restore',size=len(raw),sha256=digest)
+    ref=await issuer.reconcile_upload(binding,'slow-restore',size=len(raw),sha256=digest)
     ticket=await issuer.issue_download(binding,'slow-restore-read',ref)
     assert ticket.expires_at==1000
     assert signs[-1][1]['Params']['IfMatch']==ref.native_version
