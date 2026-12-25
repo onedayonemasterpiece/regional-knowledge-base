@@ -365,6 +365,8 @@ class KaggleSourceBackend:
                     source=item.dependencies.source_revisions[0], passage_id=item.id,
                     text_offset=0, bibliography_offset=0))
             return item.id
+        def complete(item):
+            return item.continuation_complete or (item.text_form == 'complete' and item.source_continuation is None)
         if evidence:
             return EvidenceSearchOutput(evidence=[FetchOutput(id=fetch_id(item),
                 title=_evidence_title(item), text=item.text, url=locator(item),
@@ -373,7 +375,7 @@ class KaggleSourceBackend:
                     'text_form': item.text_form, 'continuation': item.continuation,
                     'source_continuation': item.source_continuation.model_dump(mode='json')
                         if item.source_continuation else None,
-                    'continuation_complete': item.continuation_complete,
+                    'continuation_complete': complete(item),
                     'next_id': passage_fetch_id(item.source_continuation)
                         if item.source_continuation and not item.continuation_complete else None,
                     'source_revisions': [source.model_dump() for source in item.dependencies.source_revisions],
@@ -385,7 +387,7 @@ class KaggleSourceBackend:
         def inline_result(item):
             next_id = (passage_fetch_id(item.source_continuation)
                 if item.source_continuation and not item.continuation_complete else None)
-            incomplete = next_id is not None or (item.text_form == 'excerpt' and not item.continuation_complete)
+            incomplete = not complete(item)
             return SearchResult(id=fetch_id(item), title=_evidence_title(item), url=locator(item),
                 text=item.text, incomplete=incomplete, next_id=next_id,
                 metadata={'citation': item.metadata.citation, 'locator': item.metadata.locator,

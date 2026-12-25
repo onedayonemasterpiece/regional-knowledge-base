@@ -305,6 +305,7 @@ contract; it does not claim whole-book text, page scans, private drafts,
 footnotes or illustration descriptors that this native vertical did not read.
 The next locator is removed when the result is terminal. Clients concatenate
 portions using offsets and follow `next_id` to recover all text/bibliography.
+`knowledge_search` and `search` both report `continuation_complete=true` for an entire inline passage and bibliography.
 
 The same `SourceReadGate` and final HTTP JSON issuance guard check exact reads.
 The gate requires the one requested passage and exact source dependency, the
