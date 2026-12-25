@@ -633,7 +633,10 @@ def test_first_allocated_parked_worker_serves_without_waiting_for_queued_current
     with q.connect(write=False) as db:
         assert tuple(db.execute('select current_run,successor from control').fetchone())==(winner,parked)
         assert db.execute('select count(*) from runs').fetchone()[0]==2
-    assert q.activation_status(current,current_token)=={'activate':current_started}
+    current_status=q.activation_status(current,current_token)
+    assert current_status['activate'] is current_started
+    if not current_started:
+        assert current_status['reason']=='predecessor_cold_start_pending'
     assert q.activation_status(successor,token)['activate'] is (not current_started)
 
 

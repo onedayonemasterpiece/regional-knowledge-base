@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 import hashlib
 import io
+import json
 from types import SimpleNamespace
 
 import pytest
