@@ -79,23 +79,33 @@ def _load_model(artifacts):
             return ResidentEncoder(encode,tokenizer,artifacts,artifacts.model_directory,_MODEL_LOAD_COUNT)
     return encode
 
+STANDBY_WAIT_SECONDS = 10 * 60
+
+
 def main(*, prepare_runtime=None, close_runtime=None, recovery_handler=None, snapshot_channel=None):
     config=RUN_CONFIG;started=time.monotonic();stop=threading.Event()
     if config.get('wait_for_activation'):
+        standby_started=time.monotonic()
         print(json.dumps({'event':'bge_standby_wait','run_id':config['run_id']}),flush=True)
         while True:
+            remaining=STANDBY_WAIT_SECONDS-(time.monotonic()-standby_started)
+            if remaining<=0:
+                print(json.dumps({'event':'bge_standby_timeout','run_id':config['run_id'],
+                    'waited_seconds':round(time.monotonic()-standby_started,3)}),flush=True)
+                raise RuntimeError('bge_standby_activation_timeout')
             request=urllib.request.Request(config['broker']+'/activation',
                 data=json.dumps({'run_id':config['run_id'],'space':SPACE}).encode(),
                 headers={'Authorization':'Bearer '+config['token'],'Content-Type':'application/json'},method='POST')
             try:
-                with urllib.request.urlopen(request,timeout=30) as response:
+                with urllib.request.urlopen(request,timeout=min(30,remaining)) as response:
                     if json.load(response).get('activate') is True:break
             except urllib.error.HTTPError as error:
                 if 400<=error.code<500 and error.code!=429:raise
                 print(json.dumps({'event':'bge_standby_observation_failed','http_status':error.code}),flush=True)
             except (TimeoutError,OSError) as error:
                 print(json.dumps({'event':'bge_standby_observation_failed','error_type':type(error).__name__}),flush=True)
-            time.sleep(30)
+            remaining=STANDBY_WAIT_SECONDS-(time.monotonic()-standby_started)
+            if remaining>0:time.sleep(min(30,remaining))
         print(json.dumps({'event':'bge_standby_activated','run_id':config['run_id']}),flush=True)
     if prepare_runtime is not None and config.get('transport') != 'wss':
         raise ValueError('resident preparation requires the existing WSS channel')
