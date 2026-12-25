@@ -102,6 +102,15 @@ def compute_peer_slot_available(queue):
         control=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
         if control['successor'] is not None:return False
         current=control['current_run']
+        current_unresolved=db.execute("""
+            SELECT 1 FROM runs r
+            WHERE r.id=? AND r.compute_only=0
+              AND r.status IN ('expired','failed')
+              AND r.launch_state IN ('dispatching','dispatched')
+              AND NOT EXISTS(SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=r.id)
+            LIMIT 1
+        """,(current,)).fetchone() if current is not None else None
+        if current_unresolved:return False
         unresolved=db.execute("""
             SELECT 1 FROM runs r
             WHERE r.compute_only=0 AND r.id IS NOT ?
