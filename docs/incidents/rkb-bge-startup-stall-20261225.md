@@ -586,3 +586,30 @@ PR description на момент проверки был устаревшим и
 - The physical p6 stage attempt returned `status=unavailable, reason=prior_write_pending, error_class=domain`; no acceptance receipt or cursor advancement was returned. Thus p6 is read and visually reviewed but not accepted. The last positive cursor remains 6 (p5's handler response); do not read p7 or claim p6 TEXT/SEM until the p6 stage is accepted.
 - The repeated `prior_write_pending` guard appears again after a successful status/cursor for the same source; earlier source code inspection shows this error is raised on unknown/pending scoped writer state or an unaccepted journal prefix before stage validation. This is a gate, not evidence that the submitted p6 content was rejected by page/SEM validation. Do not retry with a modified packet while a true pending write remains.
 - Continue with read-only status at the specified 30–60 second interval. Retry the same reviewed p6 interpretation only after an authoritative `continue_pages` / cursor 6 state and the writer guard clears. Preserve p5 and all earlier pages; do not create a new ingestion, skip to p7, finalize or assert SEM completion. Slack not used.
+
+
+### 17.10. Beiträge zur Kunde Preußens. Bd. 4: semantic correction blocked; target warming — 2026-12-25
+
+**Источник:** *Beiträge zur Kunde Preußens. Vierter Band* (1821).  
+**document_id:** `a4fcafd5-29e9-4127-9812-84217db5a07a`  
+**ingestion_id:** `a4d881b1-72a1-40e5-a595-0d580b20c5f1`  
+**Task Launcher job:** `27a61308-42c5-4410-a02b-6e28228a1e28`
+
+#### 17.10.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для exact ingestion успешно вернул `state=staged`, `next_action=continue_pages`, `next_cursor=468`, `source_archive_status=verified`; сообщение указывало `native_source_packet_input_invalid` для текущей фазы пакета и сохранность ранее принятых страниц.
+- `book_pages(cursor=468,batch_size=4)` фактически выдал одну визуальную страницу: физический индекс 468, печатная страница 453, page_id `23e89fab-8652-5363-9a5a-577f4a65e1d8`. Страница прочитана по выданному изображению; отдельный stage с пятью текстовыми фрагментами и source-grounded топонимами был принят с `state=staged`, `next_action=continue_pages`, archive `verified`.
+- Следующий status вернул `state=needs_review`, `next_cursor=381`, `next_action=continue_pages`, с прямым указанием исправить SEM-пакет для ранее принятой страницы через `accepted_page`, не меняя текст и identities.
+- `book_pages(cursor=381,batch_size=4)` выдал ранее принятый `accepted_page`: физический индекс 381, печатная страница 366, page_id `176857a6-5b55-5fc0-a568-6b050acee6bc`. В объекте сохранены три исходные области и три принятых chunk keys (`p366-c1`–`p366-c3`).
+- Несколько попыток корректирующего `book_ingest(stage)` для этой принятой страницы, с сохранением page_id, source image receipt, source_text, region keys и chunk keys и добавлением семантических ссылок на Ermeland/Westpreußen, вернули `prior_write_pending`; ни одна не вернула подтверждение принятия.
+- Поиск по документу для `Ossa-Fluß Gefälle Graudenz` успешно вернул полные фрагменты страницы 453, включая отдельный фрагмент таблицы; ответ содержал `prior_write_pending=false`, `main_state=ready`, `retrieval_mode=bge_lexical`. Это подтверждает доступность конкретных опубликованных фрагментов, но не нулевой SEM backlog для всего источника.
+- Позднее read-only `book_ingest(status)` завершился внутренней ошибкой без ответа handler; следующий успешный транспортный ответ handler вернул `status=unavailable`, `reason=target_warming`, `error_class=domain`. Дополнительные read-only запросы `profile` и поиска по странице 366 также завершились внутренней ошибкой. Эти ответы не дают нового авторитетного ingestion state.
+- `catalog(get)` и `indexing_status(document_id)` в текущем tool profile вернули `tool_not_supported_in_profile`; это ограничение текущего профиля, а не evidence отсутствия данных.
+- `source_archive_status=verified` — последнее подтверждённое состояние архива. EOF, нулевой SEM backlog и finalize не подтверждены. `finalize` не вызывался; новый ingestion не создавался.
+
+#### 17.10.2. Граница вывода и безопасное продолжение
+
+- `prior_write_pending`, внутренняя ошибка инструмента и `target_warming` не доказывают, что корректирующий пакет страницы 366 был применён или отвергнут по содержимому. Они не локализуют дефект в reader, BGE, PostgreSQL, controller, transport, receipt resolution или Dataset persistence и не устанавливают общий root cause с другими случаями.
+- Не создавать новый ingestion, не менять page identity/receipt/source_text/region keys/chunk keys, не переотправлять страницу 453 и не продвигаться к следующему cursor. После восстановления получить авторитетный status для того же ingestion.
+- Если status снова указывает на SEM correction страницы 366, получить/использовать её актуальный `accepted_page` и повторять тот же корректирующий пакет только после снятия writer guard; если статус указывает `wait`, соблюдать идентичность pending operation и интервал status 30–60 секунд.
+- После разрешения SEM correction продолжить только с cursor/next_action, возвращёнными status. До finalize отдельно подтвердить физический EOF/хвост, полный архив/receipt, source research и `semantic_pending_pages=0`. Только `state=finalized / next_action=done` завершает импорт. Slack не использовался.
