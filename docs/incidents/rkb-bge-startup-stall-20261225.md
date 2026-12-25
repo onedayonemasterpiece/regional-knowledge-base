@@ -918,3 +918,11 @@ PR description на момент проверки был устаревшим и
 #### 17.10.8. Accepted-page metadata must be refreshed before a correction retry
 
 - After restoration, before any new SEM correction, retrieve the full exact `accepted_page` for physical page 381 and preserve its original bounding boxes, `previous_physical_page_index`, and source-unit boundaries along with the already confirmed text/UUIDs. Prior correction attempts must not be used as evidence for geometry fields.
+
+
+#### 17.15.4. Repeated startup and ingestion status remain pending — 2026-12-25
+
+- After the import note above, two more `startup_status` calls using the exact same reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4` again returned `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`, `notebook.status=draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `read_ready=false`, `health.reason=notebook_not_ready`. Heartbeat ages were 13.565 s and 0.859 s; the changing heartbeat indicates renewed observations, not readiness.
+- Two further exact `book_ingest(status)` calls for ingestion `af045ddd-8557-481a-8a61-ccc3358127ba`, separated by the startup checks, returned the same `processing / Target warming / next_cursor=null / next_action=wait`, with `indexing=null` and `source_archive_status=null`.
+- No new book page stage or finalization was attempted during this interval. p326–329 remain the last positively accepted TEXT packet; p330–335 remain read-only visual review, not confirmed applied. SEM zero-backlog remains unproven.
+- This confirms persistent non-readiness in the exact startup reference and persistent target warming in the exact ingestion, but still does not establish a causal subsystem or root cause. Do not start a successor runtime or change the ingestion payload as a workaround. Continue the same 30–60 s status protocol; only resume pages when the exact ingestion returns a usable authoritative action/cursor.
