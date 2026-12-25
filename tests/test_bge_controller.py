@@ -108,16 +108,66 @@ def test_automatic_preallocation_repeats_after_successor_becomes_ready(tmp_path)
         assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==3
 
 
-@pytest.mark.parametrize('enabled',[False,True])
-def test_controller_wires_temporary_prequeue_policy(monkeypatch,tmp_path,enabled):
-    module,queue=maintenance_main_fixture(monkeypatch,tmp_path)
-    monkeypatch.setenv('RKB_BGE_PREQUEUE_SUCCESSOR','1' if enabled else '0')
-    class StopLoop(BaseException):pass
-    def maintenance(*,preallocate=False):
-        assert preallocate is enabled
-        raise StopLoop
-    monkeypatch.setattr(queue,'maintenance',maintenance)
-    with pytest.raises(StopLoop):module.main()
+def test_controller_uses_compute_peer_instead_of_writer_successor(monkeypatch,tmp_path):
+    from regional_knowledge.bge_queue import BgeQueue
+    module=controller()
+    monkeypatch.setenv('KAGGLE_USERNAME','fixture-owner')
+    monkeypatch.setenv('RKB_BGE_KERNEL_SLUG','rkb-bge-m3-cpu')
+    queue=BgeQueue(tmp_path/'compute-role.sqlite',clock=lambda:1000.)
+    writer_ref='fixture-owner/rkb-bge-m3-cpu'
+    current=queue.request_startup()['run_id']
+    token=queue.launch_claim(current,provider_ref=writer_ref)
+    nonce=queue.prepare_channel(current)
+    queue.launch_record(current,writer_ref,provider_version=470)
+    attachment=queue.attach_channel(current,token,nonce,'writer-incarnation')
+    generation=attachment['connection_generation']
+    queue.heartbeat(current,token,ready=True,connection_generation=generation)
+    parked=queue.reserve_successor()
+    parked_token=queue.launch_claim(parked,provider_ref=writer_ref)
+    queue.launch_record(parked,writer_ref,provider_version=471)
+
+    runs=module.maintain_worker_roles(queue,object())
+    helper_ref='fixture-owner/rkb-bge-m3-cpu-compute'
+    helper=next(row for row in runs if row['provider_ref']==helper_ref)
+    with queue.connect(write=False) as db:
+        pointers=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
+        parked_row=db.execute('SELECT status,launch_state FROM runs WHERE id=?',(parked,)).fetchone()
+        helper_row=db.execute('SELECT compute_only,status FROM runs WHERE id=?',(helper['id'],)).fetchone()
+    assert tuple(pointers)==(current,None)
+    assert tuple(parked_row)==('expired','dispatched')
+    assert tuple(helper_row)==(1,'starting')
+    assert helper['id'] in queue.provider_owned_run_ids()
+    assert parked in queue.provider_owned_run_ids()  # Still awaits exact provider terminal proof.
+    assert module.compute_notebook_ref()==helper_ref
+    assert module.maintain_worker_roles(queue,object())[-1]['id'] != ''  # Repeated maintenance remains valid.
+    with queue.connect(write=False) as db:
+        assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1 AND provider_ref=?",(helper_ref,)).fetchone()[0]==1
+        assert db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()[0]==current
+
+
+def test_controller_keeps_unknown_or_attached_successors_fenced(tmp_path):
+    from regional_knowledge.bge_queue import BgeQueue
+    queue=BgeQueue(tmp_path/'successor-fences.sqlite',clock=lambda:1000.)
+    writer_ref='owner/rkb-bge-m3-cpu'
+    current=queue.request_startup()['run_id']
+    token=queue.launch_claim(current,provider_ref=writer_ref)
+    nonce=queue.prepare_channel(current)
+    queue.launch_record(current,writer_ref,provider_version=7)
+    attachment=queue.attach_channel(current,token,nonce,'writer-incarnation')
+    queue.heartbeat(current,token,ready=True,connection_generation=attachment['connection_generation'])
+
+    unknown=queue.reserve_successor()
+    queue.launch_claim(unknown,provider_ref=writer_ref)  # Submission outcome is not known.
+    assert queue.retire_unattached_successor() is None
+    with queue.connect(write=False) as db:
+        assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
+
+    with queue.connect() as db:
+        db.execute("UPDATE runs SET launch_state='dispatched',provider_version=8 WHERE id=?",(unknown,))
+        db.execute("UPDATE runs SET connection_generation=1,channel_active=1 WHERE id=?",(unknown,))
+    assert queue.retire_unattached_successor() is None
+    with queue.connect(write=False) as db:
+        assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
 
 
 def test_preparation_failure_receipt_identifies_stage_without_secrets():
@@ -503,6 +553,28 @@ def test_allocated_standby_waits_before_wss_model_and_pg(tmp_path,monkeypatch):
     monkeypatch.setattr(worker,'run_wss_worker',lambda *a,**kw:calls.append('wss'),raising=False)
     worker.main()
     assert calls==['observe',('park',30),'observe',('park',30),'observe','wss']
+
+
+def test_standby_exits_after_bounded_activation_network_failure(monkeypatch,capsys):
+    spec=importlib.util.spec_from_file_location('offline_parked_worker',Path(__file__).parents[1]/'scripts/production/bge_kaggle_worker.py')
+    worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+    worker.RUN_CONFIG={'run_id':'offline-standby','token':'fixture','broker':'https://example.invalid/bge-worker',
+        'transport':'wss','wait_for_activation':True}
+    worker.STANDBY_WAIT_SECONDS=65
+    now=[0.];sleeps=[];attempts=[]
+    monkeypatch.setattr(worker.time,'monotonic',lambda:now[0])
+    def sleep(seconds):
+        sleeps.append(seconds);now[0]+=seconds
+    monkeypatch.setattr(worker.time,'sleep',sleep)
+    def unavailable(request,timeout):
+        attempts.append(timeout)
+        raise worker.urllib.error.URLError('synthetic broker outage')
+    monkeypatch.setattr(worker.urllib.request,'urlopen',unavailable)
+    with pytest.raises(RuntimeError,match='bge_standby_activation_timeout'):
+        worker.main()
+    assert attempts==[30,30,5]
+    assert sleeps==[30,30,5]
+    assert 'bge_standby_timeout' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('current_started',[False,True])
