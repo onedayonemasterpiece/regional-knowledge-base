@@ -283,7 +283,7 @@ class WorkerRecoveryPhases:
                         # Pre-ready restore failure must wake the initializer,
                         # never leave its existing 900s waiter stranded.
                         if frame['phase'] in ('prepare','apply') and self._initialized is None:
-                            self._initialization_error=error;self._ready.set()
+                            self._initialization_error=error;self._ready.set();self._note_progress()
                         raise
             bounded(value,MAX_PHASE_RESULT_BYTES)
             result={'phase':frame['phase'],'request_sha256':request,'value':value}
