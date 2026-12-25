@@ -1076,3 +1076,9 @@ PR description на момент проверки был устаревшим и
 - После записи 17.18.1 выполнены ещё два вызова `book_ingest(command=status)` с тем же точным ingestion_id `ec608610-de22-417c-baec-0cdbe6290454`. Оба завершились `The tool failed internally`, без структурированного RKB ответа.
 - Последний положительный authoritative state остаётся второй структурированный ответ: `processing / Target warming / next_cursor=null / next_action=wait`. Новые ошибки инструмента не подтверждают ни readiness, ни изменение ingestion state.
 - `book_pages`, `stage`, `validate` и `finalize` по-прежнему не вызывались; не создавать другой ingestion и не обходить ожидание через общий startup ref.
+
+
+#### 17.18.4. Subsequent structured status still reports target warming
+
+- После трёх внутренних ошибок status очередная успешная точная проверка ingestion `ec608610-de22-417c-baec-0cdbe6290454` снова вернула `processing / Target warming / next_cursor=null / next_action=wait`, `tail_refs=[]`, `indexing=null`, `source_archive_status=null`.
+- Это обновляет последний authoritative ответ, но не меняет блокирующее действие: cursor отсутствует, чтение/staging/finalize не разрешены. Статус архивного receipt и SEM backlog остаётся неизвестным.
