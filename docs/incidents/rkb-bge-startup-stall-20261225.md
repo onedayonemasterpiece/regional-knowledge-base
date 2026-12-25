@@ -974,6 +974,12 @@ PR description на момент проверки был устаревшим и
 - Пока exact ingestion оставался в `wait`, в этой сессии не вызывались `book_pages`, `stage`, `validate` или `finalize`. Поэтому чтение/принятие новых страниц этой сессией не подтверждено. Сведения о ранее принятых TEXT/SEM страницах и `semantic_pending_pages` не были предоставлены ответами status и остаются неизвестными; `source_archive_status=null` не доказывает потерю оригинала.
 - Физический EOF/хвост, полный archive/page receipt, source research, нулевой SEM backlog и `state=finalized / next_action=done` не подтверждены. Новый ingestion не создавался; Slack не использовался.
 
+#### 17.17.3. Отдельный общий startup receipt остаётся pending — 2026-12-25
+
+- Отдельный вызов `startup_status` для ранее известного общего ref `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4` вернул `pending / runtime_termination_pending`, `eta_seconds=null`, `notebook.status=draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=20`, `heartbeat_age_seconds=267.546`, `read_ready=false`, `reason=notebook_not_ready`.
+- Это более позднее отдельное наблюдение общего worker health, а не собственный startup receipt этого ingestion. Оно усиливает свидетельство текущей non-readiness общего runtime на момент проверки, но не устанавливает причину внутри controller/broker, Kaggle, BGE, PostgreSQL, transport или Dataset restore и не должно трактоваться как прямое доказательство причинности для конкретной книги.
+- Следующая exact `book_ingest(status)` для `9719f91b-1c1f-4f22-a04d-457c410e9ff9` снова вернула `processing / Target warming / next_cursor=null / next_action=wait`, `indexing=null`, `source_archive_status=null`. Страницы и stage по-прежнему не запрашивались; финализация невозможна до готовности target и SEM/EOF/archive proof.
+
 #### 17.17.2. Безопасное продолжение
 
 - Продолжать только exact `book_ingest(status)` для `9719f91b-1c1f-4f22-a04d-457c410e9ff9`, соблюдая интервал 30–60 секунд между успешными проверками. При `next_action=wait` не вызывать `book_pages`, `stage`, `validate` или `finalize`.
