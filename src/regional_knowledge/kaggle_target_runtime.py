@@ -417,7 +417,14 @@ class TargetRuntime:
         # model load. Reconnect never re-enters this factory or replaces the pool.
         reader_kwargs=self.database.connection()
         if self.recovery_worker is not None:
-            self.restored_database=await self.recovery_worker.wait_initialized(self.database,*identity)
+            # PG can be open while the controller is still replaying the
+            # accepted journal tail. Keep this explicit on the notebook log;
+            # WorkerRecoveryPhases emits one start/complete record per phase
+            # and fails after 16 minutes without phase progress, not after a
+            # fixed total restore duration.
+            from .kaggle_environment import bootstrap_stage
+            with bootstrap_stage(run_id,'native_pg_recovery_ready_wait'):
+                self.restored_database=await self.recovery_worker.wait_initialized(self.database,*identity)
             if not self._custom_probe:
                 self.probe=getattr(getattr(self.recovery_worker,'factory',None),'probe',self.probe)
         if self.restored_database is not None:
