@@ -19,6 +19,9 @@ MAX_PHASE_FRAME_BYTES = 4 * 1024 * 1024
 MAX_PHASE_RESULT_BYTES = 120 * 1024  # Reserve result envelope/claim identity bytes.
 from .original_intake import PHASES as ORIGINAL_PHASES
 from .kaggle_snapshot_drill import DRILL_PHASES
+_LOG=logging.getLogger(__name__)
+
+
 PHASES = frozenset({'capture','prepare','apply','finish','verify','source_history',
     'dataset_verify','snapshot_status','capture_upload','schema_bundle_stage','schema_migrate','read_handler_status','read_handler_stage','read_handler_activate','read_handler_rollback'})|ORIGINAL_PHASES|DRILL_PHASES
 
