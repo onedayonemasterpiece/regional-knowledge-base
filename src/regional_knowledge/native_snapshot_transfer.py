@@ -236,10 +236,10 @@ class NativeSnapshotTransfer:
                         while view:
                             view = view[os.write(fd, view):]
                         now=time.monotonic()
+                        if callable(on_progress):on_progress(used,ticket.size,now-started)
                         if (used-last_reported_bytes>=32*1024*1024 or now-last_reported_at>=30):
                             emit('native_snapshot_download_progress',
                                 bytes_per_second=round(used/max(now-started,0.001),1))
-                            if callable(on_progress):on_progress(used,ticket.size,now-started)
                             last_reported_bytes,last_reported_at=used,now
             actual_digest=digest.hexdigest()
             if used != ticket.size or actual_digest != ticket.sha256:
@@ -250,7 +250,6 @@ class NativeSnapshotTransfer:
             emit('native_snapshot_download_complete',
                 bytes_per_second=round(used/max(time.monotonic()-started,0.001),1),
                 digest_verified=True)
-            if callable(on_progress):on_progress(used,ticket.size,time.monotonic()-started)
             return path
         except SnapshotTransferError as error:
             code=(error.args[0] if len(error.args)==1 and type(error.args[0]) is str
