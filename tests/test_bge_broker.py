@@ -33,3 +33,31 @@ def test_worker_routes_bound_credentials_contract_and_payload(tmp_path):
         claimed=client.post('/bge-worker/claim',json={'run_id':run,'space':SPACE},headers=headers)
         assert claimed.status_code==200 and claimed.json()['job']['texts']==['authorized query']
         assert client.post('/bge-worker/execute',json=payload,headers=headers).status_code==404
+
+
+
+def test_activation_route_reports_why_successor_is_still_parked(tmp_path,caplog):
+    import logging
+    queue=BgeQueue(tmp_path/'parked.sqlite')
+    current=queue.request_startup()['run_id'];ref='owner/rkb-bge-m3-cpu'
+    current_token=queue.launch_claim(current,provider_ref=ref)
+    queue.launch_record(current,ref,provider_version=7)
+    queue.heartbeat(current,current_token,ready=True)
+    successor=queue.reserve_successor()
+    successor_token=queue.launch_claim(successor,provider_ref=ref)
+    queue.launch_record(successor,ref,provider_version=8)
+    class Registrar:
+        routes=[]
+        def custom_route(self,path,methods):
+            def register(handler):self.routes.append(Route(path,handler,methods=methods))
+            return register
+    registrar=Registrar();register_routes(registrar,queue)
+    caplog.set_level(logging.INFO,'regional_knowledge.bge_broker')
+    with TestClient(Starlette(routes=registrar.routes)) as client:
+        response=client.post('/bge-worker/activation',
+            json={'run_id':successor,'space':SPACE},
+            headers={'Authorization':'Bearer '+successor_token})
+    assert response.status_code==200
+    assert response.json()=={'activate':False,'reason':'predecessor_serving'}
+    assert any('bge_broker_activation' in record.message and successor in record.message
+        and 'reason=predecessor_serving' in record.message for record in caplog.records)
