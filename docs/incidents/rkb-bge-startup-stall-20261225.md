@@ -272,7 +272,6 @@ PR description на момент проверки был устаревшим и
 - Тот же run оставался подключённым к MCP как минимум до 11:06:16 UTC: generation=2 получил/отправил HEARTBEAT_ACK, а snapshot_status recovery operations получали accepted receipts. В доступной последней выборке не было target_warming. Выборка journal была truncated, поэтому точный момент READY/finish и полное число операций по ней не утверждать.
 - #474 / run 9c02574f-882f-4dad-9659-de589be80d9f / provider v474: controller продолжал видеть RUNNING, но в доступной MCP выборке по этому run нет recovery dispatch, WSS read, search или других операций. Controller ранее явно зарезервировал его как writer successor predecessor #473. Это parked successor, не compute-only worker.
 - Kaggle API read-only exact-version status v473/v474 возвращает Unauthenticated. Физический terminal/readback receipt недоступен; ни одну из этих сессий не отменяли и не объявляли terminal.
-
 ### 12.2. Основная гипотеза и сильнейшая альтернатива
 
 **Основная гипотеза для idle v474:** он не завис внутри model/PG. Старый production controller выдал второй notebook как writer successor; worker выполняет unbounded wait_for_activation до WSS attach/model loading. Его запуск зависит от передачи роли после predecessor. Два HTTP 502 — transient broker observation failures, но они не объясняют саму длительную блокировку так хорошо, как ownership gate. Сильные факты: bge_successor_reserved(predecessor=#473), bge_dispatched(v474), dataset preflight ready, repeated provider RUNNING и полное отсутствие MCP activity для v474.
@@ -544,3 +543,26 @@ PR description на момент проверки был устаревшим и
 - Эти ошибки не содержат ответа handler и не локализуют дефект в reader, target runtime, BGE, PostgreSQL, controller, transport или Dataset persistence. Не считать их доказательством `target_runtime_changed` либо конкретной первопричины.
 - До продолжения получить авторитетный `book_ingest(status)` для того же ingestion. Не угадывать cursor/document_id, не читать страницы без подтверждённого continuation state, не отправлять stage и не финализировать.
 - После восстановления status продолжить тот же ingestion по фактическому `next_action`, отдельно подтвердить TEXT и SEM для каждой страницы, физический EOF/хвост, полный архив/receipt, source research и нулевой SEM backlog до finalize.
+
+
+### 17.9. Калининградские альтернативы: смена target runtime во время публикации первого пакета — 2026-12-25
+
+**Источник:** *Калининградские альтернативы*; Telegram original: https://t.me/c/4368830579/2/548  
+**document_id:** `e532c5b2-1dc9-4cee-ace1-e528577dcb1d`  
+**ingestion_id:** `abcf6517-e7db-49c5-adaf-81163fb2bdba`
+
+#### 17.9.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для exact ingestion вернул `state=staged`, `next_action=continue_pages`, `next_cursor=null`, `source_archive_status=verified`; handler выдал `document_id` выше.
+- `book_pages(batch_size=4)` фактически вернул одну страницу — физическую p0, титульный лист, `page_id=92d683d7-fd18-51b1-9563-32ce741d0bac`, `next_cursor=1`, image receipt `8547820dff533c15848f3eb69b8d0555215f6a7fc4d5b5de0b559bbc0e6a8957`. Изображение было визуально прочитано: «Г.М. Федоров, Ю.М. Зверев», «КАЛИНИНГРАДСКИЕ / АЛЬТЕРНАТИВЫ», «Калининград», «1995».
+- Один bounded stage этого титульного листа был принят handler-ом. Ответ: `state=processing`, `next_action=continue_pages`, `next_cursor=1`, `source_archive_status=verified`; сообщение предупреждало, что принятие stage ещё не означает Dataset Saved.
+- Следующий авторитетный status для exact ingestion вернул `state=processing`, `next_action=wait`, `next_cursor=null`, сообщение `Exact native command pending apply and durable outcome; resume same operation`, archive `verified`.
+- Позднее повторное read-only `book_ingest(status)` завершилось на уровне инструмента ошибкой `status=unavailable, reason=target_runtime_changed, error_class=domain`; структурированного ответа handler нет. Вызов не подтверждает ни применение, ни отклонение pending stage.
+- Для этой книги не подтверждены TEXT/Saved, SEM completion/backlog, EOF, source-research completion или finalize. Новая страница после p0 не запрашивалась; изменённый payload и повторный stage не отправлялись; `finalize` не вызывался.
+
+#### 17.9.2. Граница вывода и безопасное продолжение
+
+- Это ещё одно наблюдение `target_runtime_changed` на отдельном exact ingestion. Оно не локализует причину в reader, BGE worker, PostgreSQL snapshot restore, Dataset persistence, receipt resolution, controller/broker или GitHub deployment и не доказывает общий root cause с другими случаями.
+- Успешный page receipt и принятый stage request не заменяют durable TEXT/SEM receipt. `source_archive_status=verified` относится к архиву оригинала и не доказывает page-level apply или нулевой SEM backlog.
+- Не создавать новый ingestion, не перечитывать/переотправлять p0 и не реконструировать/менять pending payload. Не запрашивать p1 и не вызывать finalize, пока для этого же ingestion не получен авторитетный status, разрешающий `continue_pages` или иной конкретный `next_action`.
+- После восстановления status сначала разрешить судьбу pending native command; затем продолжить только с подтверждённого cursor, сверяя TEXT и SEM отдельно. Перед finalize подтвердить физический EOF/хвост, полный архивный receipt, завершённый source research и `semantic_pending_pages=0`. Только `state=finalized / next_action=done` завершает импорт. Slack не использовался.
