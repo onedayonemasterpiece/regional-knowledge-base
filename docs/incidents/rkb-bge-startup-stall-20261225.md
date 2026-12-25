@@ -799,3 +799,11 @@ PR description на момент проверки был устаревшим и
 - `startup_status` for that same ref returned `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`, `notebook.status=draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=18`, `heartbeat_age_seconds=12.295`, `read_ready=false`, `health.reason=notebook_not_ready`.
 - Two further read-only polls for the same startup ref failed internally without a structured handler response. No new startup was requested; the exact startup ref remains unchanged.
 - These health signals establish only the current startup-status response. They do not prove a specific root cause or the state of the earlier p7 native stage. Continue polling the same startup ref; after ready, repeat the exact search arguments, then reconcile the exact ingestion via `book_ingest(status)` before staging p8.
+
+
+#### 17.10.6. Captured cold-start reference; startup status tool failed internally — 2026-12-25
+
+- `book_find(query="Beiträge zur Kunde Preußens Bd. 4 1821", view="catalog")` failed with structured backend detail `status=unavailable`, `reason=target_warming`, read trace `7032dc619b6b43a7847ce429616e4475`, attempt `a064f6b96f0b47b4a6fd0e2344d18b59`, and exact startup reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`.
+- The returned `startup_ref` length is 51, matching the documented `startup_status` argument contract.
+- Two calls to `startup_status` with that exact ref failed internally without a structured status. No `ready`, `pending`, or `unavailable` response was obtained. No retry used a different ref.
+- Next: retry `startup_status` for the same ref after the client/tool error interval; then repeat the exact original catalog lookup only if status returns ready. Continue to treat the ingestion as pending and do not read cursor 469 or stage while the previous writer packet is in flight.
