@@ -1038,3 +1038,10 @@ PR description на момент проверки был устаревшим и
 - Не связывать этот ingestion с общим startup reference без receipt, возвращённого именно для него; повторный `The tool failed internally` не заменяет authoritative status.
 - После выхода из wait использовать тот же ingestion и только выданные RKB cursor/action и страницы; отдельно подтверждать TEXT и SEM для каждой реально прочитанной страницы.
 - Перед finalize проверить физический EOF/хвост, полный исходный archive/page receipt, source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
+
+
+#### 17.14.2. Shared runtime provider changed to v476, still not read-ready — 2026-12-25
+
+- A later `startup_status` call for the exact shared reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4` returned `pending / target_warming`, `eta_seconds=1320` (~22 minutes, explicitly an estimate based on prior successful launches), notebook `status=starting`, `launch_state=dispatched`, `provider_version=476`, `connection_generation=0`, `heartbeat_age_seconds=37.844`, `read_ready=false`, `reason=notebook_not_ready`.
+- An immediate second startup_status call in the same turn failed internally. The new provider version and starting state are observations only; they do not prove this ingestion has recovered or that the shared startup ref is the causal owner of its wait.
+- No import page was staged or cursor advanced in response to this runtime observation. Continue with the same startup reference and the exact ingestion's authoritative status after the normal wait interval; proceed only when the ingestion itself returns a usable `continue_pages`/cursor.
