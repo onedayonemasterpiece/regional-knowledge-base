@@ -883,3 +883,26 @@ PR description на момент проверки был устаревшим и
 - Продолжать `book_ingest(status)` только для `dc2e8952-f55d-45dd-8f0f-22b95577161e` с интервалом 30–60 секунд. Пока `next_action=wait`, не вызывать `book_pages`, `stage` или `finalize`.
 - После выхода из wait использовать только выданные RKB cursor/action и страницы, действительно возвращённые renderer. Сохранять тот же ingestion; отдельно подтверждать TEXT и SEM для каждой принятой страницы.
 - Перед finalize проверить физический EOF/хвост, archive/receipt, source research и нулевой SEM backlog. Завершение — только `state=finalized / next_action=done`. Slack не использовался.
+
+
+### 17.16. Женщины Пруссии — fresh ingestion blocked by target warming — 2026-12-25
+
+**Источник:** *Женщины Пруссии* (внешняя библиографическая сверка: Л. Довыденко; Калининград, 2004; музейный каталог указывает 108 с.).
+**document_id:** `6ae603b4-78b1-462a-a8e4-448397690861`  
+**ingestion_id:** `0235596b-b798-4f0c-ba95-77cf33f0526d`  
+**Task Launcher job:** `252cf6a0-bc8d-4e39-95e9-9eae9dbacb8e`
+
+#### 17.16.1. Подтверждённые наблюдения
+
+- Первый и три последующих вызова `book_ingest(command=status)` для этого exact ingestion вернули `state=processing`, сообщение `Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `indexing=null`, `source_archive_status=null`. Новое чтение страниц и stage не выполнялись; новый ingestion/start не создавался.
+- Отдельная проверка ранее зарегистрированного startup reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4` вернула `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`; health: notebook `draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `read_ready=false`, `health.reason=notebook_not_ready`, heartbeat age 0.866 s. Это наблюдение общей startup reference; оно не доказывает отдельную причинную связь с этим ingestion и не локализует root cause.
+- Внешняя библиографическая сверка по каталогу музейного фонда указывает на Л. Довыденко, 2004 год и 108 страниц. Это не заменяет титульный лист/импринт выданного оригинала и не подтверждает полноту source archive.
+- Ни один `book_pages` или `stage` для данного ingestion ещё не вызван: принятых TEXT/SEM страниц нет по наблюдениям этой сессии. EOF/хвост, полный archive/page receipt, нулевой SEM backlog и finalize не подтверждены.
+
+#### 17.16.2. Безопасное продолжение
+
+- Продолжать сверку exact `book_ingest(status)` с интервалом 30–60 секунд; отдельно использовать только указанный startup reference, пока он остаётся актуальным для этого startup. Не вызывать `book_pages`, `stage` или `finalize` при `next_action=wait`.
+- После выхода из wait использовать только authoritative `next_action/next_cursor`, не создавать новый ingestion. Проверять TEXT и SEM отдельно на каждой прочитанной странице; перед finalize подтвердить физический EOF/хвост, полный исходный архив/receipt, source research и нулевой SEM backlog.
+- Повторяемый `Target warming` подтверждает недоступность target на момент этих наблюдений, но не устанавливает причину внутри renderer, BGE, PostgreSQL, controller/broker, transport, archive или Dataset persistence. Slack не использовался.
+
+**Внешняя библиографическая ссылка:** https://www.sinref.ru/000_uchebniki/02700kultura/993_Katalog_muzei_fond_muzei_7/031.htm
