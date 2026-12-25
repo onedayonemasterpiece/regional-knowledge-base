@@ -12,9 +12,12 @@ from .native_snapshot_transfer import SnapshotTicket
 
 
 class DatasetSnapshotTicketIssuer:
-    def __init__(self, queue, publisher, *, current, writer_guard, clock=time.time):
+    def __init__(self, queue, publisher, *, current, writer_guard, ttl_seconds=600, clock=time.time):
+        if type(ttl_seconds) is not int or not 1<=ttl_seconds<=900:
+            raise ValueError('explicit bounded Dataset ticket lifetime required')
         self.queue, self.publisher = queue, publisher
         self.current, self.guard, self.clock = current, writer_guard, clock
+        self.ttl_seconds=ttl_seconds
         with queue.connect() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS rkb_dataset_blob_upload(
                 operation_ref TEXT PRIMARY KEY, binding TEXT NOT NULL,
@@ -53,7 +56,7 @@ class DatasetSnapshotTicketIssuer:
                     grant = DatasetUpload(**json.loads(row['grant_json']))
                     expires = row['expires']
                 else:
-                    expires = self.clock() + 600
+                    expires = self.clock() + self.ttl_seconds
                     db.execute('INSERT INTO rkb_dataset_blob_upload VALUES(?,?,?,?,?,?,?,?)',
                         (ref, owner, name, size, sha256, 'reserving', None, expires))
             if row is None:
@@ -128,4 +131,4 @@ class DatasetSnapshotTicketIssuer:
                 checkpoint.archive,version=version)
             if not self.current(binding):raise DatasetPublicationError('dataset_capture_writer_changed')
             return SnapshotTicket('GET',hashlib.sha256(operation_key.encode()).hexdigest(),ref.key,
-                ref.size,ref.sha256,self.clock()+600,url,(('If-Match',etag),))
+                ref.size,ref.sha256,self.clock()+self.ttl_seconds,url,(('If-Match',etag),))
