@@ -861,3 +861,25 @@ PR description на момент проверки был устаревшим и
 - На момент этого обновления: физический EOF/хвост не проверен; archive status сейчас null (последний положительный receipt — verified на принятом пакете p326–329); source research остаётся неполным; SEM backlog unknown; `validate`/`finalize` не вызывались; `state=finalized / next_action=done` не получены. Не объявлять книгу завершённой.
 
 **Следующий безопасный шаг:** продолжать exact `book_ingest(status)` с интервалом 30–60 секунд. Только после выхода из `wait` использовать актуальный cursor/action, reconciliate pending writer и stage следующий пакет, начиная с p330. Затем отдельно подтвердить SEM каждой страницы, выполнить metadata catalog update и завершить проверку EOF/archive/research до finalize. Slack не использовался.
+
+
+### 17.16. Schulwesen in Königsberg — fresh ingestion blocked by target warming — 2026-12-25
+
+**Источник:** *Schulwesen in Königsberg*.  
+**document_id:** `c9b6953c-a66b-41df-aaf3-06b5410d0399`  
+**ingestion_id:** `dc2e8952-f55d-45dd-8f0f-22b95577161e`  
+**Task Launcher job:** `1baf59c5-cde4-4ee1-9e84-9fd8ce3bdd24`
+
+#### 17.16.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для exact ingestion был вызван первым. Он вернул `state=processing`, сообщение `Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, пустые warnings, `indexing=null`, `source_archive_status=null`. Exact response не содержал `startup_ref`.
+- Несколько последующих status-проверок того же ingestion с интервалами около 35 секунд вернули тот же `processing / wait / Target warming`; cursor не появился. Новый ingestion не создавался. `book_pages`, `stage`, `validate` и `finalize` в этой сессии не вызывались; физические страницы ещё не выдавались и не проверялись.
+- Отдельная read-only проверка ранее известного общего startup reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4` вернула `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`; health: notebook `draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `heartbeat_age_seconds=1.531`, `read_ready=false`, `reason=notebook_not_ready`.
+- Этот startup reference является отдельным общим runtime наблюдением: exact status данного ingestion не вернул его как собственный `startup_ref`. Не приписывать этому ingestion причинную связь с draining общего runtime и не объявлять root cause.
+- По этой сессии нет подтверждения принятых TEXT/SEM страниц; SEM backlog остаётся неизвестным, а не нулевым. `source_archive_status=null` не доказывает потерю или повреждение оригинала. EOF/хвост, полный archive/page receipt, source research, нулевой SEM backlog и finalized state не проверены.
+
+#### 17.16.2. Безопасное продолжение
+
+- Продолжать `book_ingest(status)` только для `dc2e8952-f55d-45dd-8f0f-22b95577161e` с интервалом 30–60 секунд. Пока `next_action=wait`, не вызывать `book_pages`, `stage` или `finalize`.
+- После выхода из wait использовать только выданные RKB cursor/action и страницы, действительно возвращённые renderer. Сохранять тот же ingestion; отдельно подтверждать TEXT и SEM для каждой принятой страницы.
+- Перед finalize проверить физический EOF/хвост, archive/receipt, source research и нулевой SEM backlog. Завершение — только `state=finalized / next_action=done`. Slack не использовался.
