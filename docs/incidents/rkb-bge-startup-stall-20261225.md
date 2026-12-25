@@ -1137,3 +1137,9 @@ PR description на момент проверки был устаревшим и
 
 - Восьмая точная проверка ingestion `7c718f03-75c0-4b44-ac29-4918ded1b349` снова вернула `processing / Target warming / next_cursor=null / next_action=wait`, `tail_refs=[]`, `indexing=null`, `source_archive_status=null`. Наиболее позднее authoritative состояние в этом окне не изменилось.
 - В сумме зафиксировано восемь структурированных status-ответов с одинаковым ожиданием. Не читать страницы, не отправлять stage, не валидировать и не финализировать, пока RKB не выдаст другое authoritative действие.
+
+#### 17.19.3. Дополнительные exact status-проверки — 2026-12-25
+
+- После записи 17.19.1 выполнены три дополнительные успешные проверки `book_ingest(status)` для того же ingestion с выдержанными интервалами не менее 30 секунд. Все три снова вернули `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
+- Между этими успешными ответами один дополнительный вызов status завершился внутренней ошибкой MCP без структурированного ответа. Эта ошибка не меняет последний авторитетный статус.
+- Значит, последнее подтверждённое состояние остаётся `processing / Target warming / wait`. Пока оно не сменилось, `book_pages`, `stage`, `validate` и `finalize` не выполнялись. Импорт книги всё ещё не завершён; EOF/archive proof, SEM backlog=0 и `finalized / done` не подтверждены.
