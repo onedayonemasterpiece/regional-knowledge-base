@@ -48,13 +48,13 @@ def test_ready_writer_can_prequeue_one_successor_without_activating_it(tmp_path)
     with q.connect(write=False) as db:
         assert tuple(db.execute('SELECT current_run,successor FROM control').fetchone())==(run,new)
         assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]=='draining'
-    assert q.activation_status(new,next_token)['activate'] is False
+    assert q.activation_status(new,next_token)=={'activate':False,'reason':'predecessor_draining'}
     # Local pointer loss is not native termination proof.
     with q.connect() as db:
         db.execute("UPDATE runs SET status='expired' WHERE id=?",(run,))
         db.execute('UPDATE control SET current_run=NULL')
     q.maintenance()
-    assert q.activation_status(new,next_token)['activate'] is False
+    assert q.activation_status(new,next_token)=={'activate':False,'reason':'predecessor_terminal_receipt_pending'}
     from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof, _SNAPSHOT, _OBSERVED
     with q.connect(write=False) as db:old=dict(db.execute('SELECT * FROM runs WHERE id=?',(run,)).fetchone())
     now[0]+=1
@@ -607,13 +607,14 @@ def test_standby_retries_transient_broker_failures_until_activation(monkeypatch,
     worker.main()
     assert attempts==[30]*5
     assert sleeps==[30]*4
-    events=[json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    output=capsys.readouterr().out
+    events=[json.loads(line) for line in output.splitlines()]
     assert [event['event'] for event in events].count('bge_standby_observation_failed')==2
     pending=[event for event in events if event['event']=='bge_standby_pending']
     assert len(pending)==2 and all(event['reason']=='predecessor_serving' for event in pending)
     activated=next(event for event in events if event['event']=='bge_standby_activated')
     assert activated['attempt']==5 and activated['waited_seconds']==120
-    assert 'bge_standby_timeout' not in capsys.readouterr().out
+    assert 'bge_standby_timeout' not in output
 
 
 @pytest.mark.parametrize('current_started',[False,True])
