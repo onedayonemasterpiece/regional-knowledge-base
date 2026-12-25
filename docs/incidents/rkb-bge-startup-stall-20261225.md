@@ -457,3 +457,28 @@ PR description на момент проверки был устаревшим и
 - Неизвестная причина packet validator не локализована. Не приписывать её BGE/PG/receipt без диагностического доказательства. Не повторять изменяющиеся payload-варианты поверх writer guard; следующий оператор должен сначала установить точный pending-write state / получить диагностику native packet validator, затем повторно stage только p43 по тому же page identity.
 - На ingestion остаётся прежняя SEM-диагностика p41 `missing_chunk_coverage` для `p41_view_continuation`; предыдущие SEM-only попытки не подтвердили её снятие. p14 также ранее имела нестабильный page-level reader; её SEM-review нужно окончательно подтвердить перед finalize.
 - EOF/полный хвост источника, zero SEM backlog и `state=finalized / next_action=done` не подтверждены.
+
+### 17.5. Die Prußen: смена target runtime во время продолжения импорта — 2026-12-25
+
+**Источник:** *Die Prußen. Die alten Bewohner Ostpreußens* (цифровая редакция с титульным листом Landsmannschaft Ostpreußen, Abteilung Kultur, 2008).  
+**document_id:** `5274a3a3-b2ea-4660-98fe-4187330d1f7f`  
+**ingestion_id:** `f648774a-ff4e-44e7-889b-f53e9b049fc0`
+
+#### 17.5.1. Подтверждённое состояние
+
+- Первый авторитетный `book_ingest(status)` для этого exact ingestion вернул `state=staged`, `next_action=continue_pages`, `next_cursor=27`, `source_archive_status=verified`, `warnings=[model_authored_research_pending]`. Новый ingestion не создавался.
+- Reader выдал физические страницы 27–29 (печатные 29–31); каждая страница была визуально сверена с выданным изображением. Идентификаторы и issued receipts:
+  - p27 / printed 29: page_id `795dcf78-8309-591d-b50e-6646227556f7`, receipt `81843dbdb41611f0f81a855b14edb94ed995494d2cf63e82e47ac0618ee0c3dc`;
+  - p28 / printed 30: page_id `573f6f99-14a0-57c7-ba77-c22ac4160b8e`, receipt `f245545393ae0ce5e2b7c599be13345b771edb26bdc30070ab8ea299bcc0967f`;
+  - p29 / printed 31: page_id `a9df9c25-3f43-56b5-a31a-2d461d9907d5`, receipt `92a2b3de01afc7ba695638d2215a7125b39b99bc257060132f37e3185ee5c4c4`.
+- При подготовке трёхстраничного визуально проверенного stage-пакета две первые отправки были отклонены validation до записи: сначала из-за строковых значений для числовых observations, затем из-за строкового объединения двух чисел и слишком длинной десятичной дроби. После исправления observations третий запрос вернул `status=unavailable, reason=prior_write_pending`. Это не является подтверждением APPLIED/Saved.
+- Сразу после `prior_write_pending` status всё ещё показывал исходный `staged / continue_pages / next_cursor=27`. Позднейшие вызовы `book_ingest(status)`, `catalog(get)` и `book_find` стали завершаться внутренней ошибкой; один явный ответ RKB был `status=unavailable, reason=target_runtime_changed`.
+- Следовательно, на момент этой записи нет подтверждения, что страницы 27–29 приняты в TEXT или SEM. Их сканы были прочитаны, но stage receipt отсутствует. `model_authored_research_pending` остаётся нерешённым.
+- Внешняя цифровая редакция 2008 года совпадает с видимым текстом печатных страниц 29–31; PDF показывает последующую печатную страницу 32, поэтому p31 не является EOF. Это библиографическая перекрёстная проверка, не замена reader/RKB receipt.
+
+#### 17.5.2. Граница вывода и безопасное продолжение
+
+- Это наблюдение о смене target runtime на фоне незавершённой stage-публикации. Оно **не локализует** причину в BGE worker, PostgreSQL restore, reader, receipt resolution, Dataset persistence, controller или GitHub deployment; ни один из этих компонентов не объявляется root cause.
+- Не создавать новый ingestion. До восстановления штатного target и выяснения исхода pending write не отправлять изменённый payload и не продвигаться к следующему cursor. Сначала получить авторитетный `book_ingest(status)` для того же ingestion и определить, завершена ли pending-команда; при `next_action=wait` допустим только точный replay исходного ожидающего payload согласно status, не его реконструкция/изменение.
+- После разрешения pending-состояния проверить, выданы ли принятые страницы через `book_pages`; только непринятые страницы читать и stage. Затем продолжить физический хвост, устранить `model_authored_research_pending`, проверить SEM backlog=0 и только после EOF выполнять finalize.
+- Архив исходника на последнем успешном status был `verified`; это не доказывает успешность отдельных page receipts или SEM. Slack не использовался.
