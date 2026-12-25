@@ -661,3 +661,25 @@ PR description на момент проверки был устаревшим и
 - Subsequent exact ingestion statuses are `processing / wait`, `next_cursor=null`, `warnings=[]`, `source_archive_status=verified`, with message `Exact native command pending apply and durable outcome; resume same operation`. The stage admission is not treated as durable application or TEXT/SEM receipt. The next action is wait/reconcile the same pending operation; do not read p7 or alter/replay the admitted p6 payload until status authoritatively resolves the pending command.
 - RKB code inspection (current `kaggle_native_source_intake.py`) shows that this status represents an existing `pending_operation_key`; `_drive` settles it only with accepted command plus durable apply receipt, and retains wait when Dataset durability has not yet been proved. A new stage admission is separately guarded by scoped pending/unknown writer state and journal sequence equality. This explains why a successful stage handler response is not yet a durable text/semantic completion; it does not identify which external subsystem is responsible for the current delay.
 - No physical EOF, tail, complete archive/page receipt, source-research completion, zero semantic backlog, or finalization has been established. Continue read-only status at 30–60 second intervals until this same command is resolved, then resume only from the authoritative cursor. Never create a new ingestion, skip p7, resend p0–p5, or finalize. Slack not used.
+
+
+### 17.11. Geographie Ostpreußens — page renderer repeatedly unavailable — 2026-12-25
+
+**Источник:** *Geographie Ostpreußens*  
+**document_id:** `6b60887c-f918-455c-9a17-8b371f71e73a`  
+**ingestion_id:** `ed70ec07-c909-4e7a-9df9-d967a9024aea`
+
+#### 17.11.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для exact ingestion успешно вернул `staged / continue_pages`, `next_cursor=11`, `source_archive_status=verified`, предупреждение `model_authored_research_pending`.
+- `book_pages(cursor=11,batch_size=4)` завершился внутренней ошибкой инструмента без payload. Немедленная повторная попытка того же read-only вызова также завершилась внутренней ошибкой без структурированного ответа handler.
+- Следующий authoritative `book_ingest(status)` того же ingestion вновь подтвердил `staged / continue_pages / next_cursor=11`, archive `verified`, source research pending. После этого одна повторная попытка `book_pages(cursor=11,batch_size=4)` снова завершилась внутренней ошибкой без payload.
+- Заключительный authoritative `book_ingest(status)` по-прежнему вернул `staged / continue_pages / next_cursor=11`, archive `verified`, warning `model_authored_research_pending`. Cursor не продвинулся.
+- Ни одна попытка `book_pages` не вернула страницу, image receipt или визуальный материал. Новый stage не отправлялся; принятие страниц, SEM для следующих страниц, source-research completion, EOF и finalize не подтверждены.
+
+#### 17.11.2. Граница вывода и безопасное продолжение
+
+- Повторяемая ошибка подтверждает только недоступность page-renderer вызова на этих попытках. Она не устанавливает причину в reader, BGE worker, PostgreSQL, controller/broker, transport, archive или Dataset persistence и не доказывает общий root cause с другими случаями.
+- Не создавать новый ingestion, не менять pending/accepted данные, не реконструировать отсутствующие сканы и не stage-ить страницы без выданного изображения и receipt.
+- После восстановления чтения продолжить тот же ingestion с подтверждённого `cursor=11`; обрабатывать только реально выданные страницы. При новом authoritative `processing / wait` соблюдать интервал status 30–60 секунд и не менять pending payload.
+- До finalize отдельно подтвердить TEXT и SEM для каждой страницы, физический EOF/хвост, полный archive receipt, completed source research и `semantic_pending_pages=0`. Только `state=finalized / next_action=done` завершает импорт. Slack не использовался.
