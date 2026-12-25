@@ -191,22 +191,48 @@ class NativeSnapshotTransfer:
         finally:
             os.close(fd)
 
-    async def download(self, ticket, path, *, operation_key):
+    async def download(self, ticket, path, *, operation_key, on_progress=None):
         import aiohttp
         from yarl import URL
-        seconds = self._check(ticket, 'GET', operation_key)
+        started = time.monotonic()
+        used = 0
+        response = None
+        operation_hash = hashlib.sha256(operation_key.encode()).hexdigest()[:16]
+        ticket_remaining = max(0.0, ticket.expires_at-self.clock())
+        def emit(event, **fields):
+            print(json.dumps({'event':event,'operation_hash':operation_hash,
+                'bytes_received':used,'bytes_total':ticket.size,
+                'elapsed_seconds':round(time.monotonic()-started,3),**fields}),flush=True)
+        try:
+            seconds = self._check(ticket, 'GET', operation_key)
+        except SnapshotTransferError as error:
+            code=(error.args[0] if len(error.args)==1 and type(error.args[0]) is str
+                else 'snapshot_transfer_rejected')
+            emit('native_snapshot_download_failed',failure_code=code,
+                ticket_remaining_seconds=round(max(0.0,ticket.expires_at-self.clock()),3))
+            raise
         path = self._path(path)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         success = False
+        last_reported_bytes = 0
+        last_reported_at = started
+        emit('native_snapshot_download_start',timeout_seconds=round(seconds,3),
+            ticket_remaining_seconds=round(ticket_remaining,3))
         try:
-            used = 0; digest = hashlib.sha256()
+            digest = hashlib.sha256()
             async with aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
                     auto_decompress=False, timeout=aiohttp.ClientTimeout(total=seconds)) as session:
                 async with session.get(URL(ticket.url, encoded=True), headers=dict(ticket.headers),
                         allow_redirects=False) as response:
-                    if (response.status != 200 or response.content_length != ticket.size
-                            or response.headers.get('ETag') != {k.lower(): v for k, v in ticket.headers}['if-match']
-                            or response.headers.get('Content-Encoding', 'identity').lower() != 'identity'):
+                    expected_etag={k.lower():v for k,v in ticket.headers}['if-match']
+                    identity_ok=(response.status==200 and response.content_length==ticket.size
+                        and response.headers.get('ETag')==expected_etag
+                        and response.headers.get('Content-Encoding','identity').lower()=='identity')
+                    emit('native_snapshot_download_response',http_status=response.status,
+                        content_length=response.content_length,
+                        etag_matches=response.headers.get('ETag')==expected_etag,
+                        identity_encoding=response.headers.get('Content-Encoding','identity').lower()=='identity')
+                    if not identity_ok:
                         raise SnapshotTransferError('snapshot_transfer_download_identity')
                     async for chunk in response.content.iter_chunked(1024 * 1024):
                         used += len(chunk)
@@ -216,11 +242,35 @@ class NativeSnapshotTransfer:
                         view = memoryview(chunk)
                         while view:
                             view = view[os.write(fd, view):]
-            if used != ticket.size or digest.hexdigest() != ticket.sha256:
+                        now=time.monotonic()
+                        if callable(on_progress):on_progress(used,ticket.size,now-started)
+                        if (used-last_reported_bytes>=32*1024*1024 or now-last_reported_at>=30):
+                            emit('native_snapshot_download_progress',
+                                bytes_per_second=round(used/max(now-started,0.001),1))
+                            last_reported_bytes,last_reported_at=used,now
+            actual_digest=digest.hexdigest()
+            if used != ticket.size or actual_digest != ticket.sha256:
+                emit('native_snapshot_download_integrity_failed',
+                    byte_count_matches=used==ticket.size,digest_matches=actual_digest==ticket.sha256)
                 raise SnapshotTransferError('snapshot_transfer_download_bytes')
             os.fsync(fd); success = True
+            emit('native_snapshot_download_complete',
+                bytes_per_second=round(used/max(time.monotonic()-started,0.001),1),
+                digest_verified=True)
             return path
-        except (OSError, asyncio.TimeoutError, aiohttp.ClientError):
+        except SnapshotTransferError as error:
+            code=(error.args[0] if len(error.args)==1 and type(error.args[0]) is str
+                else 'snapshot_transfer_rejected')
+            emit('native_snapshot_download_failed',failure_code=code,
+                http_status=response.status if response is not None else None,
+                ticket_remaining_seconds=round(max(0.0,ticket.expires_at-self.clock()),3))
+            raise
+        except (OSError, asyncio.TimeoutError, aiohttp.ClientError) as error:
+            emit('native_snapshot_download_failed',failure_code='snapshot_transfer_download_unavailable',
+                error_type=type(error).__name__,
+                error_errno=getattr(error,'errno',None) if type(getattr(error,'errno',None)) is int else None,
+                http_status=response.status if response is not None else None,
+                ticket_remaining_seconds=round(max(0.0,ticket.expires_at-self.clock()),3))
             raise SnapshotTransferError('snapshot_transfer_download_unavailable') from None
         finally:
             os.close(fd)

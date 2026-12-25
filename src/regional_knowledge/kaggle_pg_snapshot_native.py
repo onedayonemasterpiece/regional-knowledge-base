@@ -509,15 +509,35 @@ class NativeSnapshotFactory:
             raise SnapshotError('native_restore_expected_pgvector_changed')
         self._selected_pgvector_version=selected
         if not self._custom_probe:self.probe=native_probe_for_schema(pgvector_version=selected)
-        await self.tools.verify(self._run)
-        root=await _blocking(self._workspace,workspace,m['unpacked_bytes'])
+        async def restore_stage(name, operation):
+            began=asyncio.get_running_loop().time()
+            print(encode(dict(event='native_restore_stage_start',run_id=self.identity[0],stage=name)).decode(),flush=True)
+            try:
+                value=await operation()
+            except BaseException as error:
+                print(encode(dict(event='native_restore_stage_failed',run_id=self.identity[0],
+                    stage=name,error_type=type(error).__name__,
+                    elapsed_seconds=round(asyncio.get_running_loop().time()-began,3))).decode(),flush=True)
+                raise
+            print(encode(dict(event='native_restore_stage_complete',run_id=self.identity[0],
+                stage=name,elapsed_seconds=round(asyncio.get_running_loop().time()-began,3))).decode(),flush=True)
+            return value
+        await restore_stage('native_tools_verify',lambda:self.tools.verify(self._run))
+        root=await restore_stage('private_workspace_prepare',
+            lambda:_blocking(self._workspace,workspace,m['unpacked_bytes']))
         if self.database.socket!=str(root/'socket'):raise SnapshotError('native_restore_socket_binding')
-        if await _blocking(digest_file,archive_path,self.limits.max_archive_bytes)!=(blob.size,blob.sha256):
+        archive_identity=await restore_stage('archive_hash',
+            lambda:_blocking(digest_file,archive_path,self.limits.max_archive_bytes))
+        if archive_identity!=(blob.size,blob.sha256):
             raise SnapshotError('native_restore_archive_hash')
-        await _blocking(unpack_tree,archive_path,root/'data',m,self.limits)
-        await _blocking(self._own_workspace,root/'data',recursive=True)
-        await self._run(self.tools.pg_verifybackup.path,str(root/'data'),timeout=self.limits.timeout_seconds)
+        await restore_stage('archive_unpack',lambda:_blocking(unpack_tree,archive_path,root/'data',m,self.limits))
+        await restore_stage('workspace_ownership',lambda:_blocking(self._own_workspace,root/'data',recursive=True))
+        await restore_stage('pg_verifybackup',
+            lambda:self._run(self.tools.pg_verifybackup.path,str(root/'data'),timeout=self.limits.timeout_seconds))
         (root/'socket').mkdir(mode=0o700);self._own_workspace(root/'socket')
+        startup_started=asyncio.get_running_loop().time()
+        print(encode(dict(event='native_pg_restore_process_start',run_id=self.identity[0],
+            archive_bytes=blob.size,unpacked_bytes=m['unpacked_bytes'],file_count=m['file_count'])).decode(),flush=True)
         process=await self.spawn(self.tools.postgres.path,'-D',str(root/'data'),'-k',self.database.socket,
             '-h','','-p',str(self.database.port),'-c','archive_mode=off','-c','archive_command=',
             '-c','restore_command=','-c','shared_preload_libraries=','-c','session_preload_libraries=',
@@ -526,7 +546,6 @@ class NativeSnapshotFactory:
             stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL,
             env=self.native_env,**self._identity())
         candidate=_CandidatePg(process,self.database,self.connect);self._owned_candidates.add(candidate)
-        startup_started=asyncio.get_running_loop().time()
         try:
             while True:
                 if process.returncode is not None:raise SnapshotError('native_restore_start_failed')
@@ -536,24 +555,27 @@ class NativeSnapshotFactory:
                 except psycopg.OperationalError:await asyncio.sleep(.1)
             print(encode(dict(event='native_pg_restore_startup',run_id=self.identity[0],state='ready',
                 elapsed_seconds=round(asyncio.get_running_loop().time()-startup_started,3))).decode(),flush=True)
-            async with candidate.acquire() as connection:
-                async with connection.transaction():
-                    await connection.execute("SET LOCAL statement_timeout='2000ms'")
-                    cursor=await connection.execute('SELECT system_identifier::text FROM pg_control_system()')
-                    if await cursor.fetchone()!=(m['system_identifier'],):raise SnapshotError('native_restore_system_identity')
-                    # The exact archive/inventory and pg_verifybackup already
-                    # verify this ready Dataset. Its internal cursor is checked
-                    # below; do not rescan lifetime applied_ops on every boot.
-                    cursor=await connection.execute('SELECT writer_generation FROM rkb_v4.recovery_state WHERE singleton')
-                    if await cursor.fetchone()!=(m['writer_generation'],):raise SnapshotError('native_restore_original_writer')
-                    cursor=await connection.execute('SELECT database_generation,applied_seq '
-                        'FROM rkb_v4.recovery_state WHERE singleton')
-                    observed_generation,restored_cursor=await cursor.fetchone()
-                    if (observed_generation!=self.database.database_generation
-                            or type(restored_cursor) is not int
-                            or restored_cursor<m['applied_sequence']):
-                        raise SnapshotError('native_restore_internal_cursor')
-            await self._upgrade_restored(candidate,m,expected_versions)
+            async def verify_native_identity():
+                async with candidate.acquire() as connection:
+                    async with connection.transaction():
+                        await connection.execute("SET LOCAL statement_timeout='2000ms'")
+                        cursor=await connection.execute('SELECT system_identifier::text FROM pg_control_system()')
+                        if await cursor.fetchone()!=(m['system_identifier'],):raise SnapshotError('native_restore_system_identity')
+                        # The exact archive/inventory and pg_verifybackup already
+                        # verify this ready Dataset. Its internal cursor is checked
+                        # below; do not rescan lifetime applied_ops on every boot.
+                        cursor=await connection.execute('SELECT writer_generation FROM rkb_v4.recovery_state WHERE singleton')
+                        if await cursor.fetchone()!=(m['writer_generation'],):raise SnapshotError('native_restore_original_writer')
+                        cursor=await connection.execute('SELECT database_generation,applied_seq '
+                            'FROM rkb_v4.recovery_state WHERE singleton')
+                        observed_generation,restored_cursor=await cursor.fetchone()
+                        if (observed_generation!=self.database.database_generation
+                                or type(restored_cursor) is not int
+                                or restored_cursor<m['applied_sequence']):
+                            raise SnapshotError('native_restore_internal_cursor')
+            await restore_stage('postgres_identity_and_cursor',verify_native_identity)
+            await restore_stage('restored_database_upgrade',
+                lambda:self._upgrade_restored(candidate,m,expected_versions))
             original=replace(self.database,writer_generation=m['writer_generation'])
             executor=self.executor_factory(acquire=candidate.acquire,registry=self.registry,database=original,
                 run_id=self.identity[0],launch_nonce=self.identity[1],runtime_incarnation=self.identity[2])

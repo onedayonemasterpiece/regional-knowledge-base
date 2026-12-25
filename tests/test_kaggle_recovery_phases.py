@@ -193,8 +193,42 @@ async def test_initialization_wait_does_not_kill_progressing_recovery(monkeypatc
     monkeypatch.setattr(asyncio,'timeout',lambda seconds:timeout(.01 if seconds==900 else seconds))
     waiter=asyncio.create_task(worker.wait_initialized(native.database,*native.identity))
     await asyncio.sleep(.03)
-    worker._initialized=object();worker._ready.set()
+    worker._initialized=object();worker._ready.set();worker._progress.set()
     assert await waiter is worker._initialized
+
+
+@pytest.mark.asyncio
+async def test_initialization_no_progress_is_diagnostic_and_never_cancels_waiter(capsys):
+    native=object.__new__(NativeSnapshotFactory)
+    native.database=database();native.identity=('r','nonce','inc')
+    worker=WorkerRecoveryPhases(factory=native,download=lambda *_:None,workspace=lambda *_:None)
+    worker.initialization_no_progress_seconds=.04
+    waiter=asyncio.create_task(worker.wait_initialized(native.database,*native.identity))
+    await asyncio.sleep(.08)
+    assert not waiter.done()
+    output=capsys.readouterr().out
+    assert 'native_recovery_initialization_waiting' in output
+    assert 'diagnostic_only_no_cancellation' in output
+    worker._initialized=object();worker._ready.set();worker._progress.set()
+    assert await asyncio.wait_for(waiter,.2) is worker._initialized
+
+
+@pytest.mark.asyncio
+async def test_recovery_phase_logs_operation_progress_without_payload(capsys):
+    native=object.__new__(NativeSnapshotFactory)
+    native.identity=('run-safe','nonce','inc')
+    worker=WorkerRecoveryPhases(factory=native,download=lambda *_:None,workspace=lambda *_:None)
+    async def execute(phase,args,key,binding,frame):
+        return {'status':'ok'}
+    worker._execute=execute
+    result=await worker._execute_reported('apply',{'secret':'never-log'},'private-operation-key',
+        ('run-safe','inc',1),{})
+    assert result=={'status':'ok'}
+    output=capsys.readouterr().out
+    assert 'native_recovery_phase_start' in output
+    assert 'native_recovery_phase_complete' in output
+    assert 'private-operation-key' not in output
+    assert 'never-log' not in output
 
 
 @pytest.mark.asyncio

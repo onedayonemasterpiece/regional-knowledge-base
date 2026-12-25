@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 import hashlib
 import io
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -120,3 +121,65 @@ async def test_ticket_cannot_change_operation_origin_method_or_expiry(deployment
         replace(ticket, headers=tuple((k,v) for k,v in ticket.headers if k != 'If-None-Match'))
     with pytest.raises(SnapshotTransferError):
         transfer._path('/kaggle/working/private-corpus')
+
+
+
+@pytest.mark.asyncio
+async def test_snapshot_download_ticket_uses_the_configured_900_second_window(deployment):
+    base,binding,raw,signs,_=deployment
+    issuer=SnapshotTicketIssuer(base.store,current=base.current,
+        allowed_origins=base.allowed_origins,max_single_bytes=base.max_single_bytes,
+        ttl_seconds=900,clock=lambda:100)
+    digest=hashlib.sha256(raw).hexdigest()
+    await issuer.issue_upload(binding,'slow-restore',size=len(raw),sha256=digest)
+    ref=await issuer.reconcile_upload(binding,'slow-restore',size=len(raw),sha256=digest)
+    ticket=await issuer.issue_download(binding,'slow-restore-read',ref)
+    assert ticket.expires_at==1000
+    assert signs[-1][1]['Params']['IfMatch']==ref.native_version
+    assert signs[-1][1]['ExpiresIn']==900
+
+
+@pytest.mark.asyncio
+async def test_snapshot_download_logs_partial_bytes_on_network_failure(tmp_path,monkeypatch,capsys):
+    import aiohttp
+    raw=b'0123456789abcdef'
+    operation='restore-op'
+    ticket=SnapshotTicket('GET',hashlib.sha256(operation.encode()).hexdigest(),
+        'rkb/snapshots/blobs/restore/abc',len(raw),hashlib.sha256(raw).hexdigest(),200,
+        'https://storage.example/private-signed-url',
+        (('If-Match','"version-1"'),))
+    class Content:
+        async def iter_chunked(self,size):
+            yield raw[:5]
+            raise aiohttp.ClientConnectionError('private signed URL must not be logged')
+    class Response:
+        status=200
+        content_length=len(raw)
+        headers={'ETag':'"version-1"','Content-Encoding':'identity'}
+        content=Content()
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+    class Session:
+        def __init__(self,**kwargs):assert kwargs['trust_env'] is False
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+        def get(self,url,*,headers,allow_redirects):
+            assert allow_redirects is False and url.host=='storage.example'
+            return Response()
+    monkeypatch.setattr(aiohttp,'ClientSession',Session)
+    transfer=NativeSnapshotTransfer(allowed_origins=frozenset({'https://storage.example'}),
+        max_bytes=1024,timeout_seconds=900,clock=lambda:100)
+    target=tmp_path/'archive.blob'
+    monkeypatch.setattr(transfer,'_path',lambda _:target)
+    progress=[]
+    with pytest.raises(SnapshotTransferError,match='snapshot_transfer_download_unavailable'):
+        await transfer.download(ticket,target,operation_key=operation,
+            on_progress=lambda *args:progress.append(args))
+    assert len(progress)==1 and progress[0][0]==5
+    assert not target.exists()
+    events=[json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    failure=next(event for event in events if event['event']=='native_snapshot_download_failed')
+    assert failure['bytes_received']==5 and failure['bytes_total']==len(raw)
+    assert failure['error_type']=='ClientConnectionError' and failure['http_status']==200
+    output=json.dumps(events)
+    assert 'private-signed-url' not in output and 'must not be logged' not in output

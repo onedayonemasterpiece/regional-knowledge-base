@@ -14,7 +14,8 @@ def test_parked_allocation_outlives_queued_age_but_keeps_runtime_limit(tmp_path)
     token = q.launch_claim(parked, provider_ref='owner/worker')
     q.launch_record(parked, 'owner/worker', provider_version=2)
     now[0] += 6*3600
-    assert q.activation_status(parked, token) == {'activate':False}
+    status=q.activation_status(parked, token)
+    assert status == {'activate':False,'reason':'predecessor_serving'}
     allocated = now[0]
     now[0] = 1000.+MAX_LIFETIME+1
     q.maintenance()
@@ -23,7 +24,8 @@ def test_parked_allocation_outlives_queued_age_but_keeps_runtime_limit(tmp_path)
         assert run['status'] == 'starting'
         assert runtime_started(run) == allocated
         assert q._run_expired(run, allocated+MAX_LIFETIME)
-    assert q.activation_status(parked, token) == {'activate':False}
+    status=q.activation_status(parked, token)
+    assert status == {'activate':False,'reason':'predecessor_terminal_receipt_pending'}
 
 
 def test_queued_master_reserves_one_parked_successor(tmp_path):

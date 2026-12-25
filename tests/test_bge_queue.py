@@ -729,6 +729,35 @@ def test_submitted_cold_run_keeps_identity_until_attach_or_provider_terminal(tmp
         assert attached['useful']==now[0] and attached['started']==1000.
 
 
+def test_expired_dispatched_run_keeps_provider_owner_until_terminal_receipt(tmp_path):
+    from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof, _SNAPSHOT, _OBSERVED
+    now=[1000.]
+    queue=BgeQueue(tmp_path/'expired-provider-owner.sqlite',clock=lambda:now[0])
+    run=queue.request_startup()['run_id']
+    token=queue.launch_claim(run,provider_ref='fixture/stable')
+    nonce=queue.prepare_channel(run)
+    queue.launch_record(run,'fixture/stable',provider_version=7)
+    generation=queue.attach_channel(run,token,nonce,'provider-incarnation')['connection_generation']
+    queue.heartbeat(run,token,ready=True,connection_generation=generation)
+
+    now[0]+=12*3600+1
+    queue.maintenance()
+    with queue.connect(write=False) as db:
+        row=dict(db.execute('SELECT * FROM runs WHERE id=?',(run,)).fetchone())
+        assert row['status']=='expired'
+        assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]==run
+        assert run in queue.provider_owned_run_ids()
+        assert not db.execute('SELECT 1 FROM bge_provider_terminal_receipts WHERE run_id=?',(run,)).fetchone()
+
+    now[0]+=1
+    proof=_NativeTerminalProof({key:row[key] for key in _SNAPSHOT},
+        now[0],now[0],'COMPLETE',_seal=_OBSERVED)
+    assert queue.retire_provider_reservation(proof)
+    with queue.connect(write=False) as db:
+        assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0] is None
+        assert run not in queue.provider_owned_run_ids()
+
+
 def test_late_cpu_allocation_cannot_authorize_stop_from_request_age(tmp_path):
     now=[1000.];q=BgeQueue(tmp_path/'stop-clock.sqlite',clock=lambda:now[0])
     run=q.request_startup()['run_id'];token=q.launch_claim(run,provider_ref='owner/fixture')

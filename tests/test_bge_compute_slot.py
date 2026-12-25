@@ -45,6 +45,26 @@ def test_compute_slot_does_not_replace_writer_or_take_regular_document(tmp_path)
         queue.reserve_compute('fixture/writer')
 
 
+def test_compute_slot_retries_only_after_known_pre_submission_rejection(tmp_path):
+    queue=BgeQueue(tmp_path/'compute-retry.sqlite')
+    first=queue.reserve_compute('fixture/compute')
+    assert queue.launch_claim(first)
+    queue.launch_record(first,'fixture/compute',failed=True)
+    second=queue.reserve_compute('fixture/compute')
+    assert second!=first
+    with queue.connect(write=False) as db:
+        rows=db.execute("SELECT id,launch_state,provider_version,compute_only FROM runs WHERE provider_ref='fixture/compute' ORDER BY rowid").fetchall()
+    assert [tuple(row) for row in rows]==[
+        (first,'failed',None,1),(second,'pending',None,1)]
+    # An ambiguous submission, or a dispatched session with no terminal
+    # receipt, must keep reusing its exact existing run rather than retrying.
+    token=queue.launch_claim(second)
+    assert token
+    with queue.connect() as db:
+        db.execute("UPDATE runs SET launch_state='dispatching' WHERE id=?",(second,))
+    assert queue.reserve_compute('fixture/compute')==second
+
+
 def test_compute_notebook_has_model_but_no_database_or_writer_expectation(tmp_path):
     import ast
     from test_kaggle_target_runtime import generate

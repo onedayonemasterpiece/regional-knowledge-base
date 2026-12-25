@@ -246,8 +246,19 @@ class BgeQueue:
                 _LOG.warning('bge_run_expired run_id=%s provider_version=%s state=%s age_s=%.3f runtime_age_s=%.3f heartbeat_age_s=%.3f useful_age_s=%.3f',
                              run['id'],run['provider_version'],run['status'],now-run['started'],now-runtime_started(run),now-run['heartbeat'],now-run['useful'])
                 db.execute("update jobs set state='pending',run_id=null,claim=null,lease_until=null where run_id=? and state='claimed' and kind!='recovery_phase'",(run['id'],))
-                db.execute('update control set current_run=null where current_run=?',(run['id'],))
-                db.execute('update control set successor=null where successor=?',(run['id'],))
+                terminal=db.execute("SELECT 1 FROM bge_provider_terminal_receipts WHERE run_id=?",
+                    (run['id'],)).fetchone()
+                provider_execution_unknown=(run['launch_state'] in ('dispatching','dispatched')
+                    or run['provider_version'] is not None) and terminal is None
+                if provider_execution_unknown:
+                    # Local lease expiry is not a provider Stop receipt. Keep
+                    # the current/successor pointer so the exact version remains
+                    # owned, periodically observed, and fenced against relaunch.
+                    _LOG.warning('bge_provider_owner_retained run_id=%s provider_version=%s reason=terminal_receipt_missing',
+                        run['id'],run['provider_version'])
+                else:
+                    db.execute('update control set current_run=null where current_run=?',(run['id'],))
+                    db.execute('update control set successor=null where successor=?',(run['id'],))
         self._retire_recovery_jobs(db,now)
         db.execute("update jobs set state='pending',run_id=null,claim=null where state='claimed' and lease_until<=?",(now,))
         self._finalize_provider_terminal_pointers(db)
@@ -1260,9 +1271,18 @@ class BgeQueue:
         pointers=db.execute('select current_run,successor from control where id=1').fetchone()
         for run_id in set(pointers):
             if run_id is None:continue
-            closed=db.execute("""select 1 from runs r where r.id=? and r.status='expired'""",
+            closed=db.execute("SELECT launch_state,provider_version FROM runs WHERE id=? AND status='expired'",
                 (run_id,)).fetchone()
-            if not closed or pending(db,run_id):continue
+            if not closed:continue
+            if (closed['launch_state'] in ('dispatching','dispatched')
+                    or closed['provider_version'] is not None):
+                # Local expiry/lease loss cannot release a physical Kaggle
+                # execution. Keep its exact owner reachable until the sealed
+                # provider-terminal receipt is committed.
+                receipt=db.execute("SELECT 1 FROM bge_provider_terminal_receipts WHERE run_id=?",
+                    (run_id,)).fetchone()
+                if receipt is None:continue
+            if pending(db,run_id):continue
             claimed=db.execute("""select 1 from jobs where run_id=? and state='claimed'
                 and kind in ('source_command','recovery_phase') limit 1""",(run_id,)).fetchone()
             if claimed:continue
@@ -1321,11 +1341,59 @@ class BgeQueue:
                 (provider_ref,)).fetchone()
             if previous:
                 if not previous['compute_only']:raise ValueError('writer notebook cannot be a compute slot')
-                if not db.execute('select 1 from bge_provider_terminal_receipts where run_id=?',
-                        (previous['id'],)).fetchone():
+                terminal=db.execute('select 1 from bge_provider_terminal_receipts where run_id=?',
+                    (previous['id'],)).fetchone()
+                # A known pre-submission rejection owns no Kaggle execution;
+                # a fresh durable run may safely retry the same stable slug.
+                # Dispatching/dispatched outcomes remain fenced until exact
+                # native terminal proof, even when local leases have expired.
+                known_not_submitted=(previous['launch_state']=='failed'
+                    and previous['provider_version'] is None)
+                if not terminal and not known_not_submitted:
                     return previous['id']
             run_id=self._new_run(db,self.clock())
             db.execute('update runs set compute_only=1,provider_ref=? where id=?',(provider_ref,run_id))
+            return run_id
+
+    def retire_unattached_successor(self):
+        """Revoke only a queued successor that never acquired the WSS channel.
+
+        A successor is not a compute helper. Once the controller provisions the
+        dedicated compute-only slot, an unattached writer successor is waste.
+        Unknown provider submissions and any run that has attached are retained.
+        """
+        with self.connect() as db:
+            control=db.execute('SELECT successor FROM control WHERE id=1').fetchone()
+            run_id=control['successor']
+            if run_id is None:return None
+            run=db.execute('SELECT * FROM runs WHERE id=?',(run_id,)).fetchone()
+            if run is None:
+                db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
+                return None
+            if run['status']=='expired':
+                known_not_submitted=(run['launch_state']=='pending'
+                    or run['launch_state']=='failed' and run['provider_version'] is None)
+                if known_not_submitted:
+                    db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
+                # Keep every uncertain/dispatched owner in the successor pointer.
+                # The exact-version terminal receipt clears it; until then the
+                # controller must not allocate a second physical Kaggle slot.
+                return run_id
+            if (run['status']!='starting'
+                    or run['launch_state'] not in ('pending','dispatched')
+                    or run['channel_active'] or run['connection_generation']!=0
+                    or run['launch_state']=='dispatched'
+                       and (type(run['provider_version']) is not int or run['provider_version']<1)):
+                return None
+            changed=db.execute(
+                "UPDATE runs SET status='expired' WHERE id=? AND status='starting' "
+                "AND launch_state=? AND channel_active=0 AND connection_generation=0",
+                (run_id,run['launch_state'])).rowcount
+            if changed!=1:return None
+            if run['launch_state']=='pending':
+                db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
+            _LOG.warning('bge_successor_retired run_id=%s launch_state=%s provider_version=%s reason=compute_worker_replaces_parked_writer',
+                run_id,run['launch_state'],run['provider_version'])
             return run_id
 
     @classmethod
@@ -1361,15 +1429,35 @@ class BgeQueue:
             if first:_LOG.info('bge_standby_allocation_observed run_id=%s',run_id)
             control=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
             current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
+            terminal_pending=self._runtime_termination_pending(db)
             if (control['successor']==run_id and current and current['status']=='starting'
                     and current['launch_state']=='dispatched' and not current['connection_generation']
                     and json.loads(current['diagnostics']).get('allocation_observed_at') is None
-                    and not self._runtime_termination_pending(db)):
+                    and not terminal_pending):
                 # Both owned notebooks are parked; use the first actual CPU.
                 db.execute('UPDATE control SET current_run=?,successor=? WHERE id=1',(run_id,current['id']))
                 _LOG.info('bge_allocated_successor_selected run_id=%s parked_run_id=%s',run_id,current['id'])
                 return {'activate':True}
-            return {'activate':control['current_run']==run_id and not self._runtime_termination_pending(db)}
+            if control['current_run']==run_id and not terminal_pending:
+                return {'activate':True}
+            if control['successor']==run_id and current is not None and current['status']=='ready':
+                reason='predecessor_serving'
+            elif control['successor']==run_id and current is not None and current['status']=='draining':
+                reason='predecessor_draining'
+            elif terminal_pending:
+                reason='predecessor_terminal_receipt_pending'
+            elif control['successor']==run_id:
+                if current is None:
+                    reason='predecessor_missing'
+                elif current['launch_state']=='dispatching':
+                    reason='predecessor_submission_pending'
+                elif current['status']=='starting' and current['launch_state']=='dispatched':
+                    reason='predecessor_attached' if current['connection_generation'] else 'predecessor_cold_start_pending'
+                else:
+                    reason='predecessor_cold_start_pending'
+            else:
+                reason='not_current_or_successor'
+            return {'activate':False,'reason':reason}
 
     def launch_claim(self, run_id, *, provider_ref=None):
         with self.connect() as db:

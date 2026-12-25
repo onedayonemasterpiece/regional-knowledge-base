@@ -133,7 +133,7 @@ class SourceSnapshotCoordinator:
         bridge=getattr(self.queue,'_recovery_phases',None)
         tickets=SnapshotTicketIssuer(self.journal.store,current=self.current,
             allowed_origins=frozenset(self.config.allowed_origins),max_single_bytes=self.config.max_archive_bytes,
-            ttl_seconds=min(600,self.config.seconds))
+            ttl_seconds=self.config.seconds)
         if bridge is None:
             bridge=RecoveryPhaseDispatch(self.queue,database=self.database,identity=identity,
                 binding_current=self.current,timeout_seconds=self.config.seconds,snapshot_tickets=tickets)

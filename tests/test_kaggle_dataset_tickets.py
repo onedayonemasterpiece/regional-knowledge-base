@@ -103,7 +103,8 @@ async def test_download_survives_prune_before_saved_promotion(tmp_path, changed)
             return 'https://storage.googleapis.com/blob','etag'
     @asynccontextmanager
     async def guard(generation):yield
-    issuer=DatasetSnapshotTicketIssuer(queue,Publisher(),current=lambda b:b is binding,writer_guard=guard)
+    issuer=DatasetSnapshotTicketIssuer(queue,Publisher(),current=lambda b:b is binding,writer_guard=guard,
+        ttl_seconds=900,clock=lambda:100)
     issuer.download_checkpoint=saved
     with queue.connect() as db:
         db.execute('CREATE TABLE rkb_dataset_seed(operation_key TEXT,provider_ref TEXT,state TEXT,package_json TEXT,version INTEGER)')
@@ -115,4 +116,5 @@ async def test_download_survives_prune_before_saved_promotion(tmp_path, changed)
     else:
         result=await issuer.issue_download(binding,'prepare',ref)
         assert result.sha256==files[1].sha256 and calls==[511]
+        assert result.expires_at==1000
         assert issuer.download_checkpoint==saved  # Physical verification still owns promotion.

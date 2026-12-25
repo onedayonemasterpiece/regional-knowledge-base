@@ -586,7 +586,7 @@ async def test_restored_runtime_requires_retained_capability_and_closes_owned_ca
     worker=None
     if from_waiter:
         worker=WorkerRecoveryPhases(factory=factory,download=lambda *_:None,workspace=lambda *_:None)
-        worker._initialized=cap;worker._ready.set()
+        worker._initialized=cap;worker._ready.set();worker._progress.set()
     class Owner:
         def __init__(self,spec):pass
         async def start_empty(self,**kwargs):raise AssertionError('restored database was initialized')

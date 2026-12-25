@@ -164,13 +164,13 @@ class SourceRestoreCoordinator:
             from .dataset_recovery_store import DatasetSnapshotTransport
             from .kaggle_dataset_tickets import DatasetSnapshotTicketIssuer
             tickets=DatasetSnapshotTicketIssuer(self.queue,self.journal.store.publisher,
-                current=self.current,writer_guard=self.writer)
+                current=self.current,writer_guard=self.writer,ttl_seconds=self.config.seconds)
             tickets.download_checkpoint=self.config.dataset_checkpoint
             transport=DatasetSnapshotTransport(self.journal.store)
         else:
             tickets=SnapshotTicketIssuer(self.journal.store,current=self.current,
                 allowed_origins=frozenset(self.config.allowed_origins),max_single_bytes=self.config.max_archive_bytes,
-                ttl_seconds=min(600,self.config.seconds))
+                ttl_seconds=self.config.seconds)
             transport=S3SnapshotTransport(self.journal.store)
         self.dispatch=RecoveryPhaseDispatch(self.queue,database=self.database,identity=identity,
             binding_current=self.current,timeout_seconds=self.config.seconds,snapshot_tickets=tickets,

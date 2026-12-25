@@ -10,6 +10,7 @@ import asyncio
 import base64
 import inspect
 import secrets
+import time
 
 from .kaggle_pg_snapshot_native import SnapshotError, encode, sha
 
@@ -56,6 +57,7 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
     from .kaggle_pg_snapshot_native import NativeSnapshotFactory,NativeBinary,PhysicalPgTools,SnapshotLimits
     from .kaggle_source_commands import WorkerSourceExecutor
     from .kaggle_current_registry import current_registry,registry_sha256
+    worker_ref={}
     if ticket_channel is not None or transfer is not None:
         from .kaggle_snapshot_channel import SnapshotTicketChannel
         from .native_snapshot_transfer import NativeSnapshotTransfer,SnapshotTicket
@@ -74,7 +76,10 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
             ticket=SnapshotTicket.from_wire(ticket)
             if not _download_ticket_matches(blob,ticket,dataset_checkpoint):
                 raise SnapshotError('recovery_download_ticket_blob_changed')
-            return await transfer.download(ticket,workspace(restore_operation,'download'),operation_key=transfer_operation)
+            owner=worker_ref.get('worker')
+            on_progress=(lambda *_:owner._note_progress()) if owner is not None else None
+            return await transfer.download(ticket,workspace(restore_operation,'download'),
+                operation_key=transfer_operation,on_progress=on_progress)
     if (type(native_bundle) is not VerifiedNativeBundle
             or not await asyncio.to_thread(native_bundle.current)
             or not isinstance(tools,dict) or set(tools)!={'binaries','registry_sha256'}
@@ -121,6 +126,7 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
     factory.native_env=await asyncio.to_thread(verified_native_environment,native_bundle)
     await factory.tools.verify(factory._run)
     worker=WorkerRecoveryPhases(factory=factory,download=download,workspace=workspace)
+    worker_ref['worker']=worker
     if ticket_channel is not None and transfer is not None:
         from .kaggle_snapshot_io import SnapshotIo
         worker.snapshot_io=SnapshotIo(factory=factory,tickets=ticket_channel,transfer=transfer)
@@ -160,7 +166,14 @@ class WorkerRecoveryPhases:
             raise TypeError('retained native factory and scoped transfer required')
         self.factory,self.download,self.workspace=factory,download,workspace
         self._sessions={};self._results={};self._lock=asyncio.Lock()
-        self._ready=asyncio.Event();self._initialized=None;self._initialization_error=None;self.drill=None
+        self._ready=asyncio.Event();self._progress=asyncio.Event()
+        self._initialized=None;self._initialization_error=None;self.drill=None
+        self._last_progress_at=time.monotonic()
+        self._last_no_progress_log_at=0.0
+        # This is a diagnostic threshold only. A long restore or a blocked
+        # transfer must remain alive; the existing phase owner/reconciliation
+        # decides whether an operation can safely continue or must be retried.
+        self.initialization_no_progress_seconds=16*60
         # Assigned only by the already prepared TargetRuntime. No uploaded
         # pathname, module bytes or resource reference enters this WSS phase.
         self.read_handler_slot=None
@@ -168,10 +181,48 @@ class WorkerRecoveryPhases:
         self.schema_control=None
         self.snapshot_io=None
 
+    def _note_progress(self):
+        self._last_progress_at=time.monotonic()
+        self._progress.set()
+
+    async def _execute_reported(self,phase,args,key,binding,frame):
+        started=time.monotonic()
+        self._note_progress()
+        print(encode(dict(event='native_recovery_phase_start',run_id=self.factory.identity[0],
+            phase=phase,operation_hash=sha(key.encode()))).decode(),flush=True)
+        try:
+            result=await self._execute(phase,args,key,binding,frame)
+        except BaseException as error:
+            self._note_progress()
+            print(encode(dict(event='native_recovery_phase_failed',run_id=self.factory.identity[0],
+                phase=phase,operation_hash=sha(key.encode()),error_type=type(error).__name__,
+                elapsed_seconds=round(time.monotonic()-started,3))).decode(),flush=True)
+            raise
+        self._note_progress()
+        print(encode(dict(event='native_recovery_phase_complete',run_id=self.factory.identity[0],
+            phase=phase,operation_hash=sha(key.encode()),elapsed_seconds=round(time.monotonic()-started,3))).decode(),flush=True)
+        return result
+
     async def wait_initialized(self,database,run_id,launch_nonce,runtime_incarnation):
         if database!=self.factory.database or (run_id,launch_nonce,runtime_incarnation)!=self.factory.identity:
             raise SnapshotError('recovery_runtime_identity_changed')
-        await self._ready.wait()
+        while not self._ready.is_set():
+            self._progress.clear()
+            now=time.monotonic()
+            stalled=now-self._last_progress_at
+            remaining=self.initialization_no_progress_seconds-stalled
+            if (remaining<=0 and now-self._last_no_progress_log_at>=60):
+                print(encode(dict(event='native_recovery_initialization_waiting',
+                    run_id=run_id,stalled_seconds=round(stalled,3),
+                    note='diagnostic_only_no_cancellation')).decode(),flush=True)
+                self._last_no_progress_log_at=now
+            # Wake at the diagnostic threshold once, then every 30 seconds.
+            # No elapsed-time threshold cancels the waiter or native recovery.
+            timeout=min(30,max(0.01,remaining)) if remaining>0 else 30
+            try:
+                await asyncio.wait_for(self._progress.wait(),timeout=timeout)
+            except asyncio.TimeoutError:
+                continue
         if self._initialization_error is not None:raise self._initialization_error
         # TargetRuntime verifies this retained capability immediately before
         # opening its reader pool; waiting must not repeat that native probe.
@@ -218,7 +269,7 @@ class WorkerRecoveryPhases:
                 # Only a fixed, secret-free result crosses the WSS boundary;
                 # CancelledError/BaseException still propagates normally.
                 try:
-                    value=await self._execute(frame['phase'],frame['arguments'],key,binding,frame)
+                    value=await self._execute_reported(frame['phase'],frame['arguments'],key,binding,frame)
                 except Exception:
                     reason=('snapshot_capture_rejected' if frame['phase']=='capture' else
                         'dataset_checkpoint_verify_rejected' if frame['phase']=='dataset_verify' else
@@ -226,7 +277,7 @@ class WorkerRecoveryPhases:
                     value={'status':'rejected','reason':reason}
             else:
                 try:
-                    value=await self._execute(frame['phase'],frame['arguments'],key,binding,frame)
+                    value=await self._execute_reported(frame['phase'],frame['arguments'],key,binding,frame)
                 except Exception as error:
                     from .kaggle_apply import ApplyExecutionError
                     if (frame['phase']=='apply' and self._initialized is not None
@@ -240,7 +291,7 @@ class WorkerRecoveryPhases:
                         # Pre-ready restore failure must wake the initializer,
                         # never leave its existing 900s waiter stranded.
                         if frame['phase'] in ('prepare','apply') and self._initialized is None:
-                            self._initialization_error=error;self._ready.set()
+                            self._initialization_error=error;self._ready.set();self._note_progress()
                         raise
             bounded(value,MAX_PHASE_RESULT_BYTES)
             result={'phase':frame['phase'],'request_sha256':request,'value':value}

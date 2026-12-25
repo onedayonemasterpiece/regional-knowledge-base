@@ -39,7 +39,7 @@ def test_ready_writer_can_prequeue_one_successor_without_activating_it(tmp_path)
     generated=controller().worker_source(template,q,new,next_token,'https://example.invalid/bge-worker',transport='wss')
     assert "'wait_for_activation': True" in generated
     q.launch_record(new,ref,provider_version=8)
-    assert q.activation_status(new,next_token)=={'activate':False}
+    assert q.activation_status(new,next_token)=={'activate':False,'reason':'predecessor_serving'}
     with pytest.raises(RevokedRun):q.activation_status(new,'wrong-token')
     for step in range(1,ROTATE_SECONDS//60+1):
         now[0]=1000.+step*60
@@ -48,20 +48,20 @@ def test_ready_writer_can_prequeue_one_successor_without_activating_it(tmp_path)
     with q.connect(write=False) as db:
         assert tuple(db.execute('SELECT current_run,successor FROM control').fetchone())==(run,new)
         assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]=='draining'
-    assert q.activation_status(new,next_token)=={'activate':False}
+    assert q.activation_status(new,next_token)=={'activate':False,'reason':'predecessor_draining'}
     # Local pointer loss is not native termination proof.
     with q.connect() as db:
         db.execute("UPDATE runs SET status='expired' WHERE id=?",(run,))
         db.execute('UPDATE control SET current_run=NULL')
     q.maintenance()
-    assert q.activation_status(new,next_token)=={'activate':False}
+    assert q.activation_status(new,next_token)=={'activate':False,'reason':'predecessor_terminal_receipt_pending'}
     from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof, _SNAPSHOT, _OBSERVED
     with q.connect(write=False) as db:old=dict(db.execute('SELECT * FROM runs WHERE id=?',(run,)).fetchone())
     now[0]+=1
     proof=_NativeTerminalProof({k:old[k] for k in _SNAPSHOT},now[0],now[0],'COMPLETE',_seal=_OBSERVED)
     assert q.retire_provider_reservation(proof)
     q.maintenance()
-    assert q.activation_status(new,next_token)=={'activate':True}
+    assert q.activation_status(new,next_token)['activate'] is True
     from regional_knowledge.bge_queue import runtime_started
     with q.connect() as db:db.execute('UPDATE runs SET ready_at=? WHERE id=?',(now[0],new))
     with q.connect(write=False) as db:
@@ -88,7 +88,7 @@ def test_automatic_preallocation_repeats_after_successor_becomes_ready(tmp_path)
     q.maintenance(preallocate=True)
     with q.connect(write=False) as db:new=db.execute('SELECT successor FROM control').fetchone()[0]
     next_token=q.launch_claim(new,provider_ref=ref);q.launch_record(new,ref,provider_version=8)
-    assert q.activation_status(new,next_token)=={'activate':False}
+    assert q.activation_status(new,next_token)['activate'] is False
     for _ in range(3):q.maintenance(preallocate=True)
     with q.connect(write=False) as db:
         assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==2
@@ -99,7 +99,7 @@ def test_automatic_preallocation_repeats_after_successor_becomes_ready(tmp_path)
     now[0]+=300  # Lost ready heartbeat expires through the existing lifecycle.
     assert q.request_startup()['run_id']==new
     q.maintenance(preallocate=True)
-    assert q.activation_status(new,next_token)=={'activate':True}
+    assert q.activation_status(new,next_token)['activate'] is True
     q.heartbeat(new,next_token,ready=True)
     q.maintenance(preallocate=True)
     with q.connect(write=False) as db:
@@ -108,16 +108,89 @@ def test_automatic_preallocation_repeats_after_successor_becomes_ready(tmp_path)
         assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==3
 
 
-@pytest.mark.parametrize('enabled',[False,True])
-def test_controller_wires_temporary_prequeue_policy(monkeypatch,tmp_path,enabled):
-    module,queue=maintenance_main_fixture(monkeypatch,tmp_path)
-    monkeypatch.setenv('RKB_BGE_PREQUEUE_SUCCESSOR','1' if enabled else '0')
-    class StopLoop(BaseException):pass
-    def maintenance(*,preallocate=False):
-        assert preallocate is enabled
-        raise StopLoop
-    monkeypatch.setattr(queue,'maintenance',maintenance)
-    with pytest.raises(StopLoop):module.main()
+def test_controller_uses_compute_peer_instead_of_writer_successor(monkeypatch,tmp_path):
+    from regional_knowledge.bge_queue import BgeQueue
+    module=controller()
+    monkeypatch.setenv('KAGGLE_USERNAME','fixture-owner')
+    monkeypatch.setenv('RKB_BGE_KERNEL_SLUG','rkb-bge-m3-cpu')
+    now=[1000.]
+    queue=BgeQueue(tmp_path/'compute-role.sqlite',clock=lambda:now[0])
+    writer_ref='fixture-owner/rkb-bge-m3-cpu'
+    current=queue.request_startup()['run_id']
+    token=queue.launch_claim(current,provider_ref=writer_ref)
+    nonce=queue.prepare_channel(current)
+    queue.launch_record(current,writer_ref,provider_version=470)
+    attachment=queue.attach_channel(current,token,nonce,'writer-incarnation')
+    generation=attachment['connection_generation']
+    queue.heartbeat(current,token,ready=True,connection_generation=generation)
+    parked=queue.reserve_successor()
+    parked_token=queue.launch_claim(parked,provider_ref=writer_ref)
+    queue.launch_record(parked,writer_ref,provider_version=471)
+
+    runs=module.maintain_worker_roles(queue,object())
+    helper_ref='fixture-owner/rkb-bge-m3-cpu-compute'
+    with queue.connect(write=False) as db:
+        pointers=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
+        parked_row=db.execute('SELECT status,launch_state FROM runs WHERE id=?',(parked,)).fetchone()
+        helper_count=db.execute("SELECT count(*) FROM runs WHERE compute_only=1 AND provider_ref=?",(helper_ref,)).fetchone()[0]
+    # Keep the dispatched successor linked as the exact provider owner
+    # until its terminal receipt arrives; only then may the compute slot open.
+    assert tuple(pointers)==(current,parked)
+    assert tuple(parked_row)==('expired','dispatched')
+    assert helper_count==0  # Never launch a third CPU session before exact terminal proof.
+    assert parked in queue.provider_owned_run_ids()
+
+    from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof,_SNAPSHOT,_OBSERVED
+    now[0]+=1
+    with queue.connect(write=False) as db:parked_row=dict(db.execute('SELECT * FROM runs WHERE id=?',(parked,)).fetchone())
+    proof=_NativeTerminalProof({key:parked_row[key] for key in _SNAPSHOT},
+        now[0],now[0],'COMPLETE',_seal=_OBSERVED)
+    assert queue.retire_provider_reservation(proof)
+    with queue.connect(write=False) as db:
+        assert tuple(db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone())==(current,None)
+
+    runs=module.maintain_worker_roles(queue,object())
+    helper=next(row for row in runs if row['provider_ref']==helper_ref)
+    with queue.connect(write=False) as db:
+        helper_row=db.execute('SELECT compute_only,status FROM runs WHERE id=?',(helper['id'],)).fetchone()
+    assert tuple(helper_row)==(1,'starting')
+    assert helper['id'] in queue.provider_owned_run_ids()
+    assert parked not in queue.provider_owned_run_ids()
+    assert module.compute_notebook_ref()==helper_ref
+    runs_again=module.maintain_worker_roles(queue,object())
+    assert next(row for row in runs_again if row['provider_ref']==helper_ref)['id']==helper['id']
+    with queue.connect(write=False) as db:
+        assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1 AND provider_ref=?",(helper_ref,)).fetchone()[0]==1
+        assert db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()[0]==current
+
+
+def test_controller_keeps_unknown_or_attached_successors_fenced(tmp_path):
+    from regional_knowledge.bge_queue import BgeQueue
+    queue=BgeQueue(tmp_path/'successor-fences.sqlite',clock=lambda:1000.)
+    writer_ref='owner/rkb-bge-m3-cpu'
+    current=queue.request_startup()['run_id']
+    token=queue.launch_claim(current,provider_ref=writer_ref)
+    nonce=queue.prepare_channel(current)
+    queue.launch_record(current,writer_ref,provider_version=7)
+    attachment=queue.attach_channel(current,token,nonce,'writer-incarnation')
+    queue.heartbeat(current,token,ready=True,connection_generation=attachment['connection_generation'])
+
+    unknown=queue.reserve_successor()
+    queue.launch_claim(unknown,provider_ref=writer_ref)  # Submission outcome is not known.
+    assert queue.retire_unattached_successor() is None
+    module=controller()
+    module.maintain_worker_roles(queue,object())
+    with queue.connect(write=False) as db:
+        assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1").fetchone()[0]==0
+        assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
+
+    with queue.connect() as db:
+        db.execute("UPDATE runs SET launch_state='dispatched',provider_version=8 WHERE id=?",(unknown,))
+        db.execute("UPDATE runs SET connection_generation=1,channel_active=1 WHERE id=?",(unknown,))
+    assert queue.retire_unattached_successor() is None
+    with queue.connect(write=False) as db:
+        assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
+        assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1").fetchone()[0]==0
 
 
 def test_preparation_failure_receipt_identifies_stage_without_secrets():
@@ -188,6 +261,26 @@ def sqlite_failure(code=None,name=None):
     if name is not None:error.sqlite_errorname=name
     return error
 
+@pytest.mark.parametrize('code,name,expected',[
+    (5,'SQLITE_BUSY',True),(517,'SQLITE_BUSY_SNAPSHOT',True),
+    (261,'SQLITE_BUSY_RECOVERY',True),(10,'SQLITE_IOERR',True),
+    (266,'SQLITE_IOERR_READ',True),(6,'SQLITE_LOCKED',False),
+    (262,'SQLITE_LOCKED_SHAREDCACHE',False),(13,'SQLITE_FULL',False),
+    (None,None,False),
+])
+def test_controller_retry_classifies_sqlite_primary_code(code,name,expected):
+    module=controller()
+    assert module.retryable_controller_queue_error(sqlite_failure(code,name)) is expected
+
+
+@pytest.mark.parametrize('failures,expected',[
+    (1,5),(2,10),(3,20),(4,40),(5,60),(6,60),(30,60),
+])
+def test_controller_queue_retry_delay_is_capped(failures,expected):
+    module=controller()
+    assert module.controller_queue_retry_delay(failures)==expected
+
+
 
 def test_installed_rotation_refreshes_main_before_any_provider_claim(monkeypatch,tmp_path):
     import sys
@@ -212,7 +305,7 @@ def test_installed_rotation_refreshes_main_before_any_provider_claim(monkeypatch
 
 def assert_maintenance_log(caplog,tmp_path,*,retry):
     events=[json.loads(record.message) for record in caplog.records
-        if 'bge_controller_maintenance_failed' in record.message]
+        if 'bge_controller_queue_tick_failed' in record.message]
     assert len(events)==1
     event=events[0]
     assert event['error_type']=='OperationalError'
@@ -274,7 +367,7 @@ def test_maintenance_busy_rolls_back_before_next_tick(monkeypatch,tmp_path,caplo
         if not failed:
             failed.append(True)
             db.execute('UPDATE runs SET useful=-1 WHERE id=?',(run,))
-            raise sqlite_failure(sqlite3.SQLITE_BUSY,'SQLITE_BUSY')
+            raise sqlite_failure(517,'SQLITE_BUSY_SNAPSHOT')
         return expire(db,now)
     monkeypatch.setattr(queue,'_expire',fail_once)
     def owners():
@@ -295,8 +388,8 @@ def test_maintenance_busy_rolls_back_before_next_tick(monkeypatch,tmp_path,caplo
 
 
 @pytest.mark.parametrize('code,name',[
-    (10,'SQLITE_IOERR'),(1,'SQLITE_ERROR'),(6,'SQLITE_LOCKED'),
-    (517,'SQLITE_BUSY_SNAPSHOT'),(None,None),
+    (1,'SQLITE_ERROR'),(6,'SQLITE_LOCKED'),
+    (262,'SQLITE_LOCKED_SHAREDCACHE'),(13,'SQLITE_FULL'),(None,None),
 ])
 def test_maintenance_nonbusy_failure_is_logged_and_reraised(monkeypatch,tmp_path,caplog,code,name):
     module,queue=maintenance_main_fixture(monkeypatch,tmp_path)
@@ -307,6 +400,50 @@ def test_maintenance_nonbusy_failure_is_logged_and_reraised(monkeypatch,tmp_path
     with pytest.raises(type(error)) as caught:module.main()
     assert caught.value is error
     assert_maintenance_log(caplog,tmp_path,retry=False)
+
+
+@pytest.mark.parametrize('stage',['provider_reconciliation','role_maintenance','provider_owner_read'])
+def test_controller_sqlite_ioerr_retries_whole_tick_without_restart_or_launch(
+        monkeypatch,tmp_path,caplog,stage):
+    import sqlite3
+    module,queue=maintenance_main_fixture(monkeypatch,tmp_path)
+    error=sqlite_failure(sqlite3.SQLITE_IOERR,'SQLITE_IOERR')
+    attempts=[]
+    if stage=='provider_reconciliation':
+        def fail_once(*args,**kwargs):
+            if not attempts:
+                attempts.append(True)
+                raise error
+        monkeypatch.setattr(module,'reconcile_provider_history',fail_once)
+    elif stage=='role_maintenance':
+        def fail_once(*args,**kwargs):
+            if not attempts:
+                attempts.append(True)
+                raise error
+            return []
+        monkeypatch.setattr(module,'maintain_worker_roles',fail_once)
+    else:
+        def fail_once():
+            if not attempts:
+                attempts.append(True)
+                raise error
+            return []
+        monkeypatch.setattr(queue,'provider_owned_run_ids',fail_once)
+
+    class StopLoop(BaseException):pass
+    sleeps=[]
+    def tick(seconds):
+        assert seconds==5
+        sleeps.append(seconds)
+        if len(sleeps)==2:raise StopLoop
+    monkeypatch.setattr(module.time,'sleep',tick)
+    with pytest.raises(StopLoop):module.main()
+    assert attempts==[True] and sleeps==[5,5]
+    event=assert_maintenance_log(caplog,tmp_path,retry=True)
+    assert event['stage']==stage
+    assert event['sqlite_errorcode']==sqlite3.SQLITE_IOERR
+    assert event['sqlite_errorname']=='SQLITE_IOERR'
+
 
 @pytest.mark.parametrize('status',['draining','starting'])
 def test_disconnected_attached_run_probes_before_lease_expiry_with_existing_rate_limit(status):
@@ -505,6 +642,46 @@ def test_allocated_standby_waits_before_wss_model_and_pg(tmp_path,monkeypatch):
     assert calls==['observe',('park',30),'observe',('park',30),'observe','wss']
 
 
+def test_standby_retries_transient_broker_failures_until_activation(monkeypatch,capsys,tmp_path):
+    import io
+    spec=importlib.util.spec_from_file_location('offline_parked_worker',Path(__file__).parents[1]/'scripts/production/bge_kaggle_worker.py')
+    worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+    worker.RUN_CONFIG={'run_id':'offline-standby','token':'fixture','broker':'https://example.invalid/bge-worker',
+        'transport':'wss','wait_for_activation':True}
+    now=[0.];sleeps=[];attempts=[]
+    outcomes=[
+        worker.urllib.error.URLError('synthetic broker outage'),
+        worker.urllib.error.HTTPError('https://example.invalid',502,'bad gateway',{},io.BytesIO(b'gateway')),
+        worker.urllib.error.HTTPError('https://example.invalid',503,'service unavailable',{},io.BytesIO(b'unavailable')),
+        {'activate':False,'reason':'predecessor_serving'},
+        {'activate':False,'reason':'predecessor_serving'},
+        {'activate':True},
+    ]
+    monkeypatch.setattr(worker.time,'monotonic',lambda:now[0])
+    def sleep(seconds):
+        sleeps.append(seconds);now[0]+=seconds
+    monkeypatch.setattr(worker.time,'sleep',sleep)
+    def observe(request,timeout):
+        attempts.append(timeout)
+        outcome=outcomes[len(attempts)-1]
+        if isinstance(outcome,BaseException):raise outcome
+        return io.StringIO(json.dumps(outcome))
+    monkeypatch.setattr(worker.urllib.request,'urlopen',observe)
+    monkeypatch.setattr(worker,'Path',lambda _:tmp_path/'summary.json')
+    monkeypatch.setattr(worker,'run_wss_worker',lambda *a,**kw:None,raising=False)
+    worker.main()
+    assert attempts==[30]*6
+    assert sleeps==[30]*5
+    output=capsys.readouterr().out
+    events=[json.loads(line) for line in output.splitlines()]
+    assert [event['event'] for event in events].count('bge_standby_observation_failed')==3
+    pending=[event for event in events if event['event']=='bge_standby_pending']
+    assert len(pending)==2 and all(event['reason']=='predecessor_serving' for event in pending)
+    activated=next(event for event in events if event['event']=='bge_standby_activated')
+    assert activated['attempt']==6 and activated['waited_seconds']==150
+    assert 'bge_standby_timeout' not in output
+
+
 @pytest.mark.parametrize('current_started',[False,True])
 def test_first_allocated_parked_worker_serves_without_waiting_for_queued_current(tmp_path,current_started):
     from regional_knowledge.bge_queue import BgeQueue
@@ -516,13 +693,16 @@ def test_first_allocated_parked_worker_serves_without_waiting_for_queued_current
     token=q.launch_claim(successor,provider_ref=ref)
     q.launch_record(successor,ref,provider_version=8)
     if current_started:assert q.activation_status(current,current_token)=={'activate':True}
-    assert q.activation_status(successor,token)=={'activate':not current_started}
+    assert q.activation_status(successor,token)['activate'] is (not current_started)
     winner,parked=(current,successor) if current_started else (successor,current)
     with q.connect(write=False) as db:
         assert tuple(db.execute('select current_run,successor from control').fetchone())==(winner,parked)
         assert db.execute('select count(*) from runs').fetchone()[0]==2
-    assert q.activation_status(current,current_token)=={'activate':current_started}
-    assert q.activation_status(successor,token)=={'activate':not current_started}
+    current_status=q.activation_status(current,current_token)
+    assert current_status['activate'] is current_started
+    if not current_started:
+        assert current_status['reason']=='predecessor_cold_start_pending'
+    assert q.activation_status(successor,token)['activate'] is (not current_started)
 
 
 @pytest.mark.parametrize('attached',[False,True])
@@ -541,6 +721,46 @@ def test_parked_worker_preserves_current_attachment_and_unresolved_previous_writ
         else:
             old=q._new_run(db,1000.)
             db.execute("update runs set ready_at=900,status='expired',compute_only=0 where id=?",(old,))
-    assert q.activation_status(successor,token)=={'activate':False}
+    assert q.activation_status(successor,token)['activate'] is False
     with q.connect(write=False) as db:
         assert tuple(db.execute('select current_run,successor from control').fetchone())==(current,successor)
+
+
+def test_activation_broker_returns_retryable_503_for_unexpected_queue_failure(caplog):
+    import asyncio
+    import sqlite3
+    from starlette.requests import Request
+    from regional_knowledge.bge_broker import register_routes
+    from regional_knowledge.bge_contract import SPACE
+
+    routes={}
+    class App:
+        def custom_route(self,path,methods):
+            assert methods==['POST']
+            return lambda handler:routes.setdefault(path,handler)
+    class Queue:
+        def activation_status(self,run_id,token):
+            assert (run_id,token)==('fixture-run','fixture-token')
+            error=sqlite3.OperationalError('PRIVATE sqlite path')
+            error.sqlite_errorcode=sqlite3.SQLITE_IOERR
+            error.sqlite_errorname='SQLITE_IOERR'
+            raise error
+
+    register_routes(App(),Queue())
+    body=json.dumps({'space':SPACE,'run_id':'fixture-run'}).encode()
+    scope={'type':'http','http_version':'1.1','method':'POST','scheme':'https',
+        'path':'/bge-worker/activation','raw_path':b'/bge-worker/activation',
+        'query_string':b'','headers':[(b'authorization',b'Bearer fixture-token'),
+            (b'content-length',str(len(body)).encode())],
+        'server':('fixture.invalid',443),'client':('127.0.0.1',12345)}
+    async def receive():
+        return {'type':'http.request','body':body,'more_body':False}
+    response=asyncio.run(routes['/bge-worker/activation'](Request(scope,receive)))
+    assert response.status_code==503
+    assert json.loads(response.body)=={'error':'activation_unavailable'}
+    messages=' '.join(record.message for record in caplog.records)
+    assert 'bge_broker_activation_failed' in messages
+    assert 'OperationalError' in messages
+    assert 'sqlite_errorcode=10' in messages
+    assert 'sqlite_errorname=SQLITE_IOERR' in messages
+    assert 'PRIVATE sqlite path' not in messages
