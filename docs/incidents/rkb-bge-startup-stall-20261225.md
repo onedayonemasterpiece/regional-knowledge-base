@@ -813,7 +813,8 @@ PR description на момент проверки был устаревшим и
 
 - The regional_knowledge startup reference captured in the current incident journal was checked read-only: `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`.
 - Its response is `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`; health reports `notebook.status=draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `read_ready=false`, `health.reason=notebook_not_ready`. A later poll reported heartbeat age 16.603 seconds.
-- This is direct evidence that this referenced runtime is not read-ready at the observation time. It does not identify which subsystem prevents termination or prove the cause of the ingestion's pending Dataset apply. No replacement startup was requested.
+- This is direct evidence that this referenced runtime is not read-ready at the observation time.
+- A subsequent poll remained `status=pending / reason=runtime_termination_pending`, `notebook.status=draining`, `read_ready=false`, but the heartbeat age had returned to `1.433` seconds. A fresh heartbeat is not equivalent to read readiness. It does not identify which subsystem prevents termination or prove the cause of the ingestion's pending Dataset apply. No replacement startup was requested.
 - Continue polling this exact startup reference and the exact book ingestion status at 30–60 second intervals. Once read-ready, reconcile the admitted p180 packet before retrying p181. No new source stage, page advance, or finalization while the native ingestion remains wait.
 
 
