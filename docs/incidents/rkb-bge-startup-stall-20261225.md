@@ -807,3 +807,11 @@ PR description на момент проверки был устаревшим и
 - The returned `startup_ref` length is 51, matching the documented `startup_status` argument contract.
 - Two calls to `startup_status` with that exact ref failed internally without a structured status. No `ready`, `pending`, or `unavailable` response was obtained. No retry used a different ref.
 - Next: retry `startup_status` for the same ref after the client/tool error interval; then repeat the exact original catalog lookup only if status returns ready. Continue to treat the ingestion as pending and do not read cursor 469 or stage while the previous writer packet is in flight.
+
+
+#### 17.13.3. Exact startup reference observed as draining — 2026-12-25
+
+- The regional_knowledge startup reference captured in the current incident journal was checked read-only: `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`.
+- Its response is `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`; health reports `notebook.status=draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `read_ready=false`, `health.reason=notebook_not_ready`. A later poll reported heartbeat age 16.603 seconds.
+- This is direct evidence that this referenced runtime is not read-ready at the observation time. It does not identify which subsystem prevents termination or prove the cause of the ingestion's pending Dataset apply. No replacement startup was requested.
+- Continue polling this exact startup reference and the exact book ingestion status at 30–60 second intervals. Once read-ready, reconcile the admitted p180 packet before retrying p181. No new source stage, page advance, or finalization while the native ingestion remains wait.
