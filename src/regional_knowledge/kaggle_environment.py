@@ -20,7 +20,7 @@ def bootstrap_stage(run_id,stage):
     """Fixed nonsecret cold-path events; no exception/payload serialization."""
     if (type(run_id) is not str or not 1<=len(run_id)<=256 or any(ord(c)<32 for c in run_id)
             or stage not in {'stage0_download','stage0_install','model_tokenizer_load','tokenizer_guard',
-                'native_pg_start','native_pg_probe'}):
+                'native_pg_start','native_pg_probe','native_pg_recovery_ready_wait'}):
         raise ValueError('bootstrap_timing_identity')
     before=time.monotonic()
     print(json.dumps(dict(event='bootstrap_stage',run_id=run_id,stage=stage,state='start')),flush=True)
