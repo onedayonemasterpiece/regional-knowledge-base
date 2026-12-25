@@ -175,19 +175,10 @@ def test_controller_keeps_unknown_or_attached_successors_fenced(tmp_path):
     queue.launch_claim(unknown,provider_ref=writer_ref)  # Submission outcome is not known.
     assert queue.retire_unattached_successor() is None
     module=controller()
-    monkeypatch_env={'KAGGLE_USERNAME':'owner','RKB_BGE_KERNEL_SLUG':'rkb-bge-m3-cpu'}
-    import os
-    prior={key:os.environ.get(key) for key in monkeypatch_env}
-    try:
-        os.environ.update(monkeypatch_env)
-        module.maintain_worker_roles(queue,object())
-        with queue.connect(write=False) as db:
-            assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1").fetchone()[0]==0
-            assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
-    finally:
-        for key,value in prior.items():
-            if value is None:os.environ.pop(key,None)
-            else:os.environ[key]=value
+    module.maintain_worker_roles(queue,object())
+    with queue.connect(write=False) as db:
+        assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1").fetchone()[0]==0
+        assert db.execute('SELECT successor FROM control WHERE id=1').fetchone()[0]==unknown
 
     with queue.connect() as db:
         db.execute("UPDATE runs SET launch_state='dispatched',provider_version=8 WHERE id=?",(unknown,))
