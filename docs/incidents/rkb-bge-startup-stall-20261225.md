@@ -980,3 +980,11 @@ PR description на момент проверки был устаревшим и
 - После получения структурированного ответа использовать только его authoritative `next_action` и cursor. Отдельно подтверждать TEXT и SEM для каждой страницы; при SEM backlog или `continue_pages` дочитывать только реально выданные страницы.
 - Перед finalize проверить physical EOF/tail, исходный archive/receipt, завершённое source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
 - Не связывать этот ingestion с общим startup ref без собственного receipt и не выводить root cause из повторяемого `Target warming` или внутренних ошибок MCP.
+
+
+#### 17.16.3. Repeated status transport failures after persistent wait
+
+- После первоначальной записи 17.16.1 exact `book_ingest(status)` для `0235596b-b798-4f0c-ba95-77cf33f0526d` ещё один раз вернул прежний `processing / Target warming / next_action=wait`. Последующие вызовы того же read-only status несколько раз завершились `The tool failed internally`; один промежуточный exact status между ошибками снова подтвердил прежний wait. Эти внутренние ошибки не являются authoritative state transitions.
+- Повторные `startup_status` для того же reference также вернули внутреннюю ошибку инструмента после структурированных `pending / runtime_termination_pending` ответов. Статус `ready` не наблюдался.
+- Последнее успешно прочитанное состояние ingestion остаётся `processing / Target warming / next_action=wait`; последняя попытка status завершилась внутренней ошибкой, поэтому более свежего authoritative состояния нет. `book_pages` и `stage` не вызывались; не было ни TEXT/SEM применений, ни source archive receipt, ни подтверждения EOF, ни finalize.
+- Не подменять отсутствие последнего ответа оценкой состояния. Продолжение возможно только через exact `book_ingest(status)` того же ingestion после восстановления инструмента; до authoritative `continue_pages` не читать страницы и не создавать другой ingestion.
