@@ -164,7 +164,7 @@ class SourceRestoreCoordinator:
             from .dataset_recovery_store import DatasetSnapshotTransport
             from .kaggle_dataset_tickets import DatasetSnapshotTicketIssuer
             tickets=DatasetSnapshotTicketIssuer(self.queue,self.journal.store.publisher,
-                current=self.current,writer_guard=self.writer)
+                current=self.current,writer_guard=self.writer,ttl_seconds=self.config.seconds)
             tickets.download_checkpoint=self.config.dataset_checkpoint
             transport=DatasetSnapshotTransport(self.journal.store)
         else:
