@@ -404,3 +404,25 @@ PR description на момент проверки был устаревшим и
 - Controller startup reconciled provider version 475 from UNKNOWN to exact terminal ERROR. Current writer 474 continues exchanging `SOURCE_READ`, `DISPATCH`, `RESULT_ACK`, and recovery-phase receipts after the MCP restart.
 - MCP startup also emitted `target_source_routing state=closed reason=SnapshotError code=restore_current_attachment_unavailable`. The service health probe passed and the active WSS writer continued serving source reads, but this snapshot-attachment warning remains a separate unresolved signal.
 - The new worker source is present in the production release and will be embedded by the next safe `kernels_push`; it has not yet been pushed to Kaggle. Therefore detailed worker-side cold-start phase timings are not yet available. The original approximately 18m50 restore/prepare interval is not localized by the first post-deploy samples and remains open.
+
+
+## 17. Повторяющийся pending stage и отказ выдачи следующей страницы — 2026-12-25
+
+**Источник:** August Eduard Preuß, *Preußische Landes- und Volkskunde oder Beschreibung von Preußen* (Königsberg, Gebrüder Bornträger, 1835).  
+**document_id:** `af65e93a-37b8-431e-835a-f4509f8a22f8`  
+**ingestion_id:** `c39fd8b0-1f04-4df7-afa0-92fb27977870`
+
+### 17.1. Подтверждённое состояние
+
+- Исходный `book_ingest(status)` для этого точного ingestion подтвердил `source_archive_status=verified`, `state=staged`, `next_action=continue_pages`; повторный ingestion не создавался.
+- Передний блок и основной текст последовательно просматривались по физическим страницам. Для физ. страниц 39, 40 и 41 выполнены отдельные bounded stage-пакеты; последующее чтение подтвердило их как принятые страницы с `knowledge_reviewed=true`. На физ. странице 39 отдельно сохранены все три сноски; на p40 и p41 — межстраничные span refs и продолжения.
+- Физ. страница 42 (печатная стр. 14; `page_id=9a2ca362-06ae-5d8c-8a66-43e312c2b2f7`) была выдана native reader и визуально проверена. Подготовленный пакет: 8 regions и 7 chunks, включая точный span переносимого слова `Flug-sand` с p41. Первый stage ответил `state=processing`, `next_action=continue_pages`, `next_cursor=43` и `source_archive_status=verified`.
+- Последующий авторитетный status изменился на `state=processing`, `next_action=wait`, сообщение `Exact native command pending apply and durable outcome; resume same operation`. Тот же неизменённый stage страницы 42 повторён несколько раз; durable apply / Dataset Saved не подтверждён, status продолжает возвращать `processing/wait`.
+- Попытки получить физ. страницу 43 на том же ingestion завершились внутренней ошибкой `book_pages`; альтернативный `fetch(page_start=43,page_end=43)` завершился `deadline_exceeded`. Новая страница не получена и stage для неё не отправлялся.
+- Read-only lookup `entity_list` по нескольким географическим названиям и `graph_fetch` для существующих кандидатов также дали временные `deadline_exceeded`; единственный успешный lookup `Balga` вернул несколько одноимённых кандидатов, которые не были автоматически объединены.
+
+### 17.2. Граница вывода и безопасное продолжение
+
+- Это ещё одно наблюдение о незавершённой публикации stage-пакета и нестабильной выдаче следующей страницы на фоне `source_archive_status=verified`. Оно не доказывает повреждение архива и само по себе не локализует причину в BGE worker, PostgreSQL restore, reader, receipt resolution, Dataset persistence или controller.
+- Не создавать новый ingestion, не менять page identity/source text/cursor, не пересылать иной пакет поверх pending-команды и не финализировать. При `next_action=wait` продолжать status не чаще раза в 30–60 секунд и повторять только дословно тот же stage страницы 42. После durable apply — подтвердить page 42 через `book_pages`, затем повторить чтение cursor 43 на том же ingestion.
+- EOF, tail closure, zero SEM backlog и `state=finalized / next_action=done` не подтверждены. Slack не использовался.
