@@ -1069,3 +1069,10 @@ PR description на момент проверки был устаревшим и
 - После получения authoritative action/cursor работать только с реально выданными renderer страницами; для каждой принятой страницы отдельно подтверждать TEXT и SEM. Не переотправлять уже принятые страницы и не создавать новый ingestion.
 - Перед finalize проверить physical EOF/tail, исходный archive/receipt, source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
 - Повторяемый `Target warming` подтверждает недоступность target на момент этих наблюдений, но не устанавливает причину внутри renderer, BGE, PostgreSQL, controller/broker, transport, archive или Dataset persistence. Не выводить root cause из внутренних ошибок MCP.
+
+
+#### 17.18.3. Further exact status calls returned internal errors
+
+- После записи 17.18.1 выполнены ещё два вызова `book_ingest(command=status)` с тем же точным ingestion_id `ec608610-de22-417c-baec-0cdbe6290454`. Оба завершились `The tool failed internally`, без структурированного RKB ответа.
+- Последний положительный authoritative state остаётся второй структурированный ответ: `processing / Target warming / next_cursor=null / next_action=wait`. Новые ошибки инструмента не подтверждают ни readiness, ни изменение ingestion state.
+- `book_pages`, `stage`, `validate` и `finalize` по-прежнему не вызывались; не создавать другой ingestion и не обходить ожидание через общий startup ref.
