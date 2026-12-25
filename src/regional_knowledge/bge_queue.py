@@ -1300,14 +1300,6 @@ class BgeQueue:
             owners.update(r[0] for r in db.execute('select run_id from rkb_writer_control where active!=0 or publication_json is not null'))
         if db.execute("select 1 from sqlite_master where type='table' and name='rkb_telegram_session_lease'").fetchone():
             owners.update(r[0] for r in db.execute('select run_id from rkb_telegram_session_lease'))
-        # A revoked parked successor leaves the writer pointers immediately,
-        # but its exact Kaggle execution still needs terminal-proof reconciliation.
-        owners.update(r[0] for r in db.execute("""
-            SELECT id FROM runs
-            WHERE status='expired' AND launch_state='dispatched' AND provider_version IS NOT NULL
-              AND NOT EXISTS(SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=runs.id)
-            ORDER BY rowid DESC LIMIT 32
-        """))
         return owners
 
     def provider_owned_run_ids(self):
@@ -1358,10 +1350,14 @@ class BgeQueue:
             if run is None:
                 db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
                 return None
-            if run['status']=='expired' and run['launch_state'] in ('pending','dispatched'):
-                # The exact provider owner remains reconciled below when a
-                # version was dispatched; only the stale pointer is removed.
-                db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
+            if run['status']=='expired':
+                known_not_submitted=(run['launch_state']=='pending'
+                    or run['launch_state']=='failed' and run['provider_version'] is None)
+                if known_not_submitted:
+                    db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
+                # Keep every uncertain/dispatched owner in the successor pointer.
+                # The exact-version terminal receipt clears it; until then the
+                # controller must not allocate a second physical Kaggle slot.
                 return run_id
             if (run['status']!='starting'
                     or run['launch_state'] not in ('pending','dispatched')
@@ -1374,7 +1370,8 @@ class BgeQueue:
                 "AND launch_state=? AND channel_active=0 AND connection_generation=0",
                 (run_id,run['launch_state'])).rowcount
             if changed!=1:return None
-            db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
+            if run['launch_state']=='pending':
+                db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
             _LOG.warning('bge_successor_retired run_id=%s launch_state=%s provider_version=%s reason=compute_worker_replaces_parked_writer',
                 run_id,run['launch_state'],run['provider_version'])
             return run_id
