@@ -842,7 +842,7 @@ PR description на момент проверки был устаревшим и
 #### 17.10.7. Cold-start status remains pending on provider v474 — 2026-12-25
 
 - `startup_status` was subsequently called repeatedly with the exact reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`. After two transient internal tool errors, four structured responses all returned `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`, `health.read_ready=false`, `health.reason=notebook_not_ready`.
-- All four responses identify `provider_version=474`, notebook `status=draining`, `launch_state=dispatched`, `connection_generation=19`; heartbeat age changed 17.545s → 1.853s → 5.931s → 10.195s. The changing heartbeat indicates observations are being refreshed; it does not make the reader ready.
+- All five structured responses identify `provider_version=474`, notebook `status=draining`, `launch_state=dispatched`, `connection_generation=19`; heartbeat age changed 17.545s → 1.853s → 5.931s → 10.195s → 1.761s. The changing heartbeat indicates observations are being refreshed; it does not make the reader ready.
 - The documented startup protocol requires repeating the exact original catalog lookup only after this same startup ref returns `ready`. Until then, the current book remains on its exact pending SEM correction and must not read cursor 469 or send a competing stage.
 - This health response confirms RKB target unavailability/read-not-ready. It does not establish why the earlier page 366 SEM packet validation returned `native_source_packet_input_invalid`; keep these as separate observations.
 
@@ -913,3 +913,8 @@ PR description на момент проверки был устаревшим и
 - After an authoritative `book_ingest(status)` returned `processing / wait`, the exact same p180 stage payload was retried without changes to source text, page identity, regions, chunks or graph candidates.
 - The retry failed at tool transport/domain admission with `status=unavailable`, `reason=target_warming`, `error_class=domain`. No stage-apply receipt was returned. This is a runtime-availability failure, not a source-payload rejection, and is not evidence that the p180 packet applied or was rolled back.
 - Keep p180 as the single pending write. Do not retry with a changed payload or advance to p181 until the same ingestion status and startup reference show the prior write can safely resume.
+
+
+#### 17.10.8. Accepted-page metadata must be refreshed before a correction retry
+
+- After restoration, before any new SEM correction, retrieve the full exact `accepted_page` for physical page 381 and preserve its original bounding boxes, `previous_physical_page_index`, and source-unit boundaries along with the already confirmed text/UUIDs. Prior correction attempts must not be used as evidence for geometry fields.
