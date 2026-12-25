@@ -1351,6 +1351,11 @@ class BgeQueue:
             if run is None:
                 db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
                 return None
+            if run['status']=='expired' and run['launch_state'] in ('pending','dispatched'):
+                # The exact provider owner remains reconciled below when a
+                # version was dispatched; only the stale pointer is removed.
+                db.execute('UPDATE control SET successor=NULL WHERE id=1 AND successor=?',(run_id,))
+                return run_id
             if (run['status']!='starting'
                     or run['launch_state'] not in ('pending','dispatched')
                     or run['channel_active'] or run['connection_generation']!=0
