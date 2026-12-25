@@ -782,3 +782,10 @@ PR description на момент проверки был устаревшим и
 - Launcher task metadata is a distinct projection and must not substitute for RKB receipts. Latest prior projection showed five accepted/completed pages, zero semantic_pending_pages, cursor 6, but the RKB native status currently returns target warming. The task is not finalized. Do not call finalize.
 
 **Next safe action:** wait/poll authoritative status every 30–60 seconds. Once out of wait, submit corrected stage for exact p6–p9, with narrative body blocks having continuous `[0, body.length)` coverage. Then continue from returned cursor through all 805 physical pages; verify SEM completion page by page, physical EOF/tail and archive receipt; finish source research; validate zero SEM backlog; only `state=finalized / next_action=done` completes the import. Slack was not used.
+
+#### 17.12.3. Startup reference obtained from exact-source search — 2026-12-25
+
+- A read-only RKB search for the exact p7 caption, scoped to this `document_id`, returned `status=pending`, `reason=target_warming`, `main_state=starting`, `retrieval_mode=lexical_only`, `prior_write_pending=false`, and the startup reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`. No search results were returned; this is not evidence that the p7 text is absent.
+- `startup_status` for that same ref returned `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`, `notebook.status=draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=18`, `heartbeat_age_seconds=12.295`, `read_ready=false`, `health.reason=notebook_not_ready`.
+- Two further read-only polls for the same startup ref failed internally without a structured handler response. No new startup was requested; the exact startup ref remains unchanged.
+- These health signals establish only the current startup-status response. They do not prove a specific root cause or the state of the earlier p7 native stage. Continue polling the same startup ref; after ready, repeat the exact search arguments, then reconcile the exact ingestion via `book_ingest(status)` before staging p8.
