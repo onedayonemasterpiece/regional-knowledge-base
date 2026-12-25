@@ -1045,3 +1045,27 @@ PR description на момент проверки был устаревшим и
 - A later `startup_status` call for the exact shared reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4` returned `pending / target_warming`, `eta_seconds=1320` (~22 minutes, explicitly an estimate based on prior successful launches), notebook `status=starting`, `launch_state=dispatched`, `provider_version=476`, `connection_generation=0`, `heartbeat_age_seconds=37.844`, `read_ready=false`, `reason=notebook_not_ready`.
 - An immediate second startup_status call in the same turn failed internally. The new provider version and starting state are observations only; they do not prove this ingestion has recovered or that the shared startup ref is the causal owner of its wait.
 - No import page was staged or cursor advanced in response to this runtime observation. Continue with the same startup reference and the exact ingestion's authoritative status after the normal wait interval; proceed only when the ingestion itself returns a usable `continue_pages`/cursor.
+
+### 17.19. Рождённая победой. Имена в истории края (2011) — ingestion blocked by target warming — 2026-12-25
+
+**Источник:** *Рождённая победой. Имена в истории края (2011)* (название и год переданы владельцем; библиографические поля оригинала отдельно не сверены).  
+**document_id:** `f4381970-c233-46da-a074-131ce76848d3`  
+**ingestion_id:** `36af76a8-40db-4e84-9ad5-0531f8e2658f`  
+**Telegram original:** https://t.me/c/4368830579/2/549  
+**Task Launcher job:** `1e17bc16-dc32-4618-b8e2-60f799b3d080`
+
+#### 17.19.1. Подтверждённые наблюдения
+
+- Первым действием для exact ingestion был вызван `book_ingest(command=status)`. Структурированный ответ: `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
+- Несколько последующих вызовов того же read-only `book_ingest(status)` завершились внутренней ошибкой MCP без структурированного ответа. Между этими ошибками как минимум один вызов снова успешно вернул те же `processing / Target warming / next_cursor=null / next_action=wait` значения. Внутренние ошибки не являются authoritative state transitions и не подтверждают смену состояния.
+- Отдельное чтение профиля RKB подтвердило подключённый сервис `regional_knowledge`, но для этого ingestion не был выдан собственный `startup_ref`. Не связывать его состояние с ранее известным общим startup reference без точного receipt.
+- При `next_action=wait` в этой сессии не вызывались `book_pages`, `stage`, `validate` или `finalize`. Новые физические страницы не читались и не принимались; новые TEXT/SEM receipts этой сессии отсутствуют. Предшествующая история принятых страниц и `semantic_pending_pages` не раскрыта этими status-ответами и остаётся неизвестной.
+- `source_archive_status=null` не доказывает потерю или повреждение оригинала. EOF/хвост, полный archive/page receipt, завершённое source research, нулевой SEM backlog и `state=finalized / next_action=done` не подтверждены.
+- Новый ingestion не создавался; Slack не использовался. Task Launcher для этой работы зарегистрирован как `started`, затем `progress`; завершение не заявлено.
+
+#### 17.19.2. Безопасное продолжение
+
+- Продолжать только exact `book_ingest(status)` для `36af76a8-40db-4e84-9ad5-0531f8e2658f`, соблюдая интервал 30–60 секунд между структурированными проверками. При `next_action=wait` не вызывать `book_pages`, `stage`, `validate` или `finalize`.
+- После получения authoritative action/cursor работать только с реально выданными renderer страницами; для каждой принятой страницы отдельно подтверждать TEXT и SEM. Не переотправлять уже принятые страницы и не создавать новый ingestion.
+- Перед finalize проверить physical EOF/tail, исходный archive/receipt, source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
+- Повторяемый `Target warming` подтверждает недоступность target на момент этих наблюдений, но не устанавливает причину внутри renderer, BGE, PostgreSQL, controller/broker, transport, archive или Dataset persistence. Не выводить root cause из внутренних ошибок MCP.
