@@ -139,7 +139,8 @@ def test_controller_uses_compute_peer_instead_of_writer_successor(monkeypatch,tm
     assert helper['id'] in queue.provider_owned_run_ids()
     assert parked in queue.provider_owned_run_ids()  # Still awaits exact provider terminal proof.
     assert module.compute_notebook_ref()==helper_ref
-    assert module.maintain_worker_roles(queue,object())[-1]['id'] != ''  # Repeated maintenance remains valid.
+    runs_again=module.maintain_worker_roles(queue,object())
+    assert next(row for row in runs_again if row['provider_ref']==helper_ref)['id']==helper['id']
     with queue.connect(write=False) as db:
         assert db.execute("SELECT count(*) FROM runs WHERE compute_only=1 AND provider_ref=?",(helper_ref,)).fetchone()[0]==1
         assert db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()[0]==current
