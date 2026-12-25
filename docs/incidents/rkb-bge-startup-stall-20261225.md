@@ -683,3 +683,17 @@ PR description на момент проверки был устаревшим и
 - Не создавать новый ingestion, не менять pending/accepted данные, не реконструировать отсутствующие сканы и не stage-ить страницы без выданного изображения и receipt.
 - После восстановления чтения продолжить тот же ingestion с подтверждённого `cursor=11`; обрабатывать только реально выданные страницы. При новом authoritative `processing / wait` соблюдать интервал status 30–60 секунд и не менять pending payload.
 - До finalize отдельно подтвердить TEXT и SEM для каждой страницы, физический EOF/хвост, полный archive receipt, completed source research и `semantic_pending_pages=0`. Только `state=finalized / next_action=done` завершает импорт. Slack не использовался.
+
+
+#### 17.10.4. Rejected SEM-only packet refined against accepted chunk UUIDs — 2026-12-25
+
+- `fetch(source_id, page_start=381, page_end=381)` now succeeded. It confirmed the three already-applied accepted chunks and their exact source evidence IDs:
+  - `p366-c1`: chunk `eb25e007-caf5-5294-bd7f-cadc8792b3c1`, region `1b8965a3-5b63-53a2-8ffc-025402397d65`.
+  - `p366-c2`: chunk `cd4b9000-73d6-5b58-9a2b-c4403fca0162`, region `007179d4-10f1-5000-a4a0-558d6b61b1d7`.
+  - `p366-c3`: chunk `ec21cf70-7cb8-5b9c-a3bd-9b520aae10dc`, region `778796e0-f3c7-5215-9079-4609725c667a`.
+- Search for `Handwerksschutzgeld Eigenkäthner Ermeland` returned the complete printed page 366 passage with `prior_write_pending=false`, `main_state=ready`, data/projection sequence 69502. The text is still retrievable; this does not prove SEM correction is applied.
+- `graph_fetch` for pre-existing Ermeland and Westpreußen references returned `state=candidate` and `semantic_status=model_authored_source_claim_not_verified_identity_or_geometry`. They are not verified identities; do not pass their UUIDs as explicit `entity_id` reuse.
+- SEM-only correction attempts retaining exact page identity/source text/region keys/chunk keys but using unverified `entity_id` values were rejected with `native_source_packet_input_invalid`. A later correction used unique source-global keys without explicit IDs and exact accepted `chunk_id/region_id` evidence; its handler response is currently `processing / wait`, `next_cursor=null`, same pending-apply message, archive `verified`.
+- During this window, `book_pages(cursor=469)`, a repeat read of `book_pages(cursor=381)`, and `book_find(view=units)` returned internal/deadline errors. Do not treat any of these failed reads as an empty result or as evidence that the source has ended. The authoritative latest state remains `processing / wait`; do not advance to cursor 469 until it resolves.
+- External bibliography was cross-checked: volume 4 is 1821; the contents list the List article from p337 and Wutzke’s Drewenz article at p425, followed by Veit’s Memel-harbour article at p458, with the register at p525. The current p453 belongs to Wutzke’s article. No source EOF or zero SEM backlog has been established.
+- No finalization attempted. Keep the exact pending operation identity; do not create a new ingestion or replay accepted text as a new document.
