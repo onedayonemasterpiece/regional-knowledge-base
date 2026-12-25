@@ -194,21 +194,28 @@ class NativeSnapshotTransfer:
     async def download(self, ticket, path, *, operation_key, on_progress=None):
         import aiohttp
         from yarl import URL
-        seconds = self._check(ticket, 'GET', operation_key)
-        path = self._path(path)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        success = False
+        started = time.monotonic()
         used = 0
         response = None
-        started = time.monotonic()
-        last_reported_bytes = 0
-        last_reported_at = started
         operation_hash = hashlib.sha256(operation_key.encode()).hexdigest()[:16]
         ticket_remaining = max(0.0, ticket.expires_at-self.clock())
         def emit(event, **fields):
             print(json.dumps({'event':event,'operation_hash':operation_hash,
                 'bytes_received':used,'bytes_total':ticket.size,
                 'elapsed_seconds':round(time.monotonic()-started,3),**fields}),flush=True)
+        try:
+            seconds = self._check(ticket, 'GET', operation_key)
+        except SnapshotTransferError as error:
+            code=(error.args[0] if len(error.args)==1 and type(error.args[0]) is str
+                else 'snapshot_transfer_rejected')
+            emit('native_snapshot_download_failed',failure_code=code,
+                ticket_remaining_seconds=round(max(0.0,ticket.expires_at-self.clock()),3))
+            raise
+        path = self._path(path)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        success = False
+        last_reported_bytes = 0
+        last_reported_at = started
         emit('native_snapshot_download_start',timeout_seconds=round(seconds,3),
             ticket_remaining_seconds=round(ticket_remaining,3))
         try:
