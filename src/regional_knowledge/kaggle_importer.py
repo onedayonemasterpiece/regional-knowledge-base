@@ -293,13 +293,30 @@ class KaggleSourceImporter:
     def _budget(db):
         # Keep terminal intake identities, receipts and status addressable;
         # only unsettled control rows consume active row/byte capacity.
-        row = db.execute('''SELECT count(*),coalesce(sum(length(CAST(metadata_json AS BLOB))+
+        # This query runs inside the caller's transaction. On start it includes
+        # the uncommitted candidate row; a rejected start rolls that row back.
+        active_rows, active_bytes = db.execute('''SELECT count(*),coalesce(sum(length(CAST(metadata_json AS BLOB))+
             length(CAST(rights_json AS BLOB))+coalesce(length(CAST(stage_json AS BLOB)),0)+
             coalesce(length(CAST(research_json AS BLOB)),0)+
             coalesce(length(CAST(semantic_json AS BLOB)),0)+2048),0) FROM rkb_source_intake_control
             WHERE phase NOT IN ('finalized','failed')''').fetchone()
-        if row[0] > MAX_CONTROL_ROWS or row[1] > MAX_CONTROL_BYTES:
-            raise failure('small_import_control_capacity')
+        row_limit_exceeded = active_rows > MAX_CONTROL_ROWS
+        byte_limit_exceeded = active_bytes > MAX_CONTROL_BYTES
+        if row_limit_exceeded or byte_limit_exceeded:
+            # The MCP boundary allowlists only these bounded counters. Never
+            # expose source IDs, titles, metadata, or per-book byte attribution.
+            raise failure(
+                'small_import_control_capacity',
+                status='unavailable',
+                active_rows=active_rows,
+                active_bytes=active_bytes,
+                max_active_rows=MAX_CONTROL_ROWS,
+                max_active_bytes=MAX_CONTROL_BYTES,
+                remaining_rows=max(0, MAX_CONTROL_ROWS - active_rows),
+                remaining_bytes=max(0, MAX_CONTROL_BYTES - active_bytes),
+                row_limit_exceeded=row_limit_exceeded,
+                byte_limit_exceeded=byte_limit_exceeded,
+            )
 
     async def owned_row(self, principal, ingestion_id):
         async with self._access(principal) as access:

@@ -256,6 +256,7 @@ def _book_mcp_error(exc: Exception) -> ToolError:
     if isinstance(exc, ToolError):
         error_class, reason = "domain", "domain_error"
         raw = str(exc)
+        record = None
         if len(raw) <= 1024:
             try:
                 record = json.loads(raw)
@@ -322,6 +323,25 @@ def _book_mcp_error(exc: Exception) -> ToolError:
         hints = _book_stage_schema_hints(exc)
         if hints:
             response["hints"] = hints
+    if reason == "small_import_control_capacity" and type(record) is dict:
+        # Capacity diagnostics are deliberately aggregate-only. Accept exact
+        # scalar types and conservative bounds; discard any caller-supplied extras.
+        integer_bounds = {
+            "active_rows": (0, 100_000),
+            "max_active_rows": (1, 100_000),
+            "remaining_rows": (0, 100_000),
+            "active_bytes": (0, 64 * 1024 * 1024),
+            "max_active_bytes": (1, 64 * 1024 * 1024),
+            "remaining_bytes": (0, 64 * 1024 * 1024),
+        }
+        for field, (minimum, maximum) in integer_bounds.items():
+            value = record.get(field)
+            if type(value) is int and minimum <= value <= maximum:
+                response[field] = value
+        for field in ("row_limit_exceeded", "byte_limit_exceeded"):
+            value = record.get(field)
+            if type(value) is bool:
+                response[field] = value
     return ToolError(json.dumps(response, separators=(",", ":")))
 
 
