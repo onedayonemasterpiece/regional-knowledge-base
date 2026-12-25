@@ -266,7 +266,7 @@ class WorkerRecoveryPhases:
                     value={'status':'rejected','reason':reason}
             else:
                 try:
-                    value=await self._execute(frame['phase'],frame['arguments'],key,binding,frame)
+                    value=await self._execute_reported(frame['phase'],frame['arguments'],key,binding,frame)
                 except Exception as error:
                     from .kaggle_apply import ApplyExecutionError
                     if (frame['phase']=='apply' and self._initialized is not None
