@@ -552,6 +552,16 @@ PR description на момент проверки был устаревшим и
 **Безопасное продолжение:** только после восстановления target runtime повторить authoritative status exact ingestion и идти по возвращённому next_action/next_cursor. Не создавать новый ingestion, не менять page identity/receipt/source_text/region/chunk keys, не перечитывать и не переотправлять страницы 0–4. При wait соблюдать 30–60 секунд между status. До finalize отдельно подтвердить TEXT+SEM по каждой странице, physical EOF/tail, archive receipt, completed source research и semantic_pending_pages=0; только state=finalized / next_action=done означает завершение. Slack не использовался.
 
 
+#### 17.8.4. Диагностика того же cold start — 2026-12-25
+
+- Один точный search по уже известному document_id=6ae603b4-78b1-462a-a8e4-448397690861 с query «ЖЕНЩИНЫ ПРУССИИ» вернул results=[], status=pending, reason=target_warming, main_state=starting, retrieval_mode=lexical_only, startup_ref=rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4. Это не queued import/search result и не подтверждение отсутствия документа.
+- Первый startup_status того же ref вернул pending / runtime_termination_pending; health source=heartbeat_observation, notebook.status=draining, launch_state=dispatched, provider_version=474, connection_generation=18, heartbeat_age_seconds≈4.786, read_ready=false, reason=notebook_not_ready; eta_seconds=null.
+- Три последующих startup_status вызова того же ref завершились внутренней ошибкой без structured status. Ни один вызов не вернул ready; исходный поиск после старта не повторялся. Новая задача/запуск не создавались.
+- Это измерение подтверждает, что в момент наблюдения provider version 474 оставался в draining/not-ready состоянии несмотря на свежий heartbeat. Оно не доказывает первопричину и не позволяет приписать задержку BGE, PostgreSQL, controller/broker, transfer или source archive.
+
+**Безопасное продолжение:** продолжать polling только startup_ref выше до status=ready; затем повторить точный исходный search один раз. До подтверждения ready не запускать отдельные поиски, не создавать новый ingestion и не продвигаться за cursor 5. После восстановления продолжить exact ingestion по authoritative book_ingest(status).
+
+
 ### 17.9. Калининградские альтернативы: смена target runtime во время публикации первого пакета — 2026-12-25
 
 **Источник:** *Калининградские альтернативы*; Telegram original: https://t.me/c/4368830579/2/548  
