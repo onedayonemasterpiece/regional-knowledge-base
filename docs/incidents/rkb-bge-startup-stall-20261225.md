@@ -906,3 +906,10 @@ PR description на момент проверки был устаревшим и
 - Повторяемый `Target warming` подтверждает недоступность target на момент этих наблюдений, но не устанавливает причину внутри renderer, BGE, PostgreSQL, controller/broker, transport, archive или Dataset persistence. Slack не использовался.
 
 **Внешняя библиографическая ссылка:** https://www.sinref.ru/000_uchebniki/02700kultura/993_Katalog_muzei_fond_muzei_7/031.htm
+
+
+#### 17.13.4. Identical p180 stage retry rejected before handler — 2026-12-25
+
+- After an authoritative `book_ingest(status)` returned `processing / wait`, the exact same p180 stage payload was retried without changes to source text, page identity, regions, chunks or graph candidates.
+- The retry failed at tool transport/domain admission with `status=unavailable`, `reason=target_warming`, `error_class=domain`. No stage-apply receipt was returned. This is a runtime-availability failure, not a source-payload rejection, and is not evidence that the p180 packet applied or was rolled back.
+- Keep p180 as the single pending write. Do not retry with a changed payload or advance to p181 until the same ingestion status and startup reference show the prior write can safely resume.
