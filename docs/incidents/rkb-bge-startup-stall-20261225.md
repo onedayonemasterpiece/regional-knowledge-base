@@ -940,3 +940,11 @@ PR description на момент проверки был устаревшим и
 - Seventh structured `startup_status` response for exact ref `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`: `pending/runtime_termination_pending`, provider v474, notebook `draining`, `launch_state=dispatched`, `connection_generation=19`, `read_ready=false`, heartbeat age 8.499 s.
 - Latest exact `book_ingest(status)` for ingestion `a4d881b1-72a1-40e5-a595-0d580b20c5f1`: `processing / Target warming / next_cursor=null / next_action=wait`, `indexing=null`, `source_archive_status=null`. The last positive archive value for this ingestion was `verified`.
 - No next page read, competing stage, new ingestion, or finalize was attempted. Continue same startup_ref/status route and accepted-page metadata re-read before correction retry; only `state=finalized / next_action=done` completes the import.
+
+
+#### 17.10.10. Eighth startup check and terminal book status — 2026-12-25
+
+- Eighth structured `startup_status` response for exact ref `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`: `pending/runtime_termination_pending`, provider v474 notebook `draining`, `launch_state=dispatched`, `connection_generation=19`, `read_ready=false`, heartbeat age 18.349 s.
+- Final status in this work interval for ingestion `a4d881b1-72a1-40e5-a595-0d580b20c5f1`: `processing`, message `Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`. Last positive source archive confirmation for this exact ingestion was `verified`.
+- Task Launcher job `27a61308-42c5-4410-a02b-6e28228a1e28` remains `progress`, not `done`. The admitted pending correction to accepted physical page 381/printed 366 is not durably confirmed, and next cursor 469 remains unopened.
+- EOF, complete archive/receipt at final tail, `semantic_pending_pages=0`, and `state=finalized / next_action=done` have not been established. No finalize, new ingestion, parallel reader, or Slack action occurred.
