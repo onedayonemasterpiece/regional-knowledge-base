@@ -371,3 +371,12 @@ PR description на момент проверки был устаревшим и
 Подтверждена повторяемая внутренняя ошибка штатной выдачи страницы на курсоре 22 для данного ingestion. Архив при этом отмечен как verified; данных недостаточно, чтобы обвинять архив, receipt resolution, renderer или конкретную нижележащую подсистему. Не обходить page path внешней копией PDF/DjVu и не менять ingestion/cursor.
 
 Безопасное продолжение: сохранить этот же ingestion и cursor 22; после восстановления штатной выдачи получить только реально выданные страницы, визуально вычитать их, stage ограниченный пакет новых страниц и довести TEXT+SEM до нулевого backlog перед проверкой EOF и finalize. Slack не использовался.
+
+
+### 14.4. Повторная выдача и текущий write outcome
+
+- Повторный `book_pages(cursor=32, batch_size=1)` на том же ingestion успешно выдал страницу: `page_id=8c6ad60b-8078-5681-bb09-a5faec68bfb8`, `physical_page_index=32`, печатная стр. 19; full native text and visual image were complete; image receipt `145ce7396023744037fc519b8f8bbd51696eb2e2f453ad4d0e0d54847f6f209d`.
+- Страница 19 сверена с image и отправлена в один-page stage с пятью семантическими chunks, графовыми evidence refs и теми же существующими identity IDs. Первый stage response и точный повтор по `next_action=wait` оба вернули `state=processing`, `next_action=wait`, `next_cursor=null`, `message=Exact native command pending apply and durable outcome; resume same operation`. Подтверждения APPLIED/Saved пока нет.
+- Во время pending stage `book_pages(cursor=33, batch_size=4)` выдал физическую стр. 33 (печатная стр. 20), page id `6196c54d-2b3a-5366-911f-1794427669c6`, full image and native text; receipt `031854fb27df7e760680572376927efb9112e5fb5fa7ef6453353c548ff96d49`. Она продолжает обрыв текста стр. 19 `... Schaufel (as.` → `scüfla)` и далее §43–45. Её stage отложен до durable outcome предыдущей команды.
+- Дополнительная попытка чтения cursor 34 завершилась внутренней ошибкой инструмента без page payload; не повторялась. `book_find(view=units)` для первых 8 units подтвердил открытый `natau1937-hauptteil`, однако дополнительная пагинация units завершилась `deadline_exceeded`; точные unit IDs §§42–45 пока не подтверждены.
+- В текущем состоянии не утверждать Saved, SEM-complete или finalized. Продолжить status не чаще 30–60 секунд; при `next_action=wait` повторять только идентичную pending stage-команду. После подтверждения APPLIED проверить tail refs, корректно соединить перенос через стр. 19–20 и продолжить с cursor 34.
