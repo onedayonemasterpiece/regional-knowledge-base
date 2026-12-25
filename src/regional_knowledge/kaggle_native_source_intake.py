@@ -653,7 +653,9 @@ class NativeSourceIntake:
                         with self.queue.connect(write=False) as db:
                             for page in pages:
                                 accepted=accepted_model_page(db,row,page['physical_page_index'])
-                                if not accepted or accepted['page']['regions']!=page['regions']:
+                                # Legacy page receipts may lack regions; absence is not evidence of equality.
+                                accepted_regions=accepted['page'].get('regions') if accepted else None
+                                if not isinstance(accepted_regions,list) or accepted_regions!=page.get('regions'):
                                     return False
                         return True
                     same=await asyncio.to_thread(same_accepted_regions)
