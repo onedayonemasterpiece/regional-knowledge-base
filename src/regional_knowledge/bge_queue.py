@@ -1329,8 +1329,15 @@ class BgeQueue:
                 (provider_ref,)).fetchone()
             if previous:
                 if not previous['compute_only']:raise ValueError('writer notebook cannot be a compute slot')
-                if not db.execute('select 1 from bge_provider_terminal_receipts where run_id=?',
-                        (previous['id'],)).fetchone():
+                terminal=db.execute('select 1 from bge_provider_terminal_receipts where run_id=?',
+                    (previous['id'],)).fetchone()
+                # A known pre-submission rejection owns no Kaggle execution;
+                # a fresh durable run may safely retry the same stable slug.
+                # Dispatching/dispatched outcomes remain fenced until exact
+                # native terminal proof, even when local leases have expired.
+                known_not_submitted=(previous['launch_state']=='failed'
+                    and previous['provider_version'] is None)
+                if not terminal and not known_not_submitted:
                     return previous['id']
             run_id=self._new_run(db,self.clock())
             db.execute('update runs set compute_only=1,provider_ref=? where id=?',(provider_ref,run_id))
