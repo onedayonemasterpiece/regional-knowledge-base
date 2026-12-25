@@ -948,3 +948,11 @@ PR description на момент проверки был устаревшим и
 - Final status in this work interval for ingestion `a4d881b1-72a1-40e5-a595-0d580b20c5f1`: `processing`, message `Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`. Last positive source archive confirmation for this exact ingestion was `verified`.
 - Task Launcher job `27a61308-42c5-4410-a02b-6e28228a1e28` remains `progress`, not `done`. The admitted pending correction to accepted physical page 381/printed 366 is not durably confirmed, and next cursor 469 remains unopened.
 - EOF, complete archive/receipt at final tail, `semantic_pending_pages=0`, and `state=finalized / next_action=done` have not been established. No finalize, new ingestion, parallel reader, or Slack action occurred.
+
+
+#### 17.14.1. Shared startup reference still not ready — 2026-12-25
+
+- An exact `entity_list(kinds=[person], query='Johann von Mengede', limit=3)` read attempt in the same RKB session returned `status=unavailable`, `reason=target_warming`, with startup_ref `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`. The attempted call set also included other person-name queries; retry the exact Johann query after readiness and then do the remaining identity searches.
+- `startup_status` for that shared reference returned `pending / runtime_termination_pending`, `eta_seconds=null`; health: notebook `draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `read_ready=false`, `reason=notebook_not_ready`. Later startup-status calls remained pending or failed internally.
+- `book_ingest(status)` for this exact ingestion also later failed internally; the last structured exact ingestion status before those internal errors was `processing / wait / Target warming`, `next_cursor=null`, `source_archive_status=null`. The startup ref is a general RKB runtime observation and is not proven to be the causal startup ref for this ingestion.
+- No new page was issued, no stage retried, no accepted page re-read, and no finalize attempted while warming. The corrected four-page packet is not yet submitted; p6–p9 remain only visually read, not durably accepted.
