@@ -1429,15 +1429,35 @@ class BgeQueue:
             if first:_LOG.info('bge_standby_allocation_observed run_id=%s',run_id)
             control=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
             current=db.execute('SELECT * FROM runs WHERE id=?',(control['current_run'],)).fetchone()
+            terminal_pending=self._runtime_termination_pending(db)
             if (control['successor']==run_id and current and current['status']=='starting'
                     and current['launch_state']=='dispatched' and not current['connection_generation']
                     and json.loads(current['diagnostics']).get('allocation_observed_at') is None
-                    and not self._runtime_termination_pending(db)):
+                    and not terminal_pending):
                 # Both owned notebooks are parked; use the first actual CPU.
                 db.execute('UPDATE control SET current_run=?,successor=? WHERE id=1',(run_id,current['id']))
                 _LOG.info('bge_allocated_successor_selected run_id=%s parked_run_id=%s',run_id,current['id'])
                 return {'activate':True}
-            return {'activate':control['current_run']==run_id and not self._runtime_termination_pending(db)}
+            if control['current_run']==run_id and not terminal_pending:
+                return {'activate':True}
+            if terminal_pending:
+                reason='predecessor_terminal_receipt_pending'
+            elif control['successor']==run_id:
+                if current is None:
+                    reason='predecessor_missing'
+                elif current['status']=='ready':
+                    reason='predecessor_serving'
+                elif current['status']=='draining':
+                    reason='predecessor_draining'
+                elif current['launch_state']=='dispatching':
+                    reason='predecessor_submission_pending'
+                elif current['status']=='starting' and current['launch_state']=='dispatched':
+                    reason='predecessor_attached' if current['connection_generation'] else 'predecessor_cold_start_pending'
+                else:
+                    reason='predecessor_cold_start_pending'
+            else:
+                reason='not_current_or_successor'
+            return {'activate':False,'reason':reason}
 
     def launch_claim(self, run_id, *, provider_ref=None):
         with self.connect() as db:
