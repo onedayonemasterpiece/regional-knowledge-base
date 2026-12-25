@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import inspect
-import logging
 import secrets
 import time
 
@@ -19,9 +18,6 @@ MAX_PHASE_FRAME_BYTES = 4 * 1024 * 1024
 MAX_PHASE_RESULT_BYTES = 120 * 1024  # Reserve result envelope/claim identity bytes.
 from .original_intake import PHASES as ORIGINAL_PHASES
 from .kaggle_snapshot_drill import DRILL_PHASES
-_LOG=logging.getLogger(__name__)
-
-
 PHASES = frozenset({'capture','prepare','apply','finish','verify','source_history',
     'dataset_verify','snapshot_status','capture_upload','schema_bundle_stage','schema_migrate','read_handler_status','read_handler_stage','read_handler_activate','read_handler_rollback'})|ORIGINAL_PHASES|DRILL_PHASES
 
@@ -186,19 +182,19 @@ class WorkerRecoveryPhases:
     async def _execute_reported(self,phase,args,key,binding,frame):
         started=time.monotonic()
         self._note_progress()
-        _LOG.info(encode(dict(event='native_recovery_phase_start',run_id=self.factory.identity[0],
-            phase=phase,operation_hash=sha(key.encode()))).decode())
+        print(encode(dict(event='native_recovery_phase_start',run_id=self.factory.identity[0],
+            phase=phase,operation_hash=sha(key.encode()))).decode(),flush=True)
         try:
             result=await self._execute(phase,args,key,binding,frame)
         except BaseException as error:
             self._note_progress()
-            _LOG.warning(encode(dict(event='native_recovery_phase_failed',run_id=self.factory.identity[0],
+            print(encode(dict(event='native_recovery_phase_failed',run_id=self.factory.identity[0],
                 phase=phase,operation_hash=sha(key.encode()),error_type=type(error).__name__,
-                elapsed_seconds=round(time.monotonic()-started,3))).decode())
+                elapsed_seconds=round(time.monotonic()-started,3))).decode(),flush=True)
             raise
         self._note_progress()
-        _LOG.info(encode(dict(event='native_recovery_phase_complete',run_id=self.factory.identity[0],
-            phase=phase,operation_hash=sha(key.encode()),elapsed_seconds=round(time.monotonic()-started,3))).decode())
+        print(encode(dict(event='native_recovery_phase_complete',run_id=self.factory.identity[0],
+            phase=phase,operation_hash=sha(key.encode()),elapsed_seconds=round(time.monotonic()-started,3))).decode(),flush=True)
         return result
 
     async def wait_initialized(self,database,run_id,launch_nonce,runtime_incarnation):
@@ -208,8 +204,8 @@ class WorkerRecoveryPhases:
             self._progress.clear()
             remaining=self.initialization_no_progress_seconds-(time.monotonic()-self._last_progress_at)
             if remaining<=0:
-                _LOG.error(encode(dict(event='native_recovery_initialization_stalled',
-                    run_id=run_id,stalled_seconds=round(time.monotonic()-self._last_progress_at,3))).decode())
+                print(encode(dict(event='native_recovery_initialization_stalled',
+                    run_id=run_id,stalled_seconds=round(time.monotonic()-self._last_progress_at,3))).decode(),flush=True)
                 raise TimeoutError('native_recovery_initialization_no_progress')
             try:
                 await asyncio.wait_for(self._progress.wait(),timeout=min(30,remaining))
