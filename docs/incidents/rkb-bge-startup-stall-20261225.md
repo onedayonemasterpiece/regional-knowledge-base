@@ -350,3 +350,24 @@ PR description на момент проверки был устаревшим и
 ### 14.3. Безопасное продолжение
 
 Сохранить тот же ingestion и cursor `32`; после восстановления штатной выдачи продолжить чтение с этого курсора, визуально проверить реально выданные страницы, stage только новые reviewed pages и обеспечить TEXT+SEM. Не создавать новый ingestion, не менять cursor, не переотправлять принятые страницы и не финализировать при непроверенном EOF или ненулевом SEM backlog.
+
+
+## 15. Internal error при выдаче страницы другого ingestion — 2026-12-25
+
+**Источник:** *Die Prussen. Die alten Bewohner Ostpreussens*.  
+**ingestion_id:** `f648774a-ff4e-44e7-889b-f53e9b049fc0`  
+**document_id:** `5274a3a3-b2ea-4660-98fe-4187330d1f7f`
+
+### 15.1. Наблюдение
+
+- Первичный `book_ingest(status)` вернул `state=staged`, `next_action=continue_pages`, `next_cursor=22`, `source_archive_status=verified`; сообщение указывает, что предыдущий пакет опубликован и нужно продолжить чтение. В предупреждениях присутствует `model_authored_research_pending`.
+- `book_pages(ingestion_id=f648774a-ff4e-44e7-889b-f53e9b049fc0, cursor="22", batch_size=4)` завершился внутренней ошибкой инструмента без выдачи содержимого страницы.
+- Повторный `book_ingest(status)` подтвердил то же `staged / continue_pages / next_cursor=22` и тот же `document_id`; статус не показывает продвижения.
+- Повтор того же `book_pages` запроса вернул `status=unknown, reason=internal_error, error_class=internal`. Это внутренняя ошибка, не клиентский safety rejection и не доменный `native_original_page_unavailable`.
+- Новая страница не была получена; `book_ingest(stage)` не вызывался. SEM для новых страниц не подтверждён, EOF и finalize не проверялись.
+
+### 15.2. Граница вывода и продолжение
+
+Подтверждена повторяемая внутренняя ошибка штатной выдачи страницы на курсоре 22 для данного ingestion. Архив при этом отмечен как verified; данных недостаточно, чтобы обвинять архив, receipt resolution, renderer или конкретную нижележащую подсистему. Не обходить page path внешней копией PDF/DjVu и не менять ingestion/cursor.
+
+Безопасное продолжение: сохранить этот же ingestion и cursor 22; после восстановления штатной выдачи получить только реально выданные страницы, визуально вычитать их, stage ограниченный пакет новых страниц и довести TEXT+SEM до нулевого backlog перед проверкой EOF и finalize. Slack не использовался.
