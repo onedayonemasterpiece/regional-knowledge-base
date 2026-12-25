@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import inspect
+import logging
 import secrets
+import time
 
 from .kaggle_pg_snapshot_native import SnapshotError, encode, sha
 
@@ -160,7 +162,13 @@ class WorkerRecoveryPhases:
             raise TypeError('retained native factory and scoped transfer required')
         self.factory,self.download,self.workspace=factory,download,workspace
         self._sessions={};self._results={};self._lock=asyncio.Lock()
-        self._ready=asyncio.Event();self._initialized=None;self._initialization_error=None;self.drill=None
+        self._ready=asyncio.Event();self._progress=asyncio.Event()
+        self._initialized=None;self._initialization_error=None;self.drill=None
+        self._last_progress_at=time.monotonic()
+        # One recovery dispatch is bounded to 900s by its existing controller
+        # owner. Allow a small reconciliation margin, but never let a missing
+        # phase/owner keep the Kaggle process attached forever.
+        self.initialization_no_progress_seconds=16*60
         # Assigned only by the already prepared TargetRuntime. No uploaded
         # pathname, module bytes or resource reference enters this WSS phase.
         self.read_handler_slot=None
@@ -168,10 +176,42 @@ class WorkerRecoveryPhases:
         self.schema_control=None
         self.snapshot_io=None
 
+    def _note_progress(self):
+        self._last_progress_at=time.monotonic()
+        self._progress.set()
+
+    async def _execute_reported(self,phase,args,key,binding,frame):
+        started=time.monotonic()
+        self._note_progress()
+        _LOG.info(encode(dict(event='native_recovery_phase_start',run_id=self.factory.identity[0],
+            phase=phase,operation_hash=sha(key.encode()))).decode())
+        try:
+            result=await self._execute(phase,args,key,binding,frame)
+        except BaseException as error:
+            self._note_progress()
+            _LOG.warning(encode(dict(event='native_recovery_phase_failed',run_id=self.factory.identity[0],
+                phase=phase,operation_hash=sha(key.encode()),error_type=type(error).__name__,
+                elapsed_seconds=round(time.monotonic()-started,3))).decode())
+            raise
+        self._note_progress()
+        _LOG.info(encode(dict(event='native_recovery_phase_complete',run_id=self.factory.identity[0],
+            phase=phase,operation_hash=sha(key.encode()),elapsed_seconds=round(time.monotonic()-started,3))).decode())
+        return result
+
     async def wait_initialized(self,database,run_id,launch_nonce,runtime_incarnation):
         if database!=self.factory.database or (run_id,launch_nonce,runtime_incarnation)!=self.factory.identity:
             raise SnapshotError('recovery_runtime_identity_changed')
-        await self._ready.wait()
+        while not self._ready.is_set():
+            self._progress.clear()
+            remaining=self.initialization_no_progress_seconds-(time.monotonic()-self._last_progress_at)
+            if remaining<=0:
+                _LOG.error(encode(dict(event='native_recovery_initialization_stalled',
+                    run_id=run_id,stalled_seconds=round(time.monotonic()-self._last_progress_at,3))).decode())
+                raise TimeoutError('native_recovery_initialization_no_progress')
+            try:
+                await asyncio.wait_for(self._progress.wait(),timeout=min(30,remaining))
+            except asyncio.TimeoutError:
+                continue
         if self._initialization_error is not None:raise self._initialization_error
         # TargetRuntime verifies this retained capability immediately before
         # opening its reader pool; waiting must not repeat that native probe.
@@ -218,7 +258,7 @@ class WorkerRecoveryPhases:
                 # Only a fixed, secret-free result crosses the WSS boundary;
                 # CancelledError/BaseException still propagates normally.
                 try:
-                    value=await self._execute(frame['phase'],frame['arguments'],key,binding,frame)
+                    value=await self._execute_reported(frame['phase'],frame['arguments'],key,binding,frame)
                 except Exception:
                     reason=('snapshot_capture_rejected' if frame['phase']=='capture' else
                         'dataset_checkpoint_verify_rejected' if frame['phase']=='dataset_verify' else
