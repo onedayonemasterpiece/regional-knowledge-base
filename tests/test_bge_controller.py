@@ -133,7 +133,9 @@ def test_controller_uses_compute_peer_instead_of_writer_successor(monkeypatch,tm
         pointers=db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone()
         parked_row=db.execute('SELECT status,launch_state FROM runs WHERE id=?',(parked,)).fetchone()
         helper_count=db.execute("SELECT count(*) FROM runs WHERE compute_only=1 AND provider_ref=?",(helper_ref,)).fetchone()[0]
-    assert tuple(pointers)==(current,None)
+    # Keep the dispatched successor linked as the exact provider owner
+    # until its terminal receipt arrives; only then may the compute slot open.
+    assert tuple(pointers)==(current,parked)
     assert tuple(parked_row)==('expired','dispatched')
     assert helper_count==0  # Never launch a third CPU session before exact terminal proof.
     assert parked in queue.provider_owned_run_ids()
@@ -144,6 +146,8 @@ def test_controller_uses_compute_peer_instead_of_writer_successor(monkeypatch,tm
     proof=_NativeTerminalProof({key:parked_row[key] for key in _SNAPSHOT},
         now[0],now[0],'COMPLETE',_seal=_OBSERVED)
     assert queue.retire_provider_reservation(proof)
+    with queue.connect(write=False) as db:
+        assert tuple(db.execute('SELECT current_run,successor FROM control WHERE id=1').fetchone())==(current,None)
 
     runs=module.maintain_worker_roles(queue,object())
     helper=next(row for row in runs if row['provider_ref']==helper_ref)
