@@ -39,7 +39,7 @@ def test_ready_writer_can_prequeue_one_successor_without_activating_it(tmp_path)
     generated=controller().worker_source(template,q,new,next_token,'https://example.invalid/bge-worker',transport='wss')
     assert "'wait_for_activation': True" in generated
     q.launch_record(new,ref,provider_version=8)
-    assert q.activation_status(new,next_token)=={'activate':False}
+    assert q.activation_status(new,next_token)=={'activate':False,'reason':'predecessor_serving'}
     with pytest.raises(RevokedRun):q.activation_status(new,'wrong-token')
     for step in range(1,ROTATE_SECONDS//60+1):
         now[0]=1000.+step*60
@@ -48,20 +48,20 @@ def test_ready_writer_can_prequeue_one_successor_without_activating_it(tmp_path)
     with q.connect(write=False) as db:
         assert tuple(db.execute('SELECT current_run,successor FROM control').fetchone())==(run,new)
         assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]=='draining'
-    assert q.activation_status(new,next_token)=={'activate':False}
+    assert q.activation_status(new,next_token)['activate'] is False
     # Local pointer loss is not native termination proof.
     with q.connect() as db:
         db.execute("UPDATE runs SET status='expired' WHERE id=?",(run,))
         db.execute('UPDATE control SET current_run=NULL')
     q.maintenance()
-    assert q.activation_status(new,next_token)=={'activate':False}
+    assert q.activation_status(new,next_token)['activate'] is False
     from regional_knowledge.kaggle_provider_terminal import _NativeTerminalProof, _SNAPSHOT, _OBSERVED
     with q.connect(write=False) as db:old=dict(db.execute('SELECT * FROM runs WHERE id=?',(run,)).fetchone())
     now[0]+=1
     proof=_NativeTerminalProof({k:old[k] for k in _SNAPSHOT},now[0],now[0],'COMPLETE',_seal=_OBSERVED)
     assert q.retire_provider_reservation(proof)
     q.maintenance()
-    assert q.activation_status(new,next_token)=={'activate':True}
+    assert q.activation_status(new,next_token)['activate'] is True
     from regional_knowledge.bge_queue import runtime_started
     with q.connect() as db:db.execute('UPDATE runs SET ready_at=? WHERE id=?',(now[0],new))
     with q.connect(write=False) as db:
@@ -88,7 +88,7 @@ def test_automatic_preallocation_repeats_after_successor_becomes_ready(tmp_path)
     q.maintenance(preallocate=True)
     with q.connect(write=False) as db:new=db.execute('SELECT successor FROM control').fetchone()[0]
     next_token=q.launch_claim(new,provider_ref=ref);q.launch_record(new,ref,provider_version=8)
-    assert q.activation_status(new,next_token)=={'activate':False}
+    assert q.activation_status(new,next_token)['activate'] is False
     for _ in range(3):q.maintenance(preallocate=True)
     with q.connect(write=False) as db:
         assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==2
@@ -99,7 +99,7 @@ def test_automatic_preallocation_repeats_after_successor_becomes_ready(tmp_path)
     now[0]+=300  # Lost ready heartbeat expires through the existing lifecycle.
     assert q.request_startup()['run_id']==new
     q.maintenance(preallocate=True)
-    assert q.activation_status(new,next_token)=={'activate':True}
+    assert q.activation_status(new,next_token)['activate'] is True
     q.heartbeat(new,next_token,ready=True)
     q.maintenance(preallocate=True)
     with q.connect(write=False) as db:
@@ -611,13 +611,13 @@ def test_first_allocated_parked_worker_serves_without_waiting_for_queued_current
     token=q.launch_claim(successor,provider_ref=ref)
     q.launch_record(successor,ref,provider_version=8)
     if current_started:assert q.activation_status(current,current_token)=={'activate':True}
-    assert q.activation_status(successor,token)=={'activate':not current_started}
+    assert q.activation_status(successor,token)['activate'] is (not current_started)
     winner,parked=(current,successor) if current_started else (successor,current)
     with q.connect(write=False) as db:
         assert tuple(db.execute('select current_run,successor from control').fetchone())==(winner,parked)
         assert db.execute('select count(*) from runs').fetchone()[0]==2
     assert q.activation_status(current,current_token)=={'activate':current_started}
-    assert q.activation_status(successor,token)=={'activate':not current_started}
+    assert q.activation_status(successor,token)['activate'] is (not current_started)
 
 
 @pytest.mark.parametrize('attached',[False,True])
@@ -636,6 +636,6 @@ def test_parked_worker_preserves_current_attachment_and_unresolved_previous_writ
         else:
             old=q._new_run(db,1000.)
             db.execute("update runs set ready_at=900,status='expired',compute_only=0 where id=?",(old,))
-    assert q.activation_status(successor,token)=={'activate':False}
+    assert q.activation_status(successor,token)['activate'] is False
     with q.connect(write=False) as db:
         assert tuple(db.execute('select current_run,successor from control').fetchone())==(current,successor)
