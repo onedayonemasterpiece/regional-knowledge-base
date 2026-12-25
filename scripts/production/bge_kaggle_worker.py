@@ -79,34 +79,58 @@ def _load_model(artifacts):
             return ResidentEncoder(encode,tokenizer,artifacts,artifacts.model_directory,_MODEL_LOAD_COUNT)
     return encode
 
-STANDBY_WAIT_SECONDS = 10 * 60
-
-
 def main(*, prepare_runtime=None, close_runtime=None, recovery_handler=None, snapshot_channel=None):
     config=RUN_CONFIG;started=time.monotonic();stop=threading.Event()
     if config.get('wait_for_activation'):
         standby_started=time.monotonic()
-        print(json.dumps({'event':'bge_standby_wait','run_id':config['run_id']}),flush=True)
+        attempt=0
+        print(json.dumps({'event':'bge_standby_wait','run_id':config['run_id'],
+            'retry_seconds':30,'request_timeout_seconds':30}),flush=True)
         while True:
-            remaining=STANDBY_WAIT_SECONDS-(time.monotonic()-standby_started)
-            if remaining<=0:
-                print(json.dumps({'event':'bge_standby_timeout','run_id':config['run_id'],
-                    'waited_seconds':round(time.monotonic()-standby_started,3)}),flush=True)
-                raise RuntimeError('bge_standby_activation_timeout')
+            attempt+=1
+            request_started=time.monotonic()
             request=urllib.request.Request(config['broker']+'/activation',
                 data=json.dumps({'run_id':config['run_id'],'space':SPACE}).encode(),
                 headers={'Authorization':'Bearer '+config['token'],'Content-Type':'application/json'},method='POST')
             try:
-                with urllib.request.urlopen(request,timeout=min(30,remaining)) as response:
-                    if json.load(response).get('activate') is True:break
+                with urllib.request.urlopen(request,timeout=30) as response:
+                    observation=json.load(response)
+                request_seconds=time.monotonic()-request_started
+                waited_seconds=time.monotonic()-standby_started
+                if observation.get('activate') is True:
+                    print(json.dumps({'event':'bge_standby_activated','run_id':config['run_id'],
+                        'attempt':attempt,'waited_seconds':round(waited_seconds,3),
+                        'request_seconds':round(request_seconds,3)}),flush=True)
+                    break
+                reason=observation.get('reason')
+                allowed_reasons={'predecessor_terminal_receipt_pending','predecessor_serving',
+                    'predecessor_cold_start_pending','predecessor_attached','predecessor_draining',
+                    'predecessor_missing','not_current_or_successor','predecessor_submission_pending'}
+                print(json.dumps({'event':'bge_standby_pending','run_id':config['run_id'],
+                    'attempt':attempt,'waited_seconds':round(waited_seconds,3),
+                    'request_seconds':round(request_seconds,3),
+                    'reason':reason if reason in allowed_reasons else 'activation_not_granted',
+                    'retry_seconds':30}),flush=True)
             except urllib.error.HTTPError as error:
-                if 400<=error.code<500 and error.code!=429:raise
-                print(json.dumps({'event':'bge_standby_observation_failed','http_status':error.code}),flush=True)
+                request_seconds=time.monotonic()-request_started
+                if 400<=error.code<500 and error.code!=429:
+                    print(json.dumps({'event':'bge_standby_rejected','run_id':config['run_id'],
+                        'attempt':attempt,'waited_seconds':round(time.monotonic()-standby_started,3),
+                        'request_seconds':round(request_seconds,3),'http_status':error.code}),flush=True)
+                    raise
+                print(json.dumps({'event':'bge_standby_observation_failed','run_id':config['run_id'],
+                    'attempt':attempt,'waited_seconds':round(time.monotonic()-standby_started,3),
+                    'request_seconds':round(request_seconds,3),'http_status':error.code,
+                    'retry_seconds':30}),flush=True)
             except (TimeoutError,OSError) as error:
-                print(json.dumps({'event':'bge_standby_observation_failed','error_type':type(error).__name__}),flush=True)
-            remaining=STANDBY_WAIT_SECONDS-(time.monotonic()-standby_started)
-            if remaining>0:time.sleep(min(30,remaining))
-        print(json.dumps({'event':'bge_standby_activated','run_id':config['run_id']}),flush=True)
+                request_seconds=time.monotonic()-request_started
+                number=getattr(error,'errno',None)
+                print(json.dumps({'event':'bge_standby_observation_failed','run_id':config['run_id'],
+                    'attempt':attempt,'waited_seconds':round(time.monotonic()-standby_started,3),
+                    'request_seconds':round(request_seconds,3),'error_type':type(error).__name__,
+                    **({'error_errno':number} if type(number) is int else {}),
+                    'retry_seconds':30}),flush=True)
+            time.sleep(30)
     if prepare_runtime is not None and config.get('transport') != 'wss':
         raise ValueError('resident preparation requires the existing WSS channel')
     if prepare_runtime is not None and (config.get('shared_reads') is not True
