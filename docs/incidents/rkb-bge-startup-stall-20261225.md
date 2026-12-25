@@ -503,3 +503,24 @@ PR description на момент проверки был устаревшим и
 - Внутренние ошибки p10/status не локализуют дефект в reader, target runtime, BGE, PostgreSQL, controller, receipt resolution или Dataset persistence. Не считать текущий случай подтверждением того же root cause, что и предыдущие инциденты.
 - До продолжения получить авторитетный status для **того же** ingestion. Не перечитывать принятые страницы 0–9, не создавать новый ingestion, не отправлять изменённый пакет и не финализировать. После восстановления штатной выдачи продолжить с физ. p10 только при подтверждённом `continue_pages` и отсутствии pending write; затем отдельно подтвердить TEXT и SEM для новых страниц, физический EOF/хвост, research и только после этого finalize.
 
+
+
+### 17.7. Mundart und Siedelung: reader internal error при cursor 58 — 2026-12-25
+
+**Источник:** *Mundart und Siedelung im nordöstlichen Ostpreußen*, Otto Natau, 1937.  
+**document_id:** `dcbed6f0-690c-4f17-a269-7a8326aaf611`  
+**ingestion_id:** `758d4e83-247d-4e26-84aa-d0fe18bc4d47`
+
+#### 17.7.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для exact ingestion вернул `state=staged`, `next_action=continue_pages`, `next_cursor=58`, `source_archive_status=verified`, `warnings=[native_source_sql_rolled_back]`. Сообщение handler: current packet phase rejected; earlier accepted pages remain searchable; продолжать с `next_cursor`, не replay accepted commands.
+- `book_find(query=точное название)` подтвердил совпадение названия, автора Otto Natau, 1937, document_id выше и active_revision=1.
+- `book_pages(cursor=58,batch_size=4)` завершился внутренней ошибкой без page payload; повторный status оставил тот же cursor и состояние. Повтор `book_pages(cursor=58,batch_size=4)`, а затем `batch_size=1`, вернул `status=unknown, reason=internal_error`. Ни одна страница с cursor 58 не была выдана или staged.
+- Read-only `fetch(source_id=document_id,page_start=57,page_end=57,limit=8)` завершился `status=ok`: для физической страницы 57 возвращены шесть принятых chunks, ordinals 290–295; observed_data_seq и observed_projection_seq равны 69207. Это подтверждает доступность части ранее опубликованных данных, но не глобальный SEM backlog=0.
+- `catalog(command=get)` и `indexing_status(document_id)` в текущем tool profile вернули `tool_not_supported_in_profile`; это не является свидетельством отсутствия данных или неисправности конкретного backend-компонента.
+
+#### 17.7.2. Граница вывода и безопасное продолжение
+
+- Page-reader для cursor 58 сейчас не предоставляет визуальный page payload, хотя авторитетный status и чтение ранее принятой страницы 57 работают. Это не локализует причину в reader, target runtime, BGE, PostgreSQL, controller, receipt resolution или Dataset persistence; root cause не установлен.
+- Не создавать новый ingestion, не менять cursor и не пытаться заменить `book_pages` неподтверждённым источником текста. Не отправлять stage для cursor 58 без выданной и визуально проверенной страницы. Принятые страницы не переотправлять.
+- После восстановления reader продолжить тот же ingestion с cursor 58, проверить каждую страницу и SEM до нулевого backlog, физически подтвердить EOF/хвост, завершить source research и только затем вызвать finalize. На момент этой записи `finalized/done`, EOF и zero SEM backlog не подтверждены. Slack не использовался.
