@@ -60,8 +60,15 @@ def retryable_controller_queue_error(error):
     if not isinstance(error,sqlite3.OperationalError):return False
     code=getattr(error,'sqlite_errorcode',None)
     if type(code) is not int:return False
-    return (code==sqlite3.SQLITE_BUSY
+    return ((code & 0xff)==sqlite3.SQLITE_BUSY
         or (code & 0xff)==getattr(sqlite3,'SQLITE_IOERR',10))
+
+
+def controller_queue_retry_delay(consecutive_failures):
+    """Capped exponential retry delay for a controller queue tick."""
+    if type(consecutive_failures) is not int or consecutive_failures < 1:
+        raise ValueError('positive consecutive failure count required')
+    return min(5.0 * (2 ** min(consecutive_failures-1,4)),60.0)
 
 
 def provider_phase(status):
@@ -376,6 +383,9 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
     state=queue.path.parent/'bge-launches';state.mkdir(mode=0o700,exist_ok=True)
     probed={}
     dataset_probe_at=None;dataset_probe=None
+    queue_tick_failures=0
+    queue_tick_failure_logged_at=None
+    queue_tick_backoff_seconds=0.0
     while True:
         queue_step='provider_reconciliation'
         try:
@@ -386,16 +396,35 @@ def main(*, target_spec=None, recovery_journal=None, target_config_path=None):
             owners=queue.provider_owned_run_ids()
         except Exception as error:
             retry=retryable_controller_queue_error(error)
+            if retry:
+                queue_tick_failures+=1
+                retry_seconds=controller_queue_retry_delay(queue_tick_failures)
+                now=time.monotonic()
+                # Emit the first failure immediately, then at most once/minute
+                # while the storage fault persists; never flood the journal.
+                if (queue_tick_failure_logged_at is None
+                        or now-queue_tick_failure_logged_at>=60):
+                    logging.error(json.dumps({'event':'bge_controller_queue_tick_failed',
+                        'stage':queue_step,'error_type':type(error).__name__,
+                        'retry_next_tick':True,'consecutive_failures':queue_tick_failures,
+                        'retry_seconds':retry_seconds, **failure_facts(error)}))
+                    queue_tick_failure_logged_at=now
+                queue_tick_backoff_seconds+=retry_seconds
+                # Queue/reconciliation only: no launch/stop/terminal decision
+                # is made until a complete subsequent tick succeeds.
+                time.sleep(retry_seconds)
+                continue
             logging.error(json.dumps({'event':'bge_controller_queue_tick_failed',
                 'stage':queue_step,'error_type':type(error).__name__,
-                'retry_next_tick':retry, **failure_facts(error)}))
-            if retry:
-                # Never turn SQLite I/O failure into a controller restart or
-                # infer terminal provider state. Skip all launch processing;
-                # retry the entire idempotent/read-first queue tick after 5s.
-                time.sleep(5)
-                continue
+                'retry_next_tick':False, **failure_facts(error)}))
             raise
+        if queue_tick_failures:
+            logging.warning(json.dumps({'event':'bge_controller_queue_tick_recovered',
+                'consecutive_failures':queue_tick_failures,
+                'backoff_seconds':round(queue_tick_backoff_seconds,3)}))
+            queue_tick_failures=0
+            queue_tick_failure_logged_at=None
+            queue_tick_backoff_seconds=0.0
         for run in runs:
             if run['id'] not in owners:continue
             run_id=run['id'];ref=notebook_ref(run,state);slug=ref.rsplit('/',1)[-1]
