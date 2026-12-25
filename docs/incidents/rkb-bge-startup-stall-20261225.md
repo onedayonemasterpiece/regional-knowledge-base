@@ -719,3 +719,29 @@ PR description на момент проверки был устаревшим и
 - Follow the explicit previous-packet guard: poll authoritative status at 30–60 second intervals; do not submit any stage while the earlier packet is applying. Once the target is ready, resolve the admitted packet before cursor advancement. If a new correction is required, use accepted UUIDs exactly; p366-c3 chunk UUID is `ec21cf70-7cb8-5b9c-a3bd-9b520aae10dc`, region UUID `778796e0-f3c7-5215-9079-4609725c667a`.
 - External table-of-contents review confirms List p337, Faber p381, Wutzke Drewenz p425, Veit Memel harbour p458, meteorological section p517, register p525, then corrections. Printed p525 is not evidence of physical EOF.
 - No p469 page was read, no new TEXT was staged, no EOF or SEM-zero receipt obtained, and no finalize attempted.
+
+### 17.12. Этот удивительный песок (1983) — packet apply ожидает, затем target warming — 2026-12-25
+
+**Источник:** *Этот удивительный песок* / Т. Г. Буруковская (1983).  
+**document_id:** `f47c6db1-4e32-45e8-87fe-a2893d5da831`  
+**ingestion_id:** `ce108ad0-ba50-460c-ab7d-ce092daa0105`  
+**Task Launcher job:** `52f8b020-5af0-4139-bba4-d4a3c159bcd5`
+
+#### 17.12.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для exact ingestion подтвердил существующий source, `state=staged`, `next_action=continue_pages`, `source_archive_status=verified`; нового ingestion не создавали.
+- Пакет физических страниц 0–3 был принят; последующий status вернул `staged / continue_pages`, `next_cursor=4`, archive `verified`. RKB search вернул два полных фрагмента обложки (автор/заглавие и аннотация), `status=ok`, `prior_write_pending=false`.
+- Отдельная `metadata.catalog_update` принята и подтверждена поисковой проекцией: `Этот удивительный песок`, автор `Т. Г. Буруковская`, 1983.
+- Пакет физических страниц 4–5 был принят; после ожидания status вернул `staged / continue_pages / next_cursor=6`, archive `verified`. RKB search затем вернул полный текст рецензентов (С. М. Кравченко, М. С. Бараш), оформителей (Е. В. Полякова, Н. Ф. Маркова), шифр, издательские коды и copyright; `prior_write_pending=false`.
+- Физическая страница 6 (`page_id=1823254b-3935-5fe5-bc60-ef42d0994c3c`, image receipt `471d1c92b179cb27396ba368b6614cfff17f2e64359edd58a0626789e6da79fc`) визуально прочитана и stage принял пакет с `next_cursor=7`. После последующего status пакет стал `staged / continue_pages / next_cursor=7`, archive `verified`. Search вернул полный авторский текст и благодарность рецензенту на locator `pages 7`; `prior_write_pending=false`.
+- Физическая страница 7 (`page_id=d5f3f453-9b15-52e5-b22e-93022bd6f723`, image receipt `aab106c9880b7005dbfa2c3c71f80d8930e7b80fd7971f1243e31296f17968db`) визуально прочитана: заголовок «СОКРОВИЩЕ ПОД НОГАМИ», подпись «Обычный гранит. На фоне красного полевого шпата сплели забавный узор кристаллы кварца и слюды», крупная чёрно-белая фотография гранита. Stage handler принял этот пакет с `next_cursor=8`, но следующий stage страницы 8 получил `previous_packet_applying`; это не было принятием страницы 8.
+- Физическая страница 8 (`page_id=17e6776e-7b8f-5812-9914-d9f076c39f90`, image receipt `b104839fbf5572edc09006cfd2c9ee8274526f2604f5315bf20e6ff76687c14b`) визуально прочитана: подпись «И снова — гранит, правда, не совсем обычный, пейзажный» и крупное изображение образца. Её stage не принят, так как предыдущий пакет ещё применялся.
+- После этого `book_ingest(status)` сначала вернул `processing / wait`, `Exact native command pending apply and durable outcome`, archive `verified`. Последующие status вернули `Target warming; resume book_ingest(status)`, без cursor и без `startup_ref`; в этих ответах `source_archive_status=null`. Последнее положительное состояние архива — `verified`.
+- Внешнее библиографическое исследование: каталог КГТУ/ИРБИС указывает Татьяну Григорьевну Буруковскую (1942–2010), библиографию на с. 133, минералогическую/геологическую тематику и состав из 141 основной страницы, [2] и [15] листов цветных фотографий; каталог БГАРФ и официальный исторический альманах Калининграда указывают 143 с. Это не подменяет физическую проверку хвоста оригинального DjVu.
+
+#### 17.12.2. Граница вывода и безопасное продолжение
+
+- Принятие stage handler не доказывает durable Dataset apply или завершённую SEM. Для страниц 0–6 есть последующие `staged` statuses и/или поисковое подтверждение; для страницы 7 её TEXT/SEM durable outcome в последнем состоянии не подтверждён; страницу 8 нельзя считать принятой.
+- Повторяемые `Target warming`/внутренняя ошибка инструмента не локализуют дефект в renderer, BGE, PostgreSQL, controller, transport, archive receipt или Dataset persistence и не доказывают общий root cause с другими ingestion.
+- Не создавать новый ingestion, не переотправлять принятые страницы 0–6, не менять identity/source text/region/chunk keys ожидающего пакета p7 и не stage-ить p8 до снятия previous-packet guard. Следующий безопасный шаг — authoritative `book_ingest(status)` того же ingestion с интервалом 30–60 секунд; после восстановления использовать только возвращённый `next_action/next_cursor`, затем повторить прежний неизменённый p8 stage.
+- SEM zero backlog, физический EOF/хвост, полный archive/page receipt, completed research и `state=finalized / next_action=done` не подтверждены. `finalize` не вызывался. Slack не использовался.
