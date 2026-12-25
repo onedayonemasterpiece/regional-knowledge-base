@@ -1015,3 +1015,26 @@ PR description на момент проверки был устаревшим и
 - После получения authoritative action/cursor работать только с реально выданными renderer страницами; для каждой принятой страницы отдельно подтверждать TEXT и SEM. Не переотправлять уже принятые страницы.
 - Перед finalize проверить physical EOF/tail, исходный archive/receipt, source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
 - Не связывать этот ingestion с общим startup reference и не выводить root cause из одного повторяемого `Target warming`.
+
+
+### 17.18. Liv-, Esth- und Curländisches Urkundenbuch. Band 12 (1910) — target warming — 2026-12-25
+
+**Источник:** *Liv-, Esth- und Curländisches Urkundenbuch. Band 12 (1910)* (название из запроса; библиографию оригинала необходимо подтвердить по титульному листу и импринту).  
+**document_id:** `0ea96814-698b-4bfe-98ff-e22232e9542c`  
+**ingestion_id:** `ec608610-de22-417c-baec-0cdbe6290454`
+
+#### 17.18.1. Подтверждённые наблюдения
+
+- Первый точный `book_ingest(command=status)` по этому ingestion вернул `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
+- Повторная структурированная проверка того же ingestion вернула те же значения. Третий вызов status завершился `The tool failed internally` без структурированного ответа; это не является переходом состояния и не подтверждает readiness.
+- В этой сессии `book_pages`, `stage`, `validate` и `finalize` не вызывались; новых страниц не выдавали и новые TEXT/SEM применения не выполняли. Состояние ранее принятых страниц и точное значение `semantic_pending_pages` остаются неизвестными — их нельзя выводить из пустых `knowledge_extraction` / `story_extraction`.
+- `source_archive_status=null` и `indexing=null` не доказывают отсутствие исходного файла или потерю архива; полный original/page receipt и SEM backlog пока не подтверждены.
+- Внешняя библиографическая сверка: BHK перечисляет Band 12 как 1460–1471, bearbeitet von August von Bulmerincq, Riga–Moskau 1910 (https://www.balt-hiko.de/publikationen/livlaendisches-urkundenbuch-bhk/). Каталог Biblioteka Kórnicka PAN даёт развёрнутое описание Abt. 1, Bd. 12, 1460–1472, называет Philipp Schwartz и August von Bulmerincq, издателя J. Deubner, Riga/Moskau, 1910 и языки немецкий, латинский и русский (https://platforma.bk.pan.pl/pl/search_results/1030994). Диапазон лет и формулировка ответственности в этих внешних записях расходятся; окончательные поля регистрации следует брать с фактически выданного титульного листа/импринта, не сглаживая расхождение догадкой.
+- Физический EOF/хвост, полный архив/receipt, завершённое source research в RKB, нулевой SEM backlog и `state=finalized / next_action=done` не установлены. Новый ingestion не создавался; Slack не использовался.
+
+#### 17.18.2. Безопасное продолжение
+
+- Продолжать только точный `book_ingest(status)` для `ec608610-de22-417c-baec-0cdbe6290454`, соблюдая интервал 30–60 секунд между успешными структурированными проверками. При `next_action=wait` не вызывать `book_pages`, `stage`, `validate` или `finalize`.
+- Не связывать этот ingestion с общим startup reference без receipt, возвращённого именно для него; повторный `The tool failed internally` не заменяет authoritative status.
+- После выхода из wait использовать тот же ingestion и только выданные RKB cursor/action и страницы; отдельно подтверждать TEXT и SEM для каждой реально прочитанной страницы.
+- Перед finalize проверить физический EOF/хвост, полный исходный archive/page receipt, source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
