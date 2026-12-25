@@ -246,3 +246,25 @@ async def test_cold_successor_uses_frozen_restore_with_newer_verified_journal(ow
         assert p.reads==before
     finally:
         await startup.source_dispatch.aclose();startup.config.spool.close();startup.config.writer_owner.close()
+
+
+def test_only_pre_ready_run_selects_newer_verified_checkpoint(tmp_path,monkeypatch):
+    from test_verified_restart_checkpoint import setup
+    from regional_knowledge import kaggle_source_owners as owners
+    _verified_restart_restore_for_run=owners._verified_restart_restore_for_run
+
+    p,submitted,latest,_=setup(tmp_path)
+    original=submitted.dataset_checkpoint
+    before=list(p.reads)
+    starting=_verified_restart_restore_for_run(p.q,submitted,'stream',run_status='starting',ready_at=None)
+    assert starting.dataset_checkpoint==latest
+    assert starting.manifest.sha256==latest.manifest.sha256
+    assert submitted.dataset_checkpoint==original
+    observed={}
+    def retain_submitted(queue,restore,stream,*,checkpoint=None):
+        observed['checkpoint']=checkpoint
+        return restore
+    monkeypatch.setattr(owners,'_verified_restart_restore',retain_submitted)
+    ready=_verified_restart_restore_for_run(p.q,submitted,'stream',run_status='ready',ready_at=100.)
+    assert ready is submitted and observed['checkpoint']==original
+    assert p.reads==before
