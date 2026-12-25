@@ -994,3 +994,24 @@ PR description на момент проверки был устаревшим и
 - Повторные `startup_status` для того же reference также вернули внутреннюю ошибку инструмента после структурированных `pending / runtime_termination_pending` ответов. Статус `ready` не наблюдался.
 - Последнее успешно прочитанное состояние ingestion остаётся `processing / Target warming / next_action=wait`; последняя попытка status завершилась внутренней ошибкой, поэтому более свежего authoritative состояния нет. `book_pages` и `stage` не вызывались; не было ни TEXT/SEM применений, ни source archive receipt, ни подтверждения EOF, ни finalize.
 - Не подменять отсутствие последнего ответа оценкой состояния. Продолжение возможно только через exact `book_ingest(status)` того же ingestion после восстановления инструмента; до authoritative `continue_pages` не читать страницы и не создавать другой ingestion.
+
+
+### 17.18. Янтарный берег — ingestion blocked by target warming — 2026-12-25
+
+**Источник:** *Янтарный берег* (название передано владельцем; библиографические поля оригинала отдельно не сверены).  
+**document_id:** `25134538-4c76-4215-9352-b78333e68bf5`  
+**ingestion_id:** `00b2177d-eed0-43b6-8c3a-d977c9bdf966`
+
+#### 17.18.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(command=status)` для exact ingestion вернул `state=processing`, сообщение `Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
+- Повторная структурированная проверка того же exact ingestion после выдержанного интервала вновь вернула те же значения. Это подтверждает повторяемое ожидание target на момент двух ответов, но не устанавливает причину или конкретную подсистему.
+- В этой сессии `book_pages`, `stage`, `validate` и `finalize` не вызывались: пока `next_action=wait`, страницы не запрашивались и новые TEXT/SEM применения не подтверждены. Данные о возможных ранее принятых страницах и `semantic_pending_pages` этими ответами не раскрыты и остаются неизвестными.
+- `source_archive_status=null` не доказывает потерю или повреждение оригинала. EOF/хвост, полный archive/page receipt, завершённое source research, нулевой SEM backlog и `state=finalized / next_action=done` не подтверждены. Новый ingestion не создавался; Slack не использовался.
+
+#### 17.18.2. Безопасное продолжение
+
+- Продолжать только exact `book_ingest(status)` для `00b2177d-eed0-43b6-8c3a-d977c9bdf966` с интервалом 30–60 секунд между проверками. При `next_action=wait` не вызывать `book_pages`, `stage`, `validate` или `finalize`.
+- После получения authoritative action/cursor работать только с реально выданными renderer страницами; для каждой принятой страницы отдельно подтверждать TEXT и SEM. Не переотправлять уже принятые страницы.
+- Перед finalize проверить physical EOF/tail, исходный archive/receipt, source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
+- Не связывать этот ingestion с общим startup reference и не выводить root cause из одного повторяемого `Target warming`.
