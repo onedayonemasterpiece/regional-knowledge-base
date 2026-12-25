@@ -1088,3 +1088,26 @@ PR description на момент проверки был устаревшим и
 
 - Ещё одна точная проверка `book_ingest(command=status)` для `ec608610-de22-417c-baec-0cdbe6290454` снова вернула `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
 - Следовательно, на последней проверке target всё ещё не выдаёт разрешённое действие для продолжения страниц. Это не доказывает потерю оригинала или root cause; новые `book_pages`, `stage`, `validate` и `finalize` не запускались.
+
+
+### 17.20. Heimatkunde von Königsberg — ingestion blocked by target warming — 2026-12-25
+
+**Источник:** *Heimatkunde von Königsberg i. Pr.* (издание подтверждается внешней карточкой РГБ; точная титульная форма должна быть сверена с изображением RKB).  
+**document_id:** `7aead406-feb5-4813-86a6-3382cda99d36`  
+**ingestion_id:** `7c718f03-75c0-4b44-ac29-4918ded1b349`  
+**Task Launcher job:** `740ef09b-ba06-4d90-a97f-ad935b111775`
+
+#### 17.20.1. Подтверждённые наблюдения
+
+- Первым действием для exact ingestion вызван `book_ingest(command=status)`. Получен структурированный ответ: `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
+- Две последующие точные проверки того же ingestion также вернули `processing / Target warming / next_cursor=null / next_action=wait` без изменения остальных перечисленных полей. Это подтверждает повторяемое ожидание target по трём структурированным ответам, но не устанавливает причину внутри renderer, BGE, PostgreSQL, controller/broker, transport, archive или Dataset persistence.
+- При `next_action=wait` в этой сессии не вызывались `book_pages`, `stage`, `validate` или `finalize`. Новые страницы не выдавались; TEXT/SEM применения этой сессии не подтверждены. История принятых до неё страниц и фактический `semantic_pending_pages` остаются неизвестными; пустые `knowledge_extraction` / `story_extraction` не означают нулевой backlog.
+- `source_archive_status=null` не доказывает потерю или повреждение оригинала. EOF/хвост, полный archive/page receipt, завершённое source research, нулевой SEM backlog и `state=finalized / next_action=done` не подтверждены. Новый ingestion не создавался; Slack не использовался.
+- Внешняя библиографическая сверка по карточке РГБ: Richard Armstedt и Richard Fischer, *Heimatkunde von Königsberg i. Pr.: mit Abschnitten aus der Bürgerkunde, 31 Abbildungen und 2 Kartenskizzen*, Kommissionsverlag von Wilhelm Koch, Königsberg, 1895, 306 с., немецкий язык (https://search.rsl.ru/ru/record/01004446757). Титульная OCR-копия подтверждает те же выходные данные, но регистрационные поля RKB следует сверить с фактически выданной страницей оригинала.
+
+#### 17.20.2. Безопасное продолжение
+
+- Продолжать только exact `book_ingest(status)` для `7c718f03-75c0-4b44-ac29-4918ded1b349`, соблюдая интервал 30–60 секунд между структурированными проверками. При `next_action=wait` не вызывать `book_pages`, `stage`, `validate` или `finalize`.
+- Не связывать этот ingestion с общим startup reference без receipt, возвращённого именно для него; повторяемый `Target warming` не устанавливает root cause.
+- После получения authoritative action/cursor работать только с реально выданными renderer страницами; для каждой принятой страницы отдельно подтверждать TEXT и SEM. Не переотправлять уже принятые страницы и не создавать другой ingestion.
+- Перед finalize проверить physical EOF/tail, исходный archive/page receipt, source research и `semantic_pending_pages=0`. Успех — исключительно `state=finalized / next_action=done`.
