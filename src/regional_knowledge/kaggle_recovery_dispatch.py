@@ -239,8 +239,20 @@ class RecoveryPhaseDispatch:
                 artifact=approval.blob
             else:
                 artifact=BlobRef(**identity['arguments']['blob'])
-            ticket=await self.snapshot_tickets.issue_download(self._bindings[job_id],
-                identity['operation_key'],artifact)
+            ticket_started=time.monotonic()
+            try:
+                ticket=await self.snapshot_tickets.issue_download(self._bindings[job_id],
+                    identity['operation_key'],artifact)
+            except BaseException as error:
+                _LOG.warning('recovery_download_ticket_failed run_id=%s generation=%s phase=%s job_id=%s '
+                    'blob_bytes=%s error_type=%s elapsed_ms=%.3f',
+                    run_id,generation,identity['phase'],job_id,artifact.size,type(error).__name__,
+                    (time.monotonic()-ticket_started)*1000)
+                raise
+            _LOG.info('recovery_download_ticket_issued run_id=%s generation=%s phase=%s job_id=%s '
+                'blob_bytes=%s elapsed_ms=%.3f',
+                run_id,generation,identity['phase'],job_id,artifact.size,
+                (time.monotonic()-ticket_started)*1000)
             payload['download_ticket']=ticket.wire()
         from .original_intake import PHASES as ORIGINAL_PHASES
         if identity['phase'] in ORIGINAL_PHASES:
