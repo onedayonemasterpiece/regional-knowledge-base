@@ -207,6 +207,63 @@ PR description на момент проверки был устаревшим и
 - Предыдущий агент ошибочно предложил десятиминутный standby timeout и 16-минутный watchdog. Пользователь отверг первый; второй не должен отменять прогрессирующую операцию.
 - Следующий этап — не очередное расширение PR, а восстановление сквозной временной шкалы на production и измерение DevCoveer/controller/SQLite и snapshot path.
 
+## 11. Дополнение по тому же run #473 — 2026-12-25, после лога 2139 с
+
+**Run ID:** 39bdb595-4705-4dc5-960c-e57586ad1173. Это тот же Kaggle #473, а не новый запуск.
+
+### 11.1. Сверка времени с реальным журналом DevCoveer
+
+- Kaggle Python start timestamp: 1798193919.368 = 10:18:39.368 UTC.
+- Пользовательский снимок Running for 2139.3s соответствует примерно 10:54:18.7 UTC.
+- В системном журнале действующего regional-knowledge-base.service уже в 10:54:41 UTC появились recovery_phase_queued / recovery_phase_dispatch для того же run_id и phase=apply; затем приходили receipts, status=accepted, и RESULT_ACK отправлялся обратно ноутбуку.
+- Следовательно, тишина в Kaggle output не означала, что процесс полностью бездействует. Прогресс этой части recovery виден в DevCoveer journal, а не в пользовательском output ноутбука.
+- До 11:00:19 UTC в двух раздельных видимых фрагментах journal насчитывается не менее 50 завершённых apply с accepted receipts. Это нижняя граница по доступным фрагментам, не полный размер replay.
+- В первом фрагменте многие apply занимали около 0.2–0.7 с, отдельные — около 10–16 с. В последнем фрагменте наблюдалась операция total_ms=15794.887; ещё 13 apply были приняты в коротком хвосте 10:59:24–11:00:02 UTC.
+- В последнем извлечённом журнале по этому run нет finish и snapshot_recovery_verified. На момент последней записи 11:00:19 UTC RKB target ещё не подтверждён как READY. Read attempts в 10:59–11:00 продолжали завершаться как status=pending, reason=target_warming, при этом backend_elapsed_ms составлял примерно 46–89 ms. То есть DevCoveer API отвечал быстро, но поисковый target ещё не был доступен.
+- В controller log provider version #473 продолжала наблюдаться как RUNNING в повторных чтениях. Это не доказывает READY, но согласуется с живой сессией.
+
+### 11.2. Что делает recovery после старта PostgreSQL
+
+По production release SHA 62d9700ad41949c8612ccd3b6fb69f8ac54b7b0d:
+
+1. native_pg_restore_startup state=ready печатается, когда запущенный PostgreSQL process впервые принимает соединение. Его elapsed_seconds=0.748 — время именно этого ожидания, не всего восстановления.
+2. После этой записи NativeSnapshotFactory._prepare() ещё проверяет system identity, исходный writer generation, database generation и applied cursor.
+3. Затем выполняется _upgrade_restored(): сверка pgvector version, при необходимости upgrade extension, configure_migration_defaults(), kaggle_schema_migrate.migrate() и повторный native probe schema/cursor/readiness.
+4. Только после возврата из prepare контроллер начинает последовательный replay принятых journal commands через phase=apply. В коде PhysicalSnapshotRecovery.recover() каждый command проверяется, отправляется на native worker, получает receipt, и только потом следующий command проходит ту же цепочку. После всего хвоста выполняется finish, затем проверка initialized capability.
+
+Таким образом, между PostgreSQL startup event 10:35:51 UTC и первым видимым apply 10:54:41 UTC лежит около 18 минут 50 секунд. Временная граница локализована: это post-start часть prepare до начала replay. Наиболее конкретный участок кода-кандидат — _upgrade_restored() и соседние identity/cursor/probe проверки. Но причина внутри этого участка пока не измерена: нельзя утверждать, что виноваты миграции, пока не установлено, выполнялись ли pending SQL migrations и сколько занял каждый запрос.
+
+В доступных production logs для этого run не найдено ни schema_migrate applying/committed, ни snapshot_recovery_verified. Это не доказывает, что миграции не выполнялись: Kaggle worker не печатает отдельные явные stage markers для каждого подэтапа после native_pg_restore_startup.
+
+### 11.3. BGE-векторизация во время replay и второй notebook
+
+По production code того же release:
+- BgeQueue.ready_compute_slots() считает только запуски с compute_only=1, status='ready', активным каналом и provider version.
+- Production controller того релиза резервирует обычного writer successor; он не переводит этот слот в dedicated compute_only через reserve_compute().
+- Во время source-command/recovery apply Kaggle worker может запрашивать дополнительные BGE-векторы по WSS как SOURCE_VECTOR_REQUEST.
+- Если ответ от remote compute отсутствует/равен None, существующий SourceVectorChannel.assignment() переключается на локальный encoder текущего Kaggle worker. Это штатный fallback, а не ожидание с бесконечным блокированием.
+- В server journal для run #473 насчитано 23 исходящих SOURCE_VECTOR_RESULT frame за последний изученный фрагмент. Журнал не содержит значения vector/null для этих кадров; поэтому фактическое количество локальных fallback пока не доказано.
+
+Это объясняет, почему наличие SOURCE_VECTOR_RESULT в server journal само по себе не означает, что второй notebook реально вычислял векторы. Для подтверждения нужны либо существующие логи source_vector_result outcome=computed/cache, либо точное значение результата каждого запроса. В доступных фрагментах этого нет.
+
+### 11.4. Вывод после нового evidence
+
+Подтверждено:
+- worker #473 был подключён к DevCoveer WSS и выполнял последовательный replay;
+- replay продолжался спустя пользовательский снимок на 2139.3 с;
+- поисковые запросы в это время быстро получали target_warming, а не зависали внутри API;
+- Kaggle output молчал потому, что значительная часть живой работы шла через WSS и отражалась в серверном журнале;
+- PostgreSQL startup event не равен завершению восстановления;
+- второй notebook в текущем production-коде не является dedicated compute-only worker.
+
+Пока не подтверждено:
+- сколько всего команд осталось в tail и сколько уже применено относительно base snapshot cursor;
+- сколько из 23 vector requests завершились remote-compute, а сколько fallback локально;
+- какой именно подэтап prepare занял 18m50s между PG startup и первым apply;
+- завершился ли этот run после последней записи 11:00:19 UTC и стал ли RKB READY.
+
+Следующий диагностический приоритет — получить точный base cursor/current accepted head и общий replay count, а для одного конкретного source vector request различить remote computed/cache и local fallback. Параллельно надо установить время/результат _upgrade_restored() в этом run, не меняя его поведение и не добавляя новый watchdog. Не считать текущие PR-изменения production доказательством: этот run выполнялся на старом deployed release.
+
 ---
 
 **Для следующего окна:** начни с этого документа; проверь, не обновился ли production status и PR #969; сохрани пользовательские новые логи в секции истории. Не повторяй старые выводы без проверки их источника. Не переписывай всю архитектуру и не начинай новую пачку кода, пока нет одной доказанной первопричины.
