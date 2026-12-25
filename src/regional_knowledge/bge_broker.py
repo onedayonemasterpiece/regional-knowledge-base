@@ -28,6 +28,7 @@ def register_routes(mcp,queue):
                     token=authorization[7:];run_id=payload['run_id']
                     if payload.get('space')!=SPACE:raise ValueError('BGE space mismatch')
                     if action=='activation':
+                        _LOG.info('bge_broker_activation_start run_id=%s',run_id)
                         result=await asyncio.to_thread(queue.activation_status,run_id,token)
                         _LOG.info('bge_broker_activation run_id=%s activate=%s reason=%s elapsed_ms=%.3f',
                             run_id,result['activate'],result.get('reason','current_writer') if not result['activate'] else 'granted',
