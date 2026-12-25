@@ -1124,3 +1124,10 @@ PR description на момент проверки был устаревшим и
 - После первоначальной записи выше были получены ещё четыре успешных структурированных ответа exact `book_ingest(status)`; все вернули `processing / Target warming / next_cursor=null / next_action=wait / tail_refs=[] / indexing=null / source_archive_status=null`. Таким образом, в этой сессии имеется пять успешных одинаковых status-наблюдений.
 - Между ними один вызов exact status завершился `The tool failed internally`. Он не содержит authoritative состояния и не трактуется ни как готовность, ни как изменение ingestion.
 - После этих проверок новые страницы всё ещё не выдавались; `book_pages`, `stage`, `validate` и `finalize` не вызывались. Никаких принятых TEXT/SEM или нулевого SEM backlog эта сессия не подтверждает.
+
+
+#### 17.20.4. Sixth and seventh checks still return wait
+
+- Шестая и седьмая успешные структурированные проверки `book_ingest(command=status)` exact ingestion `7c718f03-75c0-4b44-ac29-4918ded1b349` вновь вернули `state=processing`, `message=Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`; остальные сигналы остались `tail_refs=[]`, `warnings=[]`, `indexing=null`, `source_archive_status=null`.
+- Суммарно в этой сессии получено семь структурированных status-ответов с одинаковым wait. Никаких page/stage/validate/finalize вызовов не было. Это подтверждает длительную недоступность target в рамках наблюдаемого окна, но не устанавливает причину или SEM backlog ранее принятых страниц.
+- Работа по данному окну остановлена на инфраструктурном блокере; возобновление — только после восстановления target и следующего exact `book_ingest(status)`. Не запускать новый ingestion и не обходить `next_action=wait`.
