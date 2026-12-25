@@ -1440,15 +1440,15 @@ class BgeQueue:
                 return {'activate':True}
             if control['current_run']==run_id and not terminal_pending:
                 return {'activate':True}
-            if terminal_pending:
+            if control['successor']==run_id and current is not None and current['status']=='ready':
+                reason='predecessor_serving'
+            elif control['successor']==run_id and current is not None and current['status']=='draining':
+                reason='predecessor_draining'
+            elif terminal_pending:
                 reason='predecessor_terminal_receipt_pending'
             elif control['successor']==run_id:
                 if current is None:
                     reason='predecessor_missing'
-                elif current['status']=='ready':
-                    reason='predecessor_serving'
-                elif current['status']=='draining':
-                    reason='predecessor_draining'
                 elif current['launch_state']=='dispatching':
                     reason='predecessor_submission_pending'
                 elif current['status']=='starting' and current['launch_state']=='dispatched':
