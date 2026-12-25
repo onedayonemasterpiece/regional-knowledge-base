@@ -57,6 +57,7 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
     from .kaggle_pg_snapshot_native import NativeSnapshotFactory,NativeBinary,PhysicalPgTools,SnapshotLimits
     from .kaggle_source_commands import WorkerSourceExecutor
     from .kaggle_current_registry import current_registry,registry_sha256
+    worker_ref={}
     if ticket_channel is not None or transfer is not None:
         from .kaggle_snapshot_channel import SnapshotTicketChannel
         from .native_snapshot_transfer import NativeSnapshotTransfer,SnapshotTicket
@@ -75,7 +76,10 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
             ticket=SnapshotTicket.from_wire(ticket)
             if not _download_ticket_matches(blob,ticket,dataset_checkpoint):
                 raise SnapshotError('recovery_download_ticket_blob_changed')
-            return await transfer.download(ticket,workspace(restore_operation,'download'),operation_key=transfer_operation)
+            owner=worker_ref.get('worker')
+            on_progress=(lambda *_:owner._note_progress()) if owner is not None else None
+            return await transfer.download(ticket,workspace(restore_operation,'download'),
+                operation_key=transfer_operation,on_progress=on_progress)
     if (type(native_bundle) is not VerifiedNativeBundle
             or not await asyncio.to_thread(native_bundle.current)
             or not isinstance(tools,dict) or set(tools)!={'binaries','registry_sha256'}
@@ -122,6 +126,7 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
     factory.native_env=await asyncio.to_thread(verified_native_environment,native_bundle)
     await factory.tools.verify(factory._run)
     worker=WorkerRecoveryPhases(factory=factory,download=download,workspace=workspace)
+    worker_ref['worker']=worker
     if ticket_channel is not None and transfer is not None:
         from .kaggle_snapshot_io import SnapshotIo
         worker.snapshot_io=SnapshotIo(factory=factory,tickets=ticket_channel,transfer=transfer)
