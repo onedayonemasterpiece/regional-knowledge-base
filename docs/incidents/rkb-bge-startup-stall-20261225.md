@@ -815,3 +815,24 @@ PR description на момент проверки был устаревшим и
 - Its response is `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`; health reports `notebook.status=draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `read_ready=false`, `health.reason=notebook_not_ready`. A later poll reported heartbeat age 16.603 seconds.
 - This is direct evidence that this referenced runtime is not read-ready at the observation time. It does not identify which subsystem prevents termination or prove the cause of the ingestion's pending Dataset apply. No replacement startup was requested.
 - Continue polling this exact startup reference and the exact book ingestion status at 30–60 second intervals. Once read-ready, reconcile the admitted p180 packet before retrying p181. No new source stage, page advance, or finalization while the native ingestion remains wait.
+
+
+### 17.15. Kunde des Samlandes — fresh ingestion blocked by target warming — 2026-12-25
+
+**Источник:** *Kunde des Samlandes* / Karl Emil Gebauer (1844).  
+**document_id:** `6ab5d4e9-77e3-473b-b88d-0cc6268af0de`  
+**ingestion_id:** `af045ddd-8557-481a-8a61-ccc3358127ba`
+
+#### 17.15.1. Подтверждённые наблюдения
+
+- Первый `book_ingest(status)` для exact ingestion вернул `state=processing`, сообщение `Target warming; resume book_ingest(status)`, `next_cursor=null`, `next_action=wait`, `source_archive_status=null`. Ingestion уже существует; новый start не вызывался.
+- Повторные `book_ingest(status)` того же ingestion вернули то же ожидание. Ни `book_pages`, ни `stage` не вызывались; новые страницы не читались и cursor не продвигался.
+- В этом exact ingestion status не вернул `startup_ref`. Отдельная read-only сверка ранее зарегистрированного общего startup reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4` вернула `pending / runtime_termination_pending`, `eta_seconds=null`, notebook `draining`, `launch_state=dispatched`, `provider_version=474`, `connection_generation=19`, `heartbeat_age_seconds=0.031`, `read_ready=false`, `reason=notebook_not_ready`. Это наблюдение общей startup reference; оно не доказывает отдельную причинную связь с данным ingestion и не локализует root cause.
+- Внешняя библиографическая сверка: Karl Emil Gebauer, *Kunde des Samlandes oder Geschichte und topographisch-statistisches Bild der ostpreussischen Landschaft Samland*, Königsberg: Verlag der Universitäts-Buchhandlung, 1844; XII, 356 с.; немецкий язык; 22 см. Титульная страница указывает «Pfarrer in St. Lorenz» и наличие карты и двух видов. Каталог РГБ: https://search.rsl.ru/ru/record/01004432050 ; Google Books: https://books.google.com/books?id=29sAAAAAcAAJ ; скан титульного листа: https://prussia.online/Data/Book/ku/kunde-des-samlandes/Gebauer%20K.%20Kunde%20des%20Samlandes%20%281844%29%20Google%2C%20OCR.pdf#page=9 .
+- Принятых TEXT/SEM страниц нет по наблюдениям этой сессии; физический EOF/хвост, полный source archive receipt, нулевой SEM backlog и finalize не подтверждены. В частности, `source_archive_status=null` не следует интерпретировать как доказательство утраты/повреждения оригинала.
+
+#### 17.15.2. Безопасное продолжение
+
+- Продолжать exact `book_ingest(status)` с интервалом 30–60 секунд. Не читать страницы, не отправлять stage и не вызывать finalize, пока authoritative status возвращает `next_action=wait`.
+- После выхода из wait использовать только актуальный authoritative cursor/action; не создавать новый ingestion. Проверять TEXT и SEM отдельно до физического EOF, archive/receipt и `state=finalized / next_action=done`.
+- Не считать общий startup reference отдельным доказательством для ingestion; он лишь подтверждает наблюдаемое состояние соответствующего startup target на момент чтения.
