@@ -446,3 +446,14 @@ PR description на момент проверки был устаревшим и
 - Следующий status оставил то же `processing / wait`, `next_cursor=null`, `source_archive_status=verified`; финального apply receipt нет.
 - Read-only `fetch(page_start=42,page_end=42)` завершился `deadline_exceeded`; повторное чтение `book_pages(cursor=42,batch_size=1)` завершилось внутренней ошибкой. Поэтому ни TEXT/Saved, ни page-level SEM для p42 сейчас не подтверждены.
 - Следующий безопасный шаг — выяснить точный pending packet identity через существующий RKB operation/source-history path или дождаться авторитетного изменения status; не создавать другой пакет, не менять page ID/regions/chunks и не продвигаться к p43 до снятия wait.
+
+
+### 17.4. Preuß p43 packet validation and writer guard
+
+- Продолжен тот же `ingestion_id=c39fd8b0-1f04-4df7-afa0-92fb27977870`, `document_id=af65e93a-37b8-431e-835a-f4509f8a22f8`; новый ingestion не создавался.
+- Физ. страница 42 (печатная стр. 14) проверена через `book_pages`: `accepted=true`, `knowledge_reviewed=true`; семь chunks p42 доступны через `fetch` и ранее через поисковый индекс.
+- Физ. страница 43 (печатная стр. 15), `page_id=8927c450-54aa-5c10-a7aa-5e23dd360247`, native image receipt `7cab4ab407699e636f65c196f5f34e1945099a4595bbded51638e209e5a916f0`, была визуально прочитана. Текст включает продолжение `ha-ben` с p42, Pillkoppen/Nidden/Schwarzort, меры укрепления косы, начало описания Weichselthal и отдельную длинную сноску о защитных дюнах.
+- Несколько попыток stage p43 с нормализованными bboxes, точной receipt и разделением 4 смысловых chunks получали `native_source_packet_input_invalid`; более поздние повторы возвращали `prior_write_pending`. После проверки статуса авторитетная позиция оставалась `state=staged`, `next_action=continue_pages`, `next_cursor=43`, `warnings=[native_source_packet_input_invalid]`, `source_archive_status=verified`. Страница не считается принятой; продвижение на p44 и finalize запрещены до successful stage/SEM.
+- Неизвестная причина packet validator не локализована. Не приписывать её BGE/PG/receipt без диагностического доказательства. Не повторять изменяющиеся payload-варианты поверх writer guard; следующий оператор должен сначала установить точный pending-write state / получить диагностику native packet validator, затем повторно stage только p43 по тому же page identity.
+- На ingestion остаётся прежняя SEM-диагностика p41 `missing_chunk_coverage` для `p41_view_continuation`; предыдущие SEM-only попытки не подтвердили её снятие. p14 также ранее имела нестабильный page-level reader; её SEM-review нужно окончательно подтвердить перед finalize.
+- EOF/полный хвост источника, zero SEM backlog и `state=finalized / next_action=done` не подтверждены.
