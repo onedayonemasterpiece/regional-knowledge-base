@@ -613,3 +613,24 @@ PR description на момент проверки был устаревшим и
 - Не создавать новый ingestion, не менять page identity/receipt/source_text/region keys/chunk keys, не переотправлять страницу 453 и не продвигаться к следующему cursor. После восстановления получить авторитетный status для того же ingestion.
 - Если status снова указывает на SEM correction страницы 366, получить/использовать её актуальный `accepted_page` и повторять тот же корректирующий пакет только после снятия writer guard; если статус указывает `wait`, соблюдать идентичность pending operation и интервал status 30–60 секунд.
 - После разрешения SEM correction продолжить только с cursor/next_action, возвращёнными status. До finalize отдельно подтвердить физический EOF/хвост, полный архив/receipt, source research и `semantic_pending_pages=0`. Только `state=finalized / next_action=done` завершает импорт. Slack не использовался.
+
+
+### 17.10. Liv-, Esth- und Curländisches Urkundenbuch. Band 11 — 2026-12-25
+
+**Источник:** *Liv-, Esth- und Curländisches Urkundenbuch. Band 11 (1905)*  
+**document_id:** `f90bc80b-85cc-465d-87f8-2de4327c2955`  
+**ingestion_id:** `96f97dae-b49d-46cf-a245-18585f3aaf52`
+
+#### 17.10.1. Подтверждённые наблюдения
+
+- Первичный `book_ingest(status)` для exact ingestion вернул `staged / continue_pages`, `next_cursor=4`, `source_archive_status=verified`, предупреждение `model_authored_research_pending`.
+- `book_pages(cursor=4,batch_size=4)` фактически выдал одну страницу: physical index 4, печатная стр. VI / Vorwort, `page_id=b840556e-bfe6-546d-a67f-c44116e89909`, source-image receipt `9d7d0486f4c752142a995773fbdf48616aa32a3cfd16999732c0fb11381d1b6c`, page cursor `next_cursor=5`. Изображение было открыто и визуально прочитано: перечень архивных источников, итоговые числа 441 полностью напечатанный документ, 429 регестов/извлечений и около 255 кратко упомянутых документов, а также весь нумерованный указатель источников.
+- Попытка `book_ingest(stage)` с подготовленным здесь транскриптом и новым bounded packet получила `invalid_query / native_pending_payload_changed`. Это означает, что RKB обнаружил уже существующий pending payload, отличный от предложенного; ожидаемый payload/digest этим ответом не раскрыт.
+- Два ближайших вызова `book_ingest(status)` завершились инструментальной внутренней ошибкой без ответа handler. Последующий успешный authoritative status для того же ingestion показал `processing / wait`, сообщение `Exact native command pending apply and durable outcome; resume same operation`, `next_cursor=null`, `warnings=[]`, archive `verified`.
+- Ни один ответ не подтвердил APPLIED/Saved для страницы VI, её SEM-публикацию, нулевой SEM backlog, физический EOF, завершённый source research или finalize.
+
+#### 17.10.2. Граница вывода и безопасное продолжение
+
+- Страница VI была выдана и визуально просмотрена, но до durable apply не считается принятой. Ошибка `native_pending_payload_changed` не является page-content/SEM review и не разрешает исправление путём повторного payload-варианта.
+- Не создавать новый ingestion; не переотправлять подготовленный изменённый stage; не перечитывать уже принятые страницы; не запрашивать физическую страницу 5 и не финализировать, пока тот же ingestion находится в `processing / wait`.
+- Следующий безопасный шаг: повторно проверить authoritative `book_ingest(status)` того же ingestion с интервалом 30–60 секунд до durable outcome. После снятия wait продолжить только по фактическому `next_action` и `next_cursor`; если исход pending-команды не становится известен, найти её точную идентичность через существующий RKB operation/source-history path, а не угадывать payload. Для finalize отдельно подтвердить TEXT+SEM по каждой странице, физический EOF/хвост, полный archive receipt, completed source research и `semantic_pending_pages=0`. Только `state=finalized / next_action=done` завершает импорт. Slack не использовался.
