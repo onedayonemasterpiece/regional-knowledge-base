@@ -842,7 +842,7 @@ PR description на момент проверки был устаревшим и
 #### 17.10.7. Cold-start status remains pending on provider v474 — 2026-12-25
 
 - `startup_status` was subsequently called repeatedly with the exact reference `rkb:startup:v1:5b0359ba-cf9a-4fa6-b729-688781e680f4`. After two transient internal tool errors, four structured responses all returned `status=pending`, `reason=runtime_termination_pending`, `eta_seconds=null`, `health.read_ready=false`, `health.reason=notebook_not_ready`.
-- All five structured responses identify `provider_version=474`, notebook `status=draining`, `launch_state=dispatched`, `connection_generation=19`; heartbeat age changed 17.545s → 1.853s → 5.931s → 10.195s → 1.761s. The changing heartbeat indicates observations are being refreshed; it does not make the reader ready.
+- All six structured responses identify `provider_version=474`, notebook `status=draining`, `launch_state=dispatched`, `connection_generation=19`; heartbeat age changed 17.545s → 1.853s → 5.931s → 10.195s → 1.761s → 19.485s. The changing heartbeat indicates observations are being refreshed; it does not make the reader ready.
 - The documented startup protocol requires repeating the exact original catalog lookup only after this same startup ref returns `ready`. Until then, the current book remains on its exact pending SEM correction and must not read cursor 469 or send a competing stage.
 - This health response confirms RKB target unavailability/read-not-ready. It does not establish why the earlier page 366 SEM packet validation returned `native_source_packet_input_invalid`; keep these as separate observations.
 
