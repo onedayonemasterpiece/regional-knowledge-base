@@ -1349,3 +1349,15 @@ Read-only queue DB inspection found 1,842 rows in rkb_dataset_blob_upload at the
 
 For the archive, the successful native SnapshotTransfer.upload result contains the provider ETag or GCS generation; this is then used by SnapshotIo to set BlobRef and later must reconcile with the private Dataset version. For control files, _put_control currently checks the HTTPS response status, while the subsequent DatasetRecoveryStore.promote reads back each exact control file and verifies the manifest/control hashes. Therefore the strongest completed-save chain remains: archive storage receipt + control upload responses → Dataset version READY + exact file listing → native archive readback exact receipt → control readbacks and sequence/manifest checks → pointer CAS/promotion. An upload grant, HTTP 2xx alone, or Dataset published state is not terminal Saved proof.
 
+
+### 18.14. Новый controller readback для #482: provider RUNNING без доказанного attach; transient SQLite BUSY — 2026-12-26 14:50 UTC
+
+Новый полный bounded journal search по exact run_id #482 (`d339932b-303a-4a75-ac42-42506f320bad`) показывает:
+
+- Более ранние события: provider_version=482 QUEUED, затем bge_dispatched и bge_dataset_preflight ready=true (2 datasets / 4 files), и main_rotation deferred / RuntimeError.
+- Последнее наблюдение теперь: provider phase **RUNNING**. Это подтверждает, что Kaggle создал/запустил provider execution, но не подтверждает WSS attach, connection_generation, worker activation, PG restore, RKB READY или работу recovery phases. В exact run-id matches за покрытый интервал нового attach/READY события нет; трактовать как «запустился» можно только в provider смысле.
+- В том же controller journal виден `bge_controller_queue_tick_failed` на stage `provider_reconciliation`, `sqlite_errorcode=5`, `sqlite_errorname=SQLITE_BUSY`; stack заканчивается в `provider_owned_run_ids → _provider_owner_ids`. Контроллер пропускает весь tick, затем пишет `bge_controller_queue_tick_recovered` с двумя consecutive failures и суммарным backoff 15s. Это доказывает реальный transient contention основной controller queue DB в том же окне.
+- Этот SQLite BUSY не доказывает причину SOURCE_GRAPH_READ psycopg timeouts и не равен WSS heartbeat miss; он может задержать controller-side reconciliation/lease updates и должен оставаться отдельным источником backpressure в H3/H5 review. На этом bounded slice виден один recovered episode, не постоянное зависание.
+
+**Next read-only discriminator:** для #482 продолжать связывать exact run_id с первым connection_generation/worker attach и recovery_phase receipts. Если provider остаётся RUNNING без attach, проблема на Kaggle kernel startup/standby/broker activation до PG restore. Если attach есть, но heartbeat queue_wait/DB update растёт, исследовать WSS server queue/SQLite. Если attach стабилен, но SOURCE_GRAPH_READ timeout и psycopg rollback errors продолжаются, изолировать native PG connection lease/cancellation. Не запускать второй notebook и не менять owner fence.
+
