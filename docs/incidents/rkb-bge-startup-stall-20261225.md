@@ -1464,3 +1464,29 @@ This section supersedes earlier live-state snapshots. It separates code deployme
 - The deployed SHA and HTTP health do not constitute Dataset acceptance.
 - Require the replacement run to remain attached, complete the native prepare/restore and reach verified READY; then require a fresh Dataset work-cycle checkpoint intent to progress through archive and control uploads, provider READY, exact file/readback, pointer promotion, and terminal `dataset_checkpoint_verified`.
 - Final saved base sequence must exceed 66843, and the next frozen target must carry the promoted pin. Until those readbacks exist, production product state is **NOT YET ACCEPTED**.
+
+
+### 18.19. Second MCP release and live suffix replay — 2026-12-26 20:11 UTC
+
+This section supersedes the deployment and candidate status in §18.18.
+
+**PR #976 is now merged and deployed:**
+- PR #976 exact head `3bff84a32242e15e59f4764d4b1d5213e54cbe34`; squash merge `3441feba821c7fcc050d36981e1ada22ff670c1c`.
+- Exact-head CI run `51999910334`: Python 3.12 **success**, Python 3.13 **success**; first-book launch-envelope and actual-metadata checks **success**. The focused reconnect regression passed on the materialized release; the complete `tests/test_kaggle_source_vectors.py` file passed **7/7**.
+- Production MCP now runs PID **355826**, NRestarts=0, CWD and PYTHONPATH pinned to `/home/dev/.local/share/regional-knowledge-base/releases/3441feba821c7fcc050d36981e1ada22ff670c1c/source`. Local and public health passed.
+- Second SQLite backup: `/home/dev/.local/state/regional-knowledge-base/backups/story-registry/pre-story-20261226T200532Z-355411.sqlite3`, **114,794,496 bytes**, `integrity_check=ok`, `foreign_key_check=ok`.
+- BGE controller remains PID **1403**, NRestarts=0, unchanged. No controller restart or direct Kaggle kernel restart was performed.
+
+**Reconnect observation (do not overstate the scope of PR #976):**
+- The replacement Kaggle kernel remains run `32010d9c-f2d6-4bfd-a715-bebda34aa430`, provider version **485**. After the second MCP rollout it reattached at generation 2, restored the same durable `prepare` job ID `8ac061b5-9a72-42bc-aabb-7d60472a96a6`, then the channel logged `bge_recovery_owner_wait` and rejected generation 2 with `invalid_frame / TimeoutError` at `timeouts.py:114` about 14 seconds later.
+- That event is distinct from the original immediate `recovery owner unavailable` failure in `SourceVectorCompute`. PR #976 adds the bounded wait specifically on the recovery-vector path; it does not change the separate channel-side bounded wait for a retained `RECOVERY_PHASE_RESULT`. Do not claim the entire reconnect path is fixed based on the merge alone.
+- The same run automatically reattached at generation **3**. At the latest readback it remained `channel_active=1`, heartbeat current, `status=starting`, `ready_at=null`; the generation-3 journal sample shows successive `RECOVERY_PHASE_RESULT` receipts and `RESULT_ACK accepted`, with no new channel rejection/close in that sample.
+- Native restore is making durable progress. Latest read-only queue summary: `prepare=done`; **431** unique `apply` phase jobs, **430 done / 1 claimed**, sequence range **66844–67274**, with no command decode errors. Routes: 267 `source.batch.v1`, 7 `source.catalog.v1`, 157 `source.stage.v1`. The control spool accepted boundary is still **70039**, so replay has not yet reached the end of the frozen suffix.
+
+**Dataset Saved is still not accepted:**
+- Dataset pointer remains version **1188**, base sequence **66843**.
+- The exact checkpoint operation for the current accepted prefix remains `pending`, with `package_json=NULL` and no provider version. No new archive/control upload, Dataset READY/readback, pointer promotion or `dataset_checkpoint_verified` receipt is recorded yet.
+- Accepted operations still include an APPLIED/NOT_SENT suffix through sequence **70039**; the next Dataset Saved must cover this suffix and settle the corresponding outcomes.
+- The next gate is to finish the existing replay to the frozen accepted boundary, observe `ready_at` and open target routing, then confirm a fresh checkpoint intent proceeds through native archive, three control uploads, provider READY, exact readback and pointer promotion. The following frozen target must carry that promoted pin.
+
+Production code for both PRs is deployed, and the same Kaggle run is now progressing through replay on generation 3. Product acceptance remains **NOT YET ACCEPTED** until restore reaches READY and a Dataset checkpoint with base sequence greater than 66843 is verified.
