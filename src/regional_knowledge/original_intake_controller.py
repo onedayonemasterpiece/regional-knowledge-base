@@ -348,7 +348,7 @@ class OriginalIntakeController:
             prior=chunks.get(part_key)
             if prior is not None and prior!=raw:
                 self._drop_page_chunks(ingestion_id,index)
-                self._page_proofs.get(ingestion_id,{}).pop(index,None)
+                self._remove_page_proof((ingestion_id,index))
                 raise OriginalIntakeError('original_page_fragment_changed')
             self._store_page_chunk(ingestion_id,index,part_key,raw)
             chunks=self._page_chunks.get(ingestion_id,{}).get(index)

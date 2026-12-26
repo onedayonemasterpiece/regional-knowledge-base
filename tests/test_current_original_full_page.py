@@ -10,6 +10,7 @@ from starlette.requests import Request
 
 from regional_knowledge.backend import RenderedPage, RenderedPageBatch
 from regional_knowledge.original_intake import OriginalIntakeError, canonical, digest, decode_page_cursor, encode_page_cursor
+from regional_knowledge.original_intake_controller import OriginalIntakeController
 from regional_knowledge.read_issuance import MAX_RESPONSE_BYTES, ReadIssuanceMiddleware
 from regional_knowledge.server import build_server
 from test_kaggle_native_source_importer import native_intake, start, target, auth, people
@@ -260,4 +261,18 @@ async def test_pinned_page_proofs_never_exceed_aggregate_byte_cap(native_intake)
         assert controller._page_proof_bytes<=controller._page_proof_max_bytes
     finally:
         controller._unpin_page_proofs(pinned)
+
+
+def test_removing_page_proof_clears_lru_byte_accounting():
+    controller=object.__new__(OriginalIntakeController)
+    controller._reset_page_proof_cache()
+    controller._store_page_proof('book',0,b'proof')
+    assert controller._page_proof_bytes==5
+
+    controller._remove_page_proof(('book',0))
+
+    assert controller._page_proof_bytes==0
+    assert not controller._page_proof_lru
+    assert not controller._page_proofs
+    assert controller.page_proof('book',0) is None
 
