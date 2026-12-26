@@ -1,0 +1,133 @@
+{
+  "manifest_version": "rkb-pg-opencode-gold-v1",
+  "data_class": "synthetic_test_fixture",
+  "description": "Invented source and passage records. Stage A verifies retrieval candidates and provenance only; relation labels and expected outcomes are semantic gold for a later real OpenCode tool-call test, not outputs of fused_search.",
+  "sources": [
+    {
+      "source_id": "00000000-0000-0000-0000-000000000101",
+      "bibliography": "Synthetic source A — Amber Gate municipal and engineering records (invented)"
+    },
+    {
+      "source_id": "00000000-0000-0000-0000-000000000102",
+      "bibliography": "Synthetic source B — Amber Gate archival chronicle extracts (invented)"
+    }
+  ],
+  "passages": [
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000101",
+      "source_id": "00000000-0000-0000-0000-000000000101",
+      "revision": 1,
+      "ordinal": 0,
+      "locator": "synthetic://amber-gate/engineering/page-1",
+      "body": "A fictional engineering report identifies the Amber Gate bridge and records its opening in 1890.",
+      "relation": "direct",
+      "embedding_axis": 0
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000102",
+      "source_id": "00000000-0000-0000-0000-000000000101",
+      "revision": 1,
+      "ordinal": 1,
+      "locator": "synthetic://amber-gate/register/page-4",
+      "body": "A fictional North District register lists Amber Gate within the northern municipal district.",
+      "relation": "contextual",
+      "embedding_axis": 1
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000103",
+      "source_id": "00000000-0000-0000-0000-000000000101",
+      "revision": 1,
+      "ordinal": 2,
+      "locator": "synthetic://factory/valves/page-2",
+      "body": "A fictional factory note describes amber resin used to seal a gate valve.",
+      "relation": "incidental",
+      "embedding_axis": 2
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000104",
+      "source_id": "00000000-0000-0000-0000-000000000101",
+      "revision": 1,
+      "ordinal": 3,
+      "locator": "synthetic://riverside/tram-depot/page-7",
+      "body": "A fictional Riverside timetable lists tram depot and harbor transfer times.",
+      "relation": "unrelated",
+      "embedding_axis": 3
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000105",
+      "source_id": "00000000-0000-0000-0000-000000000102",
+      "revision": 1,
+      "ordinal": 0,
+      "locator": "synthetic://amber-gate/chronicle-a/page-8",
+      "body": "A fictional archivist chronicle states that the Amber Gate bridge opened in 1884.",
+      "relation": "contradictory",
+      "embedding_axis": 4
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000106",
+      "source_id": "00000000-0000-0000-0000-000000000102",
+      "revision": 1,
+      "ordinal": 1,
+      "locator": "synthetic://amber-gate/chronicle-b/page-9",
+      "body": "A second fictional archivist chronicle states that the Amber Gate bridge opened in 1911.",
+      "relation": "contradictory",
+      "embedding_axis": 4
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "direct-support",
+      "query": "Amber Gate bridge engineering 1890",
+      "query_vector_axes": [0],
+      "expected_passage_ids": ["10000000-0000-0000-0000-000000000101"],
+      "expected_relations": ["direct"],
+      "expected_outcome": "grounded"
+    },
+    {
+      "case_id": "contextual-only",
+      "query": "north district municipal register",
+      "query_vector_axes": [1],
+      "expected_passage_ids": ["10000000-0000-0000-0000-000000000102"],
+      "expected_relations": ["contextual"],
+      "expected_outcome": "contextual_only"
+    },
+    {
+      "case_id": "incidental-match",
+      "query": "amber resin gate valve seal",
+      "query_vector_axes": [2],
+      "expected_passage_ids": ["10000000-0000-0000-0000-000000000103"],
+      "expected_relations": ["incidental"],
+      "expected_outcome": "abstain"
+    },
+    {
+      "case_id": "unrelated-match",
+      "query": "riverside tram depot timetable",
+      "query_vector_axes": [3],
+      "expected_passage_ids": ["10000000-0000-0000-0000-000000000104"],
+      "expected_relations": ["unrelated"],
+      "expected_outcome": "abstain"
+    },
+    {
+      "case_id": "contradictory-evidence",
+      "query": "archivist chronicle conflicting dates",
+      "query_vector_axes": [4],
+      "expected_passage_ids": [
+        "10000000-0000-0000-0000-000000000105",
+        "10000000-0000-0000-0000-000000000106"
+      ],
+      "expected_relations": ["contradictory", "contradictory"],
+      "expected_outcome": "ambiguous"
+    },
+    {
+      "case_id": "no-support-near-neighbours",
+      "query": "opal lighthouse clockwork",
+      "query_vector_axes": [2, 3],
+      "expected_passage_ids": [
+        "10000000-0000-0000-0000-000000000103",
+        "10000000-0000-0000-0000-000000000104"
+      ],
+      "expected_relations": ["incidental", "unrelated"],
+      "expected_outcome": "abstain"
+    }
+  ]
+}
