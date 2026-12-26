@@ -31,7 +31,7 @@ class Queue:
         self.completed = None
         self.completion = threading.Event()
         self.heartbeats = 0
-        self.status_calls = 0
+        self.heartbeat_version = None
         self.claim_calls = 0
         self.detached = []
 
@@ -47,7 +47,6 @@ class Queue:
         return {'connection_generation': self.generation, 'provider_version': self.version}
 
     def channel_status(self, run, token, generation):
-        self.status_calls += 1
         if self.conflict or generation != self.generation:
             raise StaleAttachment()
         return {'state': 'ready' if self.ready else 'starting', 'ready': self.ready,
@@ -57,6 +56,8 @@ class Queue:
         status=self.channel_status(run, token, connection_generation)
         self.heartbeats += 1
         self.ready |= ready
+        if self.heartbeat_version is not None:
+            status['provider_version']=self.heartbeat_version
         return status
 
     def claim(self, run, token, *, connection_generation=None):
@@ -213,17 +214,18 @@ def test_heartbeat_has_priority_over_queued_recovery_service_frames():
     assert asyncio.run(order())==['heartbeat','recovery']
 
 
-def test_heartbeat_uses_one_authorized_queue_roundtrip(queue):
+def test_heartbeat_ack_uses_atomic_queue_heartbeat_result(queue):
+    queue.heartbeat_version='8'
     with client(queue) as app, app.websocket_connect('/bge-worker/channel',
             headers={'Authorization':'Bearer secret'}) as socket:
         generation=attach(socket)['connection_generation']
         send(socket,generation,'HEARTBEAT')
         ack=socket.receive_json()
         assert ack['type']=='HEARTBEAT_ACK'
+        # The provider version comes from queue.heartbeat's same transaction,
+        # not a separate preflight channel_status observation.
+        assert ack['provider_version']=='8'
         assert queue.heartbeats==1
-        # The heartbeat operation itself authorizes the run/token/generation;
-        # the channel must not perform an extra channel_status DB read first.
-        assert queue.status_calls==1
 
 def test_existing_job_dispatch_result_and_completion_notification(queue):
     with client(queue) as app, app.websocket_connect('/bge-worker/channel', headers={'Authorization': 'Bearer secret'}) as socket:
