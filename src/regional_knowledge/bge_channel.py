@@ -592,6 +592,10 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                     elif frame['type'] == 'HEARTBEAT':
                         _fields(frame, common, ('diagnostics',))
                         heartbeat_started=time.monotonic_ns()
+                        heartbeat_queue_wait_ms=max(0,(heartbeat_started-received_at)/1e6)
+                        logger.info(json.dumps({'event':'bge_heartbeat_process_start','run_id':run_id,
+                            'connection_generation':generation,
+                            'service_queue_wait_ms':round(heartbeat_queue_wait_ms,3)}))
                         observed=await queue_call(queue.heartbeat,run_id,token,
                             diagnostics=frame.get('diagnostics'),connection_generation=generation)
                         heartbeat_db_ms=(time.monotonic_ns()-heartbeat_started)/1e6
