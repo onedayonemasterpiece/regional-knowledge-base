@@ -10,6 +10,7 @@ import base64
 import http.client
 import json
 import logging
+import time
 from urllib.parse import urlsplit
 
 from .kaggle_dataset_publisher import KaggleDatasetPublisher, DatasetPublicationError, DatasetUpload
@@ -38,22 +39,52 @@ class DatasetSeedConfig:
 
 
 def _put_control(grant, data):
+    started=time.monotonic()
     if (len(data), sha(data)) != (grant.size, grant.sha256):
         raise DatasetPublicationError('dataset_control_upload_bytes_changed')
+    digest_prefix=grant.sha256[:16]
+    name=getattr(grant,'name','control')
+    _LOG.info('dataset_control_upload_start name=%s bytes=%s sha256_prefix=%s',
+        name,len(data),digest_prefix)
     parsed = urlsplit(grant.url)
     connection = http.client.HTTPSConnection(parsed.hostname, timeout=30)
+    status=None
     try:
         path = parsed.path + ('?' + parsed.query if parsed.query else '')
         view=memoryview(data)
-        body=(view[offset:offset+1024*1024] for offset in range(0,len(view),1024*1024))
-        connection.request('PUT', path, body=body,
+        streamed=0
+        last_reported_bytes=0
+        last_reported_at=started
+        def body():
+            nonlocal streamed,last_reported_bytes,last_reported_at
+            for offset in range(0,len(view),1024*1024):
+                chunk=view[offset:offset+1024*1024]
+                streamed+=len(chunk)
+                yield chunk
+                now=time.monotonic()
+                if streamed-last_reported_bytes>=32*1024*1024 or now-last_reported_at>=30:
+                    _LOG.info('dataset_control_upload_progress name=%s bytes_streamed=%s bytes_total=%s '
+                        'bytes_per_second=%.1f elapsed_ms=%.3f',
+                        name,streamed,len(data),streamed/max(now-started,0.001),
+                        (now-started)*1000)
+                    last_reported_bytes,last_reported_at=streamed,now
+        connection.request('PUT', path, body=body(),
             headers={'Content-Length':str(len(data)), 'Content-Type':'application/octet-stream'})
         response = connection.getresponse()
-        if response.status not in (200, 201, 204):
-            _LOG.warning('dataset_control_upload state=failed bytes=%s http_status=%s',len(data),response.status)
+        status=response.status
+        if status not in (200, 201, 204):
+            _LOG.warning('dataset_control_upload_failed name=%s bytes=%s sha256_prefix=%s '
+                'http_status=%s elapsed_ms=%.3f',
+                name,len(data),digest_prefix,status,(time.monotonic()-started)*1000)
             raise DatasetPublicationError('dataset_control_upload_pending')
+        _LOG.info('dataset_control_upload_complete name=%s bytes=%s sha256_prefix=%s '
+            'http_status=%s elapsed_ms=%.3f',
+            name,len(data),digest_prefix,status,(time.monotonic()-started)*1000)
     except (OSError, http.client.HTTPException) as exc:
-        _LOG.warning('dataset_control_upload state=failed bytes=%s error_type=%s',len(data),type(exc).__name__)
+        _LOG.warning('dataset_control_upload_failed name=%s bytes=%s sha256_prefix=%s '
+            'error_type=%s http_status=%s elapsed_ms=%.3f',
+            name,len(data),digest_prefix,type(exc).__name__,status,
+            (time.monotonic()-started)*1000)
         raise DatasetPublicationError('dataset_control_upload_pending') from None
     finally:
         connection.close()
@@ -135,12 +166,22 @@ class SourceDatasetSeed:
         return data
 
     async def capture_once(self, binding):
+        operation_hash=sha(self.config.operation_key.encode())[:16]
+        run_id=getattr(binding,'run_id','unknown')
+        _LOG.info('dataset_seed_start provider_ref=%s operation_hash=%s run_id=%s',
+            self.config.provider_ref,operation_hash,run_id)
         with self.queue.connect(write=False) as db:
             row = db.execute('SELECT * FROM rkb_dataset_seed WHERE operation_key=?', (self.config.operation_key,)).fetchone()
         if row['state'] == 'published':
+            _LOG.info('dataset_seed_already_published provider_ref=%s operation_hash=%s version=%s',
+                self.config.provider_ref,operation_hash,row['version'])
             return row['version']
         if row['package_json'] is not None:
             package = json.loads(row['package_json'])
+            _LOG.info('dataset_seed_resume_publication provider_ref=%s operation_hash=%s state=%s '
+                'base_sequence=%s file_count=%s',
+                self.config.provider_ref,operation_hash,row['state'],package.get('base_sequence'),
+                len(package.get('files',())))
         else:
             restorer = self.startup.restorer
             if restorer is None or not restorer.complete or restorer.physical is None:
@@ -167,7 +208,15 @@ class SourceDatasetSeed:
                     if await self.startup.config.spool.journal.head()!=proof.head:
                         raise SnapshotError('dataset_seed_capture_prefix_changed')
                     control = self._control(physical,proof)
+                capture_started=time.monotonic()
+                _LOG.info('dataset_seed_native_capture_start provider_ref=%s operation_hash=%s base_sequence=%s',
+                    self.config.provider_ref,operation_hash,proof.applied_sequence)
                 descriptor = await self._capture(physical,bridge,binding,proof.applied_sequence)
+                _LOG.info('dataset_seed_native_capture_complete provider_ref=%s operation_hash=%s '
+                    'base_sequence=%s archive_bytes=%s archive_sha256_prefix=%s elapsed_ms=%.3f',
+                    self.config.provider_ref,operation_hash,proof.applied_sequence,
+                    descriptor['blob']['size'],descriptor['blob']['sha256'][:16],
+                    (time.monotonic()-capture_started)*1000)
                 if (descriptor['database_generation'] != proof.database_generation
                         or descriptor['writer_generation'] != self.startup.config.writer_generation
                         or descriptor['applied_sequence'] != proof.applied_sequence
@@ -177,6 +226,10 @@ class SourceDatasetSeed:
                             await self.startup.config.spool.journal.head()!=proof.head)):
                     raise SnapshotError('dataset_seed_capture_prefix_changed')
                 archive = self.tickets.uploaded_file(BlobRef(**descriptor['blob']))
+                _LOG.info('dataset_seed_archive_receipt provider_ref=%s operation_hash=%s '
+                    'archive_bytes=%s archive_sha256_prefix=%s native_receipt_present=%s',
+                    self.config.provider_ref,operation_hash,archive.size,archive.sha256[:16],
+                    bool(descriptor['blob'].get('native_version')))
                 control_ref = dict(key=self.startup.config.spool.journal.prefix+'/source-base-control/'+sha(control),
                     sha256=sha(control), length=len(control))
                 manifest = encode(dict(descriptor, codec='rkb.pg-physical-base.v1',
@@ -184,7 +237,12 @@ class SourceDatasetSeed:
                     journal_head=proof.head.reference.wire() if proof.head else None, source_control=control_ref))
                 # Only bounded recovery metadata is uploaded from Dev.
                 files = [archive]
+                journal_started=time.monotonic()
                 journal_control=await self._journal_control()
+                _LOG.info('dataset_seed_journal_control_export_complete provider_ref=%s operation_hash=%s '
+                    'bytes=%s elapsed_ms=%.3f',
+                    self.config.provider_ref,operation_hash,len(journal_control),
+                    (time.monotonic()-journal_started)*1000)
                 for name, data in (('base-manifest.json', manifest),
                         ('source-control.json', control), ('journal-control.json',journal_control)):
                     # These uploads are unpublished preparation. Keep their
@@ -193,8 +251,13 @@ class SourceDatasetSeed:
                     async with self.startup.config.writer_owner(self.startup.config.writer_generation):
                         if not self.binding_current(binding):
                             raise DatasetPublicationError('dataset_capture_writer_changed')
+                        reserve_started=time.monotonic()
                         grant=await asyncio.to_thread(lambda:self.publisher.reserve(
                             name=name,size=len(data),sha256=sha(data),now=self.tickets.clock()))
+                        _LOG.info('dataset_control_upload_ticket_issued provider_ref=%s operation_hash=%s '
+                            'name=%s bytes=%s sha256_prefix=%s elapsed_ms=%.3f',
+                            self.config.provider_ref,operation_hash,name,grant.size,grant.sha256[:16],
+                            (time.monotonic()-reserve_started)*1000)
                         if not self.binding_current(binding):
                             raise DatasetPublicationError('dataset_capture_writer_changed')
                     await asyncio.to_thread(_put_control, grant, data)
@@ -207,8 +270,25 @@ class SourceDatasetSeed:
                     db.execute("UPDATE rkb_dataset_seed SET state='publishing',package_json=? WHERE operation_key=?",
                         (json.dumps(package, separators=(',', ':')), self.config.operation_key))
                 # Intent is committed before the create/version effect.
-                version = await asyncio.to_thread(self.publisher.finalize,
-                    files=tuple(files), operation=self.config.operation_key, previous_version=previous)
+                total_bytes=sum(f.size for f in files)
+                _LOG.info('dataset_seed_publication_intent_persisted provider_ref=%s operation_hash=%s '
+                    'previous_version=%s expected_version=%s base_sequence=%s file_count=%s total_bytes=%s',
+                    self.config.provider_ref,operation_hash,previous,1 if previous is None else previous+1,
+                    proof.applied_sequence,len(files),total_bytes)
+                publication_started=time.monotonic()
+                try:
+                    version = await asyncio.to_thread(self.publisher.finalize,
+                        files=tuple(files), operation=self.config.operation_key, previous_version=previous)
+                except Exception as exc:
+                    _LOG.warning('dataset_seed_publication_failed provider_ref=%s operation_hash=%s '
+                        'error_type=%s elapsed_ms=%.3f',
+                        self.config.provider_ref,operation_hash,type(exc).__name__,
+                        (time.monotonic()-publication_started)*1000)
+                    raise
+                _LOG.info('dataset_seed_publication_complete provider_ref=%s operation_hash=%s version=%s '
+                    'base_sequence=%s file_count=%s total_bytes=%s elapsed_ms=%.3f',
+                    self.config.provider_ref,operation_hash,version,proof.applied_sequence,
+                    len(files),total_bytes,(time.monotonic()-publication_started)*1000)
                 return self._published(version, package)
         expected = 1 if package['previous_version'] is None else package['previous_version']+1
         files=tuple(DatasetUpload(**f) for f in package['files'])
@@ -225,6 +305,9 @@ class SourceDatasetSeed:
         with self.queue.connect() as db:
             db.execute("UPDATE rkb_dataset_seed SET state='published',version=? WHERE operation_key=?",
                 (version, self.config.operation_key))
-        _LOG.info('dataset_seed_published provider_ref=%s version=%s base_sequence=%s manifest_sha256=%s native_restore_pending=true',
-            self.config.provider_ref, version, package['base_sequence'], package['manifest_sha256'])
+        _LOG.info('dataset_seed_published provider_ref=%s operation_hash=%s version=%s base_sequence=%s '
+            'manifest_sha256_prefix=%s file_count=%s total_bytes=%s native_restore_pending=true',
+            self.config.provider_ref,sha(self.config.operation_key.encode())[:16],version,
+            package['base_sequence'],package['manifest_sha256'][:16],len(package['files']),
+            sum(item['size'] for item in package['files']))
         return version

@@ -58,7 +58,7 @@ async def test_transport_failure_is_visible_before_native_drain_without_private_
 
 
 @pytest.mark.asyncio
-async def test_stable_heartbeat_renews_outage_budget_without_reloading_encoder(monkeypatch):
+async def test_stable_heartbeat_renews_outage_budget_without_reloading_encoder(monkeypatch,capsys):
     transport=module('bge_wss_transport')
     monkeypatch.setattr(transport.random,'uniform',lambda *args:.0001)
     stop=asyncio.Event();clock=[0.];attempts=[];sessions=[];loads=[]
@@ -93,6 +93,15 @@ async def test_stable_heartbeat_renews_outage_budget_without_reloading_encoder(m
     worker._retry_clock=lambda:clock[0]
     await worker.run()
     assert len(attempts)==19 and sessions==[1,2] and loads==['encoder']
+    output=capsys.readouterr().out
+    events=[json.loads(line) for line in output.splitlines()]
+    for name in ('bge_heartbeat_diagnostics_start','bge_heartbeat_diagnostics_complete',
+                 'bge_heartbeat_enqueue_start','bge_heartbeat_enqueued',
+                 'bge_heartbeat_send_start','bge_heartbeat_send_complete'):
+        assert any(event.get('event')==name for event in events),name
+    assert all(event.get('run_id')=='fixture-run' for event in events
+        if event.get('event','').startswith('bge_heartbeat_'))
+    assert CONFIG['token'] not in output and CONFIG['channel'] not in output
 
 
 @pytest.mark.asyncio

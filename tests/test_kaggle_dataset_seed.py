@@ -115,7 +115,8 @@ async def test_existing_geo_journal_window_excludes_archive_and_fits_control_bud
     assert len(json.loads(raw)['objects'])==len(read)==43
 
 
-def test_control_upload_keeps_progress_past_one_socket_timeout(monkeypatch):
+def test_control_upload_keeps_progress_past_one_socket_timeout(monkeypatch,caplog):
+    caplog.set_level('INFO')
     import hashlib
     import http.client
     import io
@@ -146,10 +147,14 @@ def test_control_upload_keeps_progress_past_one_socket_timeout(monkeypatch):
     assert sum(sizes)/(1024*1024/20)>30 and socket.closed
     assert b'Content-Length: '+str(len(data)).encode() in headers[0]
     assert b'Transfer-Encoding' not in headers[0]
+    assert 'dataset_control_upload_start name=control' in caplog.text
+    assert 'dataset_control_upload_complete name=control' in caplog.text
+    assert 'storage.googleapis.com/checkpoint' not in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes(monkeypatch):
+async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes(monkeypatch,caplog):
+    caplog.set_level('INFO')
     """All S3 entries and HTTPS transfer are synthetic; only source code runs."""
     import base64
     import hashlib
@@ -223,3 +228,6 @@ async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes
         sha256=sha(journal), url='https://storage.googleapis.com/checkpoint')
     _put_control(grant, journal)
     assert observed==dict(sha256=sha(journal),size=len(journal))
+    progress=[line for line in caplog.text.splitlines() if 'dataset_control_upload_progress' in line]
+    assert progress and 'bytes_total=' in progress[0]
+    assert 'storage.googleapis.com/checkpoint' not in caplog.text

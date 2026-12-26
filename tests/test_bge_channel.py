@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from regional_knowledge import bge_queue
-from regional_knowledge.bge_channel import channel_route
+from regional_knowledge.bge_channel import channel_route, _service_frame_priority
 from regional_knowledge.bge_contract import REVISION, SPACE
 
 
@@ -31,6 +31,7 @@ class Queue:
         self.completed = None
         self.completion = threading.Event()
         self.heartbeats = 0
+        self.heartbeat_version = None
         self.claim_calls = 0
         self.detached = []
 
@@ -52,9 +53,12 @@ class Queue:
                 'provider_version': self.version}
 
     def heartbeat(self, run, token, *, ready=False, diagnostics=None, connection_generation=None):
-        self.channel_status(run, token, connection_generation)
+        status=self.channel_status(run, token, connection_generation)
         self.heartbeats += 1
         self.ready |= ready
+        if self.heartbeat_version is not None:
+            status['provider_version']=self.heartbeat_version
+        return status
 
     def claim(self, run, token, *, connection_generation=None):
         self.channel_status(run, token, connection_generation)
@@ -198,6 +202,32 @@ def test_early_attach_and_ready_wait_for_native_receipt_without_reconnect(queue)
         assert socket.receive_json()['type'] == 'DISPATCH'
         assert queue.generation == generation
 
+
+
+
+def test_heartbeat_has_priority_over_queued_recovery_service_frames():
+    async def order():
+        frames=asyncio.PriorityQueue()
+        frames.put_nowait((_service_frame_priority({'type':'RECOVERY_PHASE_RESULT'}),0,'recovery'))
+        frames.put_nowait((_service_frame_priority({'type':'SNAPSHOT_UPLOAD_INTENT'}),1,'snapshot'))
+        frames.put_nowait((_service_frame_priority({'type':'HEARTBEAT'}),2,'heartbeat'))
+        frames.put_nowait((_service_frame_priority({'type':'SOURCE_COMMAND_RESULT'}),3,'source'))
+        return [(await frames.get())[2] for _ in range(4)]
+    assert asyncio.run(order())==['heartbeat','recovery','snapshot','source']
+
+
+def test_heartbeat_ack_uses_atomic_queue_heartbeat_result(queue):
+    queue.heartbeat_version='8'
+    with client(queue) as app, app.websocket_connect('/bge-worker/channel',
+            headers={'Authorization':'Bearer secret'}) as socket:
+        generation=attach(socket)['connection_generation']
+        send(socket,generation,'HEARTBEAT')
+        ack=socket.receive_json()
+        assert ack['type']=='HEARTBEAT_ACK'
+        # The provider version comes from queue.heartbeat's same transaction,
+        # not a separate preflight channel_status observation.
+        assert ack['provider_version']=='8'
+        assert queue.heartbeats==1
 
 def test_existing_job_dispatch_result_and_completion_notification(queue):
     with client(queue) as app, app.websocket_connect('/bge-worker/channel', headers={'Authorization': 'Bearer secret'}) as socket:

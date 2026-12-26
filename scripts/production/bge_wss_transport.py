@@ -128,7 +128,7 @@ class BgeWssTransport:
         return isinstance(value, str) and 0 < len(value.encode('utf-8')) <= 256
 
     def _bootstrap_event(self, stage, **fields):
-        print(json.dumps(dict(event='worker_bootstrap',run_id=self.config['run_id'],
+        print(json.dumps(dict(event='worker_bootstrap',run_id=self.self.config['run_id'],
             stage=stage,timestamp=time.time(),**fields)),flush=True)
 
     @staticmethod
@@ -307,7 +307,7 @@ class BgeWssTransport:
                 raise
             except Exception as error:
                 reason = 'deadline_exceeded' if asyncio.get_running_loop().time() >= deadline else 'internal_error'
-                print(json.dumps({'event':'native_read_failed','run_id':self.config['run_id'],
+                print(json.dumps({'event':'native_read_failed','run_id':self.self.config['run_id'],
                     'request_ref':hashlib.sha256(frame['request_id'].encode()).hexdigest(),
                     'read_type':frame['type'],'error_class':type(error).__name__,'reason':reason}),flush=True)
                 result = self._unavailable(frame, reason)
@@ -322,7 +322,7 @@ class BgeWssTransport:
         self.encoder = await asyncio.to_thread(self.load_encoder)
         self.forward_lock=getattr(self.encoder,'forward_lock',self.forward_lock)
         if self.prepare_runtime is not None:
-            prepared = await self.prepare_runtime(self.encoder, run_id=self.config['run_id'],
+            prepared = await self.prepare_runtime(self.encoder, run_id=self.self.config['run_id'],
                 launch_nonce=self.config['launch_nonce'], runtime_incarnation=self.incarnation)
             from regional_knowledge.kaggle_bootstrap import PreparedRuntime
             if type(prepared) is not PreparedRuntime:
@@ -400,7 +400,7 @@ class BgeWssTransport:
                 self.changed.set()
                 return
             if job['kind'] in ('source_command', 'document'):
-                print(json.dumps({'event':'native_job_retry', 'run_id':self.config['run_id'],
+                print(json.dumps({'event':'native_job_retry', 'run_id':self.self.config['run_id'],
                     'job_id':job['id'], 'kind':job['kind'], 'error_class':type(error).__name__}), flush=True)
                 self.waiting_job, self.job = job, None
                 raise ConnectionError('durable job requires outcome reconciliation') from error
@@ -445,7 +445,7 @@ class BgeWssTransport:
             from regional_knowledge.kaggle_environment import observe_environment
             environment['environment'] = observe_environment()
             self._bootstrap_event('environment_observation_complete')
-        await send({'type': 'ATTACH', 'run_id': self.config['run_id'], 'source_vector_compute': True,
+        await send({'type': 'ATTACH', 'run_id': self.self.config['run_id'], 'source_vector_compute': True,
                     'launch_nonce': self.config['launch_nonce'], 'runtime_incarnation': self.incarnation,
                     **environment})
         self._bootstrap_event('attach_sent')
@@ -480,13 +480,31 @@ class BgeWssTransport:
         async def put(frame, priority=0, received_at=None):
             nonlocal order
             order += 1
-            await outbound.put((priority, order, {'connection_generation': generation, **frame}, received_at))
+            queued_at=time.monotonic_ns()
+            is_heartbeat=frame.get('type')=='HEARTBEAT'
+            if is_heartbeat:
+                print(json.dumps({'event':'bge_heartbeat_enqueue_start','run_id':self.config['run_id'],
+                    'connection_generation':generation,'outbound_queue_depth':outbound.qsize(),
+                    'outbound_queue_capacity':4}),flush=True)
+            await outbound.put((priority, order, {'connection_generation': generation, **frame}, received_at,queued_at))
+            if is_heartbeat:
+                print(json.dumps({'event':'bge_heartbeat_enqueued','run_id':self.config['run_id'],
+                    'connection_generation':generation,
+                    'enqueue_wait_ms':round((time.monotonic_ns()-queued_at)/1e6,3),
+                    'outbound_queue_depth':outbound.qsize()}),flush=True)
 
         async def writer():
             while True:
-                _, _, frame, received_at = await outbound.get()
+                _, _, frame, received_at, queued_at = await outbound.get()
                 if frame.get('type') == 'QUERY_RESULT' and frame.get('connection_generation') != generation:
                     continue
+                is_heartbeat=frame.get('type')=='HEARTBEAT'
+                send_started=time.monotonic_ns() if is_heartbeat else None
+                if is_heartbeat:
+                    print(json.dumps({'event':'bge_heartbeat_send_start','run_id':self.config['run_id'],
+                        'connection_generation':generation,
+                        'outbound_queue_wait_ms':round((send_started-queued_at)/1e6,3),
+                        'outbound_queue_depth':outbound.qsize()}),flush=True)
                 try:
                     for event in frame.get('read_events', ()):
                         if received_at is not None and event.get('event') == 'kaggle_read_adapter_terminal':
@@ -494,7 +512,18 @@ class BgeWssTransport:
                             event['stages_ms']['transport_ms'] = (time.monotonic() - received_at) * 1000
                 except Exception:
                     pass  # Optional timing cannot prevent an existing reply.
-                await send(frame)
+                try:
+                    await send(frame)
+                except BaseException as error:
+                    if is_heartbeat:
+                        print(json.dumps({'event':'bge_heartbeat_send_failed','run_id':self.config['run_id'],
+                            'connection_generation':generation,'error_type':type(error).__name__,
+                            'send_elapsed_ms':round((time.monotonic_ns()-send_started)/1e6,3)}),flush=True)
+                    raise
+                if is_heartbeat:
+                    print(json.dumps({'event':'bge_heartbeat_send_complete','run_id':self.config['run_id'],
+                        'connection_generation':generation,
+                        'send_elapsed_ms':round((time.monotonic_ns()-send_started)/1e6,3)}),flush=True)
 
         async def queue_read_result():
             for read in tuple(self.reads.values()):
@@ -518,7 +547,20 @@ class BgeWssTransport:
         async def heartbeat():
             while True:
                 await asyncio.sleep(self.heartbeat_seconds)
-                await put({'type': 'HEARTBEAT', 'diagnostics': await asyncio.to_thread(self.diagnostics)})
+                diagnostics_started=time.monotonic_ns()
+                print(json.dumps({'event':'bge_heartbeat_diagnostics_start','run_id':self.config['run_id'],
+                    'connection_generation':generation}),flush=True)
+                try:
+                    diagnostics=await asyncio.to_thread(self.diagnostics)
+                except BaseException as error:
+                    print(json.dumps({'event':'bge_heartbeat_diagnostics_failed','run_id':self.config['run_id'],
+                        'connection_generation':generation,'error_type':type(error).__name__,
+                        'elapsed_ms':round((time.monotonic_ns()-diagnostics_started)/1e6,3)}),flush=True)
+                    raise
+                print(json.dumps({'event':'bge_heartbeat_diagnostics_complete','run_id':self.config['run_id'],
+                    'connection_generation':generation,
+                    'elapsed_ms':round((time.monotonic_ns()-diagnostics_started)/1e6,3)}),flush=True)
+                await put({'type': 'HEARTBEAT', 'diagnostics': diagnostics})
                 await request_telegram()
 
         async def states():
@@ -617,7 +659,7 @@ class BgeWssTransport:
                         native_handler=self._native_handler(frame)
                         if (not self.shared_reads or native_handler is None
                                 or tuple(frame.get(key) for key in ('run_id','launch_nonce','runtime_incarnation'))
-                                    !=(self.config['run_id'],self.config['launch_nonce'],self.incarnation)
+                                    !=(self.self.config['run_id'],self.config['launch_nonce'],self.incarnation)
                                 or any(not self._identifier(frame.get(key)) for key in ('id','claim'))):
                             raise ValueError('source dispatch contract')
                     elif (frame.get('space') != SPACE or frame.get('kind') not in ('query', 'document')
@@ -746,7 +788,7 @@ class BgeWssTransport:
                     if (set(frame)!={'type','protocol_version','connection_generation',
                             'run_id','launch_nonce','runtime_incarnation'}
                             or tuple(frame[k] for k in ('run_id','launch_nonce','runtime_incarnation'))
-                                !=(self.config['run_id'],self.config['launch_nonce'],self.incarnation)):
+                                !=(self.self.config['run_id'],self.config['launch_nonce'],self.incarnation)):
                         raise ValueError('exact authenticated worker STOP required')
                     # An unacknowledged result, native effect, forwarded encode
                     # or queued assignment must not be interrupted by a STOP.
@@ -783,7 +825,7 @@ class BgeWssTransport:
         fields={'type','protocol_version','connection_generation','status','run_id','runtime_incarnation',
             'provider_version','observation_sha256','hashes'}
         if (set(frame)!=fields or not self.bootstrap_only or prepared is None or prepared.bootstrap_observation is None
-                or frame['connection_generation']!=generation or frame['run_id']!=self.config['run_id']
+                or frame['connection_generation']!=generation or frame['run_id']!=self.self.config['run_id']
                 or frame['runtime_incarnation']!=self.incarnation or frame['hashes']!=prepared.readiness.to_wire()['hashes']
                 or type(frame['provider_version']) is not str or not frame['provider_version'].isdigit()
                 or provider_version is not None and frame['provider_version']!=str(provider_version)):
@@ -883,7 +925,7 @@ class BgeWssTransport:
             # Expose the failure before that drain, without exception text,
             # frames, credentials or private result payloads.
             print(json.dumps({'event':'worker_transport_failed',
-                'run_id':self.config['run_id'],
+                'run_id':self.self.config['run_id'],
                 'error_type':type(error).__name__}),flush=True)
             raise
         finally:

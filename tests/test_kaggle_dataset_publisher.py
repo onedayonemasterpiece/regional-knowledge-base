@@ -67,13 +67,19 @@ def setup():
     return api, publisher, (upload,)
 
 
-def test_direct_grant_then_lost_create_ack_reconciles_without_duplicate():
+def test_direct_grant_then_lost_create_ack_reconciles_without_duplicate(caplog):
+    caplog.set_level('INFO')
     api, p, files = setup()
     api.lost_ack = True
     assert p.finalize(files=files, operation='checkpoint-7', previous_version=None) == 1
     assert p.finalize(files=files, operation='checkpoint-7', previous_version=None) == 1
     assert api.mutations == ['reserve', 'create']
     assert 'private-token' not in repr(files[0]) and 'secret=' not in repr(files[0])
+    assert 'dataset_publication_start' in caplog.text
+    assert 'dataset_publication_submit' in caplog.text
+    assert 'dataset_publication_response state=unknown' in caplog.text
+    assert 'dataset_publication_complete' in caplog.text
+    assert 'secret=private' not in caplog.text
 
 
 def test_new_version_preserves_verified_history_and_requires_exact_package():
