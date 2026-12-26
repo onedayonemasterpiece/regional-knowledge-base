@@ -65,7 +65,7 @@ def _put_control(grant, data):
                 if streamed-last_reported_bytes>=32*1024*1024 or now-last_reported_at>=30:
                     _LOG.info('dataset_control_upload_progress name=%s bytes_streamed=%s bytes_total=%s '
                         'bytes_per_second=%.1f elapsed_ms=%.3f',
-                        name,streamed,len(data),streamed/max(now-started,0.001)*1000,
+                        name,streamed,len(data),streamed/max(now-started,0.001),
                         (now-started)*1000)
                     last_reported_bytes,last_reported_at=streamed,now
         connection.request('PUT', path, body=body(),
