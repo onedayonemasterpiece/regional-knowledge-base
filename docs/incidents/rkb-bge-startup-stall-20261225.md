@@ -1,9 +1,9 @@
 # Инцидент: длительный запуск RKB / остановка поиска и импорта
 
 **Статус:** открыт, критический.  
-**Последнее обновление:** 2026-12-25.  
+**Последнее обновление:** 2026-12-26.  
 **Сервис:** Regional Knowledge Base (RKB), BGE Kaggle worker, DevCoveer controller/broker, PostgreSQL snapshot restore.  
-**Production:** восстановление не подтверждено; пользователь сообщает, что поиск и импорт сейчас не работают.
+**Production:** повторяющийся цикл Kaggle BGE без подтверждённого сохранения нового checkpoint; пользовательский снимок на 2026-12-26: rkb-bge-m3-cpu #481 Failed, #482 Queued, при этом отдельный rkb-vk-comments-monitor #31 Successful. Это не доказывает готовность BGE/PG и требует проверки текущих provider/runtime receipts.
 
 **Документ — основная память расследования.** В новом окне сначала прочитать этот файл и сверить актуальные production/runtime receipts. Не пересказывать расследование с нуля и не считать этот документ доказательством состояния после даты последнего обновления.
 
@@ -1150,3 +1150,90 @@ PR description на момент проверки был устаревшим и
 - После записи 17.18.3 проведены ещё три exact `book_ingest(status)` для того же ingestion с выдержанными интервалами. Все три ответа снова вернули `processing / Target warming / next_cursor=null / next_action=wait / tail_refs=[] / indexing=null / source_archive_status=null`.
 - Итого в текущей сессии восемь успешных структурированных status-ответов одного состояния и одна промежуточная внутренняя ошибка инструмента. Готовность target не наблюдалась.
 - До появления authoritative `continue_pages` не выполнялись чтение страниц, stage, validate или finalize. Физические EOF/tail, archive receipt, source research completion, SEM backlog и finalized state остаются неподтверждёнными.
+
+
+## 18. Повторный цикл BGE: долгий restore → незавершённый checkpoint → следующий запуск — 2026-12-26
+
+Этот раздел дополняет §§3–7 и 16–17. Он не заменяет более ранние наблюдения #472–#475: запуск #480 и #481 нужно оценивать как продолжение той же декабрьской деградации, а не как два независимых новых инцидента. Все elapsed значения ниже относятся к конкретному Kaggle run и не суммируются между запусками.
+
+### 18.1. Текущий пользовательский симптом
+
+- На пользовательском снимке Kaggle UI: rkb-bge-m3-cpu version #481 Failed, следующая version #482 Queued; отдельно rkb-vk-comments-monitor version #31 Successful примерно за час до снимка.
+- Это подтверждает повторяемый цикл writer notebook и показывает, что в тот же период другой Kaggle notebook смог завершиться. Это аргумент против общей полной недоступности Kaggle, но не проверка доступа к тому же private Dataset, тому же runtime или BGE source path.
+- Контроллерное наблюдение для #481: run_id edbf6044-ef37-4b7a-8fb6-d228074f32a1; для #482 в журнале фигурирует run_id d339932b-303a-4a75-ac42-42506f320bad. Не приписывать #482 результат #481: в пользовательском снимке #482 только Queued.
+- Непосредственная продуктовая проблема — после нескольких многочасовых циклов нет доказанного продвижения latest verified Dataset checkpoint. Сам факт, что capture или upload-команда получила быстрый ACK, не является сохранением.
+
+### 18.2. Сквозная временная шкала: предыдущие и текущие запуски
+
+**Предыдущая линия #473–#475 (см. §§3 и 16):**
+- #473 (39bdb595-4705-4dc5-960c-e57586ad1173) имел около 457 секунд standby до activation и ещё 456.3 секунды от завершения model/tokenizer до запуска PostgreSQL process. Затем recovery/replay продолжался; позднее RKB действительно обслужил hybrid search. Это доказывает, что долгий запуск предшествовал #480/#481, а не возник впервые в последнем логе.
+- #474 был parked writer successor за #473; его длительное ожидание activation и provider RUNNING не означали, что он уже обслуживал запросы. #475 также не следует смешивать с active writer. Эти старые случаи уже разобраны в §16; не начинать их расследование с нуля.
+
+**Kaggle #480 — run_id b2f353cb-bf65-4853-862d-386d13886350:**
+- Notebook log: запуск около 2026-12-26 08:35 UTC; elapsed около 11,963 секунд в последнем прочитанном фрагменте.
+- Native PostgreSQL начал принимать connections примерно на elapsed 444.5 s. После этого recovery ожидала готовности RKB до elapsed 5,272.6 s; итоговая RKB readiness наблюдалась примерно на elapsed 5,283.5 s. Это не «быстрый старт после PG ready».
+- В replay было **3,196** завершённых native_recovery_phase_complete phase=apply; суммарное время apply **4,273.266 s** (71m13s), median 0.097 s, mean 1.337 s, p95 7.944 s, max 25.665 s. Время apply — сумма длительностей операций; это не равнозначно wall-clock всего запуска.
+- Capture начался только около elapsed 5,310.7 s, уже после RKB readiness. capture_upload вернул ACK примерно за 0.34 s; далее шёл snapshot_status polling. В сохранённом фрагменте нет доказанного dataset_verify, exact Dataset version READY, pointer promotion или dataset_checkpoint_verified перед последующим WSS close примерно на elapsed 5,755.9 s.
+- Следствие: даже если capture был начат, этот checkpoint не мог сократить replay в самом #480; он мог бы помочь только следующему запуску при полном успешном publish/verify/promote. Outcome публикации #480 в доступном фрагменте остаётся UNKNOWN; не утверждать его Failed или Saved без terminal receipt.
+
+**Kaggle #481 — run_id edbf6044-ef37-4b7a-8fb6-d228074f32a1:**
+- Run начался около 2026-12-26 11:58:47 UTC. Download PG archive завершился около elapsed 233.5 s, 70.463 s transfer, с digest_verified=true; размер архива **8,666,624,000 bytes**. PostgreSQL ready наблюдалась около elapsed 357.8 s; prepare overall около 194.8 s.
+- В первых 531.3 s было 136 завершённых apply с суммарной длительностью 124.214 s; это только ранний срез, а не итог всего replay.
+- В диапазоне примерно elapsed 5,736–6,380 s notebook неоднократно выдавал native_read_failed read_type=SOURCE_GRAPH_READ error_class=TimeoutError reason=deadline_exceeded. Одновременно psycopg сообщал another command is already in progress, rollback errors и discard AsyncConnection [BAD]. Это свидетельствует о сбоях/таймаутах read path и занятых/испорченных соединениях; первопричина пока не локализована.
+- capture_upload phase началась около elapsed 5,778.7 s и завершилась около 5,780.2 s (**1.475 s**). Это подтверждает обработку команды запуска capture upload через WSS, но **не** доказывает, что фоновый PUT отправил все bytes, что storage подтвердил upload receipt, что Kaggle создал Dataset version, что версия стала READY, что архив был прочитан назад или что указатель был promoted.
+- В notebook output затем продолжались snapshot_status polls и read failures. WSS переподключался; позднее наблюдались поколения соединения 2 и 3. На elapsed около 6,913.7 s сервер закрыл соединение с code **4403**, после чего worker завершился с BgeChannelStopped: server revoked worker authority.
+- Контроллер зафиксировал истечение lease для #481 при heartbeat_age_s=121.110 и useful_age_s=125.019; run age около 7,122.1 s, runtime age около 1,445.5 s. Затем owner был удержан с причиной terminal_receipt_missing; позднее exact provider terminal outcome стал ERROR. Следующий #482 был поставлен в QUEUED.
+- Worker heartbeat по текущему коду планируется примерно каждые 20 секунд, контроллерный lease — 120 секунд. Следовательно, 121-секундная задержка heartbeat — непосредственная причина local expiry/отзыва authority, но сама по себе не объясняет, почему не проходили около шести heartbeat-интервалов. Нужно различить worker event-loop stall, канал/relay delay, server-side frame processing и contention вокруг recovery/read requests.
+
+### 18.3. Общая картина и границы доказательства
+
+**Подтверждено:**
+- Долгая startup/recovery проблема существует минимум с #473 и продолжилась в #480/#481.
+- #480 потратил более 71 минуты суммарно на 3,196 apply; RKB readiness наступила намного позже PostgreSQL socket-ready.
+- В #480 capture начался после readiness; короткий capture_upload ACK и snapshot_status polls не доказывают publication.
+- В #481 PG archive был скачан и digest-verified; позже массово таймаутились SOURCE_GRAPH_READ, psycopg connection lifecycle выдавал another command is already in progress, а WSS authority была отозвана после heartbeat lease expiry.
+- Для #481 доступный notebook excerpt не показывает успешную полную цепочку Dataset publish → READY → readback verify → pointer promote. Поэтому считать #481 сохранённым нельзя.
+- После #481 controller не увидел terminal receipt в момент local expiry и удержал provider owner; это safety fence, а не доказательство, что compute уже остановился.
+
+**Пока UNKNOWN:**
+- Frozen target.json для #480/#481/#482: точная Dataset version, base_sequence, manifest SHA, archive SHA; используют ли #480 и #481 одну и ту же базу, и действительно ли #482 повторно использует тот же stale checkpoint.
+- Последнее содержимое rkb_dataset_recovery_store.latest_json, rkb_dataset_seed, provider version history и точные operation IDs: был ли для #480 какой-либо успешный upload/publish, есть ли версия между 1188 и #481, была ли последняя promotion.
+- Фактический результат фонового upload для #480/#481: ticket issue, байты PUT, HTTP/storage receipt, object generation, Dataset token reserve, Dataset version submission, READY и exact file metadata.
+- На каком слое пропадали heartbeat в #481: Kaggle worker scheduler/event loop, WSS transport, controller relay, broker/queue processing или storage/IO backpressure.
+- В SOURCE_GRAPH_READ: shared connection используется конкурентно, cancellation возвращает ещё занятое соединение в pool, или запросы реально блокируются на PG. another command is already in progress — симптом, не доказательство конкретного варианта.
+- Есть ли причинная связь между новым кодом release 9f879… и регрессией. Совпадение по времени и наличие изменений за последние сутки делают его кандидатом, но ещё не root cause.
+
+### 18.4. Изменения за сутки, заслуживающие точечной проверки
+
+- Production release SHA **9f879963396b2f069ecbda1695d3c42351283f26** был развернут 2026-12-25 (см. §16); и #480, и #481 стартовали уже после этого release. Следовательно, оба запуска проверяли одну и ту же новую production baseline, а не до-/после-патчевую пару.
+- В release изменились controller/worker standby и role maintenance, provider-owner retention до exact terminal receipt, queue retry handling, Dataset snapshot ticket lifetime (600 → bounded 900 s), native snapshot restore/recovery paths и их worker diagnostics. Это набор кандидатов; не приписывать весь эффект одной строке и не откатывать release вслепую.
+- Текущий production source SHA остаётся release 9f879…; проверенный здесь диагностический branch commit **b92e3556427f6f96f24cb1dce565bb7520659381** не является production deployment. Он добавляет существующему checkpoint path события для ticket issue, transfer progress/completion/failure, status polling, Dataset publication/reconciliation, archive readback и pointer promotion. Четыре затронутых тестовых модуля прошли локально (exit 0), но Kaggle live round-trip не запускался; live acceptance отсутствует.
+- В текущем diagnostic branch дополнительно не закрыта instrumentation gap для server-side heartbeat receive/ack и SOURCE_GRAPH_READ connection lease/cancellation. Поэтому один только merge текущего upload logging не ответит на все причины #481.
+- В версии Dataset 1188, которую пользователь ранее показал, journal-control.json был около **1.77 GB**, а PG archive около **8.67 GB**. Production code собирает journal-control целиком в BytesIO и readback также буферизует его целиком. Это реальный риск памяти/времени на publish/readback, но нет измерения heap/RSS или доказанного OOM на #480/#481. Это не повод городить тестовую матрицу размеров; сначала измерить один живой publish path.
+
+### 18.5. Рабочий круг гипотез: что подтверждать/опровергать
+
+| ID | Гипотеза | Текущая оценка | Различающее доказательство |
+|---|---|---|---|
+| H1 | Capture/upload не доходит до полноценного Dataset publish/verify/promote | Высокая: ACK есть, конечных receipts нет в извлечённых фрагментах | Один operation_id связать: ticket → bytes sent/receipt → Dataset version → READY/files → readback SHA → pointer CAS → dataset_checkpoint_verified |
+| H2 | SOURCE_GRAPH_READ конкурентно использует или преждевременно возвращает psycopg AsyncConnection | Средняя: повторяемые timeout + another command is already in progress + BAD connections | Read-only review acquire/release/cancellation пути и узкий regression test с параллельными timeout/cancel на том же pool; проверить отсутствие reuse до завершения command/rollback |
+| H3 | Heartbeat теряется из-за блокировки event loop/канала либо задержки server frame processing | Средняя как объяснение lease expiry, root cause UNKNOWN | Для одного run_id сопоставить worker heartbeat send, WSS receive, controller dispatch/ack, queue update и monotonic gap; добавить только отсутствующие точки в существующую цепочку |
+| H4 | Новые запуски закреплены за старым frozen Dataset target и повторяют большой apply tail | Средняя/высокая как объяснение повторного replay; точный pin UNKNOWN | Сравнить target.json #480/#481/#482 и verified latest_json по dataset ref/version, base_sequence и archive/manifest SHA |
+| H5 | Изменения release 9f879… создали регрессию в writer ownership/heartbeat/transfer | Кандидат по времени; причинность не установлена | Сравнить только изменённые call paths release vs parent c593… и сопоставить с точными event timestamps #480/#481; затем один минимальный rollback/patch test, не полный revert |
+| H6 | Большой monolithic journal-control payload тормозит/ломает publication | Средняя/низкая: размер 1.77 GB и BytesIO path известны, live RSS/outcome нет | Для одного capture измерить export bytes/hash/time/RSS и контрольный PUT/readback outcome; без искусственной матрицы размеров |
+
+### 18.6. Действия до следующего blind restart
+
+1. **Остановить анализ "с нуля" и сверить точные frozen inputs.** Read-only для #480/#481/#482: target.json, очередь, seed/recovery-store latest pointer, provider history. Вернуть только ref/version/base_sequence/manifest+archive SHA/operation IDs и outcome для каждого этапа. Не менять owner pointers, queue или Dataset.
+2. **Для текущего #482 сначала установить actual provider state/output** через штатный owner-authorized kaggle_RKB путь и exact run identity. QUEUED не доказывает, что session стартовала; не делать второй submit/cancel/stop, пока outcome UNKNOWN.
+3. **Выполнить один независимый peer review** release 9f879… vs parent c593…: проверить H2/H3/H5, найти контрпример гипотезе «потерялся heartbeat из-за read pool» и отдельно проверить, что owner fencing не даёт безопасно запускать дубликат до terminal receipt. Reviewer read-only: никаких Kaggle calls, deploy, source writes и import/PG mutations.
+4. **До следующего запуска закрыть наблюдаемость в существующем пути, не добавляя новую инфраструктуру:** использовать/довести diagnostic branch b92… для upload→publish→READY→verify→promote; отдельно добавить минимальные существующие log points для heartbeat send/receive/ack/queue update и acquire/execute/cancel/rollback/return-to-pool для SOURCE_GRAPH_READ. Логи должны включать run_id, operation/request_ref, connection generation, stage и elapsed_ms/queue_delay; без connection strings, ticket URLs, credentials или raw SQL.
+5. **Один targeted code review/test по H2.** Не менять connection pool или лимиты на основании симптома. Сначала подтвердить ownership/cancellation bug на source path; тест должен воспроизводить cancellation/timeout и доказывать, что connection не выдаётся другому task до завершения command/rollback.
+6. **Один publish/restore round-trip на реальном текущем target** после safe reconciliation: exact исходный PG archive → existing upload/publish path → exact Dataset version READY → readback size+SHA → pointer promotion. Без тестовой матрицы размеров и без BGE inference. Если получится — резервную приватную версию оставить, если такой provider side effect будет согласован с existing publication/retention rules.
+7. **Следующий Kaggle run — только один и с полными receipts.** Acceptance: новый verified checkpoint содержит base_sequence выше предыдущего; следующий старт берёт именно его и сокращает apply tail; worker heartbeat не пропадает; RKB READY + реальный search + продолжение импорта подтверждены. До этого общий status остаётся *not recovered*.
+
+### 18.7. Что считать результатом следующего окна
+
+Следующий анализ должен обновить эту же таблицу H1–H6, а не создавать новый список. Каждая гипотеза получает один из статусов confirmed, rejected, weakened, still UNKNOWN с точным evidence ref и run_id. Следующий log должен проверять пробелы, перечисленные в 18.5–18.6; повторный просмотр без новых сигналов не является progress.
+
+**Ограничение этой записи:** исходные длинные notebook stdout не приложены к GitHub; здесь сохранены агрегированные измерения и ключевые строки, переданные владельцем/прочитанные из production. Точные line ranges полного #480/#481 output, full target.json и provider file history должны быть приложены/связаны после безопасного read-only readback. Не выдумывать их и не считать этот summary заменой raw provider receipt.
