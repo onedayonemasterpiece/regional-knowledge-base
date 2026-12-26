@@ -92,6 +92,36 @@ async def test_restore_apply_reuses_vector_without_a_running_helper(accepted):
         await recovery.aclose()
 
 
+@pytest.mark.asyncio
+async def test_non_apply_recovery_parent_falls_back_to_local_vector(accepted, caplog):
+    from test_kaggle_recovery_phases import database, work_for
+    from regional_knowledge.kaggle_recovery_dispatch import RecoveryPhaseDispatch
+
+    e = accepted
+    recovery = RecoveryPhaseDispatch(e.s.q, database=database(),
+        identity=(e.s.run,e.s.nonce,'incarnation-a'), binding_current=lambda b:b is e.s)
+    task = None
+    try:
+        task, _, parent = await work_for(e.s, recovery, phase='finish',
+            args={'reference':'finish-only-fixture'})
+        assert parent['phase'] == 'finish'
+        frame = dict(parent, job_id=parent['id'], request_id='stale-helper-request',
+            text='Fictional exact BGE input that will be encoded locally')
+        caplog.set_level('WARNING', logger='regional_knowledge.kaggle_source_vectors')
+        assert await SourceVectorCompute(e.bridge).compute(frame,
+            run_id=e.s.run, token=e.s.token, generation=e.s.generation) is None
+        assert 'source_vector_fallback' in caplog.text
+        assert 'parent_phase=finish' in caplog.text
+        with e.s.q.connect(write=False) as db:
+            assert not db.execute("SELECT 1 FROM jobs WHERE json_extract(identity,'$.source_vector') IS NOT NULL").fetchone()
+    finally:
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await recovery.aclose()
+
+
+
 from test_bge_shared_channel import peer
 
 
