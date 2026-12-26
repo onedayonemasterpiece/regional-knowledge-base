@@ -1380,3 +1380,37 @@ This pairs with server-side bge_heartbeat_process_start / bge_heartbeat_processe
 
 Focused existing worker transport test now asserts diagnostics/enqueue/send events appear across reconnects and confirms no token/channel URL leaks. PR #971 changed 12 existing source/test files in the current draft; latest head `22317e2864d8e8010c511181bffb26d96f4bdf32` has the full Python3.12/3.13 matrix queued. This remains a candidate only; worker logs are not present in the already failed #480/#481 outputs and require an approved deployment before a new Kaggle run can emit them.
 
+
+
+### 18.16. Dataset checkpoint owner wiring: per-run target could be ignored by source service — 2026-12-26
+
+**Finding: confirmed code-path defect; production incidence on #483 not yet directly proven.**
+
+The worker and MCP source service derive their Dataset checkpoint owner from two different configuration inputs:
+
+- The Kaggle worker's `TargetRuntime.configure_recovery()` passes `target_runtime.dataset_checkpoint` from the frozen per-run `target.json` into its recovery worker.
+- The source service's `configured_source_service()` previously adopted `target.json.dataset_checkpoint` only when the long-lived `source-service.json` already contained `source_restore.dataset_checkpoint`.
+
+This was an unsafe gate. If the static source-service config predates Dataset checkpoint wiring, but the controller has created a valid Dataset-backed target for the current run, the worker can restore from the pinned Dataset while source-owner composition leaves `SourceRestoreConfig.dataset_checkpoint=None`. `compose_source_service()` then selects the S3-backed recovery store; `TargetServiceStartup` does not instantiate `SourceDatasetCheckpoints`, so its normal periodic checkpoint saver and Dataset publication path are absent. PG import/apply activity can continue while the versioned Dataset pointer never advances.
+
+The deployed production source at `9f879963396b2f069ecbda1695d3c42351283f26` contains this conditional gate. Current `main` is 61 commits ahead of that release, and the only changed file across those commits is this incident document; the production code path inspected is therefore unchanged on current `main`.
+
+**Important confidence boundary:** the exact private `RKB_KAGGLE_SOURCE_CONFIG` bytes for live run #483 were not readable from the host tools. Thus the missing marker in the live config remains UNKNOWN. The faulty gate and the silent S3-vs-Dataset owner split are proven from code; whether #483 actually took that branch still requires a production-safe config-presence/effective-owner observation. The bounded production journal slice contained no explicit `dataset_checkpoint` lifecycle event, but that absence alone does not prove that the owner was not created.
+
+**Fix candidate:** draft PR [#973](https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/973), branch `chatgpt/fix-dataset-checkpoint-owner-wiring-20261226`, head `277a425a879e5da55088a284b4a86804c98fe3fc`.
+
+Changes:
+1. Treat the current frozen per-run `target.json` as the authority whenever it exists for the current expected runtime, independently of whether the long-lived template contains an optional Dataset marker.
+2. When that target has a Dataset checkpoint, inject its exact pin into the source restore owner and therefore activate Dataset-backed recovery/checkpoint ownership.
+3. Fail closed if a Dataset-backed target has no source-restore owner config, or if a stale Dataset pin in source-service config conflicts with a non-Dataset current target. Do not silently fall back to S3.
+4. Add a regression to `tests/test_kaggle_restore_startup.py`: remove `dataset_checkpoint` from the static source-service template while keeping a Dataset-backed per-run target, then assert the restarted service constructs both the restorer and `SourceDatasetCheckpoints.store` from that frozen pin.
+
+This does not add a scheduler, increase timeouts, change the Saved boundary, or alter the Dataset publisher/readback/promotion protocol. Existing periodic maintenance remains the scheduler.
+
+**Validation at note time:** PR #973 is open as a draft. CI run `51992647004` for exact head `277a425a879e5da55088a284b4a86804c98fe3fc` is still in progress (Python 3.12, Python 3.13, actual-metadata checks); no test pass is claimed yet. No production deployment, controller mutation, kernel stop/restart, or new Dataset publication has been performed.
+
+**Acceptance after CI:** deploy only through the established reviewed release path; verify the exact active owner/store for the newly frozen run; then observe the complete existing save chain (native PG archive receipt, control-file writes, Dataset READY with exact file listing, exact archive/control readback, recovery-store pointer promotion, terminal `dataset_checkpoint_verified`). Require the promoted pointer's `base_sequence` to exceed 66843 and require the following frozen target to carry that higher pin. Kaggle kernel `RUNNING`, successful PG apply, an upload grant, or an isolated successful notebook backup do not satisfy this application checkpoint acceptance.
+
+**Separate evidence:** the owner-reported manual notebook backup `RKB PG Checkpoints Backup 2026-12-26` is a distinct successful control experiment (four original files, source hashes and independent remote readback). It supports that Kaggle Dataset persistence works in the notebook path, but it does not prove the RKB MCP checkpoint owner ran or promoted a pointer. Dataset `rkb-pg-backup-20261226` version #4 remains reported Failed and is not conflated with the successful backup experiment.
+
+**Cross-links:** checkpoint/startup discussion remains in the existing Slack thread in `#rkb-notebook-startup` (root `1798196580.003919`); OOM/restart issue remains separate under incident `inc_5f4e10379e99c863e550f9d6`.
