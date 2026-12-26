@@ -65,7 +65,20 @@ def _put_control(grant, data):
         size, digest = data.size, data.sha256
         if (size, digest) != (grant.size, grant.sha256):
             raise DatasetPublicationError('dataset_control_upload_bytes_changed')
-        body = data.chunks()
+
+        def verified_chunks():
+            actual_digest = hashlib.sha256()
+            actual_size = 0
+            for chunk in data.chunks():
+                actual_size += len(chunk)
+                if actual_size > size:
+                    raise DatasetPublicationError('dataset_control_upload_bytes_changed')
+                actual_digest.update(chunk)
+                yield chunk
+            if (actual_size, actual_digest.hexdigest()) != (size, digest):
+                raise DatasetPublicationError('dataset_control_upload_bytes_changed')
+
+        body = verified_chunks()
     elif type(data) is bytes:
         size, digest = len(data), sha(data)
         if (size, digest) != (grant.size, grant.sha256):

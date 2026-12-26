@@ -160,6 +160,42 @@ def test_control_upload_keeps_progress_past_one_socket_timeout(monkeypatch):
     assert b'Transfer-Encoding' not in headers[0]
 
 
+def test_prepared_control_upload_rechecks_actual_spool_bytes(monkeypatch):
+    import hashlib
+    import tempfile
+    import http.client
+    from regional_knowledge.kaggle_dataset_seed import PreparedControlFile, _put_control
+    from regional_knowledge.kaggle_dataset_publisher import DatasetPublicationError
+
+    spool = tempfile.SpooledTemporaryFile(max_size=1, mode='w+b')
+    spool.write(b'wrong')
+    prepared = PreparedControlFile(spool, size=5, sha256=hashlib.sha256(b'right').hexdigest())
+    sent = []
+
+    class Connection:
+        closed = False
+        def request(self, method, path, *, body, headers):
+            assert headers['Content-Length'] == '5'
+            sent.extend(body)
+        def getresponse(self):
+            raise AssertionError('mismatched bytes must not reach response handling')
+        def close(self):
+            self.closed = True
+
+    connection = Connection()
+    monkeypatch.setattr('regional_knowledge.kaggle_dataset_seed.http.client.HTTPSConnection',
+        lambda *args, **kwargs: connection)
+    grant = NS(size=5, sha256=hashlib.sha256(b'right').hexdigest(),
+        url='https://storage.googleapis.com/checkpoint')
+    try:
+        with pytest.raises(DatasetPublicationError, match='dataset_control_upload_bytes_changed'):
+            _put_control(grant, prepared)
+        assert b''.join(sent) == b'wrong'
+        assert connection.closed
+    finally:
+        prepared.close()
+
+
 @pytest.mark.asyncio
 async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes(tmp_path, monkeypatch):
     """All S3 entries and HTTPS transfer are synthetic; only source code runs."""
