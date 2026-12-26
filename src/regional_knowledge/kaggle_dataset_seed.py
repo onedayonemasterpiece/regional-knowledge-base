@@ -7,9 +7,15 @@ from dataclasses import dataclass
 from contextlib import asynccontextmanager
 import asyncio
 import base64
+import hashlib
 import http.client
 import json
 import logging
+import os
+import shutil
+import sqlite3
+import stat
+import tempfile
 from urllib.parse import urlsplit
 
 from .kaggle_dataset_publisher import KaggleDatasetPublisher, DatasetPublicationError, DatasetUpload
@@ -17,6 +23,23 @@ from .kaggle_dataset_tickets import DatasetSnapshotTicketIssuer
 from .kaggle_pg_snapshot_native import BlobRef, SnapshotError, encode, sha, validate_versions
 
 _LOG = logging.getLogger(__name__)
+
+
+@dataclass
+class PreparedControlFile:
+    """Private disk-backed control artifact with its exact upload identity."""
+
+    file: object
+    size: int
+    sha256: str
+
+    def chunks(self, chunk_size=1024 * 1024):
+        self.file.seek(0)
+        while chunk := self.file.read(chunk_size):
+            yield chunk
+
+    def close(self):
+        self.file.close()
 
 
 @dataclass(frozen=True)
@@ -38,22 +61,44 @@ class DatasetSeedConfig:
 
 
 def _put_control(grant, data):
-    if (len(data), sha(data)) != (grant.size, grant.sha256):
-        raise DatasetPublicationError('dataset_control_upload_bytes_changed')
+    if isinstance(data, PreparedControlFile):
+        size, digest = data.size, data.sha256
+        if (size, digest) != (grant.size, grant.sha256):
+            raise DatasetPublicationError('dataset_control_upload_bytes_changed')
+
+        def verified_chunks():
+            actual_digest = hashlib.sha256()
+            actual_size = 0
+            for chunk in data.chunks():
+                actual_size += len(chunk)
+                if actual_size > size:
+                    raise DatasetPublicationError('dataset_control_upload_bytes_changed')
+                actual_digest.update(chunk)
+                yield chunk
+            if (actual_size, actual_digest.hexdigest()) != (size, digest):
+                raise DatasetPublicationError('dataset_control_upload_bytes_changed')
+
+        body = verified_chunks()
+    elif type(data) is bytes:
+        size, digest = len(data), sha(data)
+        if (size, digest) != (grant.size, grant.sha256):
+            raise DatasetPublicationError('dataset_control_upload_bytes_changed')
+        view = memoryview(data)
+        body = (view[offset:offset + 1024 * 1024] for offset in range(0, size, 1024 * 1024))
+    else:
+        raise TypeError('bytes or prepared disk-backed control file required')
     parsed = urlsplit(grant.url)
     connection = http.client.HTTPSConnection(parsed.hostname, timeout=30)
     try:
         path = parsed.path + ('?' + parsed.query if parsed.query else '')
-        view=memoryview(data)
-        body=(view[offset:offset+1024*1024] for offset in range(0,len(view),1024*1024))
         connection.request('PUT', path, body=body,
-            headers={'Content-Length':str(len(data)), 'Content-Type':'application/octet-stream'})
+            headers={'Content-Length': str(size), 'Content-Type': 'application/octet-stream'})
         response = connection.getresponse()
         if response.status not in (200, 201, 204):
-            _LOG.warning('dataset_control_upload state=failed bytes=%s http_status=%s',len(data),response.status)
+            _LOG.warning('dataset_control_upload state=failed bytes=%s http_status=%s', size, response.status)
             raise DatasetPublicationError('dataset_control_upload_pending')
     except (OSError, http.client.HTTPException) as exc:
-        _LOG.warning('dataset_control_upload state=failed bytes=%s error_type=%s',len(data),type(exc).__name__)
+        _LOG.warning('dataset_control_upload state=failed bytes=%s error_type=%s', size, type(exc).__name__)
         raise DatasetPublicationError('dataset_control_upload_pending') from None
     finally:
         connection.close()
@@ -111,28 +156,133 @@ class SourceDatasetSeed:
         return await physical.native.capture(binding,versions=dict(self.config.versions),expected_sequence=sequence)
 
     async def _journal_control(self):
-        """One-time legacy recovery metadata, excluding physical blobs."""
-        store=self.startup.config.spool.journal.store
-        def keys():
-            result=[];cursor=None
+        """Build the recovery manifest incrementally in a private disk spool.
+
+        The previous implementation retained every object plus its base64 and
+        final JSON copies in MCP memory. Large recovery journals could therefore
+        OOM-kill the owner after the expensive PG archive had already uploaded.
+        S3 listing order is not assumed; object keys are ordered on disk.
+        """
+        store = self.startup.config.spool.journal.store
+        temp_dir = self.queue.path.parent
+        try:
+            directory = temp_dir.stat()
+            free_bytes = shutil.disk_usage(temp_dir).free
+        except OSError as exc:
+            raise SnapshotError('dataset_seed_control_spool_unavailable') from exc
+        if (temp_dir.is_symlink() or not stat.S_ISDIR(directory.st_mode)
+                or stat.S_IMODE(directory.st_mode) & 0o077):
+            raise SnapshotError('dataset_seed_control_spool_not_private')
+        # Leave one eighth of current free space for the live SQLite/WAL and
+        # service activity; account for both scratch artifacts in the remaining budget.
+        disk_budget = free_bytes - free_bytes // 8
+        if disk_budget < 1024 * 1024:
+            raise SnapshotError('dataset_seed_control_spool_budget')
+        spool = tempfile.SpooledTemporaryFile(
+            max_size=1024 * 1024, mode='w+b', dir=str(temp_dir))
+        index_db = None
+        index_fd = None
+        index_path = None
+        digest = hashlib.sha256()
+        size = 0
+
+        def write(chunk):
+            nonlocal size
+            index_size = os.fstat(index_fd).st_size if index_fd is not None else 0
+            if size + index_size + len(chunk) > disk_budget:
+                raise SnapshotError('dataset_seed_control_spool_budget')
+            try:
+                written = spool.write(chunk)
+            except OSError as exc:
+                raise SnapshotError('dataset_seed_control_spool_unavailable') from exc
+            if written != len(chunk):
+                raise SnapshotError('dataset_seed_control_spool_short_write')
+            digest.update(chunk)
+            size += len(chunk)
+
+        try:
+            # The S3-compatible endpoint does not promise sorted listing. Keep
+            # the previous sorted(result) contract with a disk-backed key index.
+            # Disable journaling for disposable scratch data and unlink the file
+            # after opening it, so an OOM-killed process leaves no temp artifact.
+            index_fd, index_path = tempfile.mkstemp(
+                dir=str(temp_dir), prefix='rkb-seed-keys-', suffix='.sqlite')
+            index_db = sqlite3.connect(index_path, check_same_thread=False)
+            await asyncio.to_thread(index_db.execute, 'PRAGMA journal_mode=OFF')
+            await asyncio.to_thread(index_db.execute, 'PRAGMA synchronous=OFF')
+            os.unlink(index_path)
+            index_path = None
+            await asyncio.to_thread(index_db.execute,
+                'CREATE TABLE object_keys (key TEXT PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID')
+            cursor = None
             while True:
-                options=dict(Bucket=store.bucket,Prefix=store.prefix,MaxKeys=1000)
-                if cursor:options['ContinuationToken']=cursor
-                page=store.client.list_objects_v2(**options)
-                for item in page.get('Contents',[]):
-                    key=item['Key']
-                    if '/snapshots/' not in key:
-                        if item['Size']>1024*1024:raise SnapshotError('dataset_seed_journal_object_budget')
-                        result.append(key)
-                if not page.get('IsTruncated'):return sorted(result)
-                cursor=page['NextContinuationToken']
-        records=[]
-        for key in await asyncio.to_thread(keys):
-            obj=await store.read(key,max_bytes=1024*1024)
-            if obj is None:raise SnapshotError('dataset_seed_journal_object_missing')
-            records.append(dict(key=key,token=obj.token,data_b64=base64.b64encode(obj.data).decode()))
-        data=encode(dict(codec='rkb.dataset-journal.v1',objects=records))
-        return data
+                options = dict(Bucket=store.bucket, Prefix=store.prefix, MaxKeys=1000)
+                if cursor:
+                    options['ContinuationToken'] = cursor
+                page = await asyncio.to_thread(store.client.list_objects_v2, **options)
+                entries = [(item['Key'], item['Size']) for item in page.get('Contents', [])
+                    if '/snapshots/' not in item['Key']]
+                try:
+                    await asyncio.to_thread(index_db.executemany,
+                        'INSERT INTO object_keys(key,size) VALUES(?,?)', entries)
+                    await asyncio.to_thread(index_db.commit)
+                except sqlite3.IntegrityError as exc:
+                    raise SnapshotError('dataset_seed_journal_listing_duplicate') from exc
+                except sqlite3.OperationalError as exc:
+                    raise SnapshotError('dataset_seed_control_index_unavailable') from exc
+                if size + os.fstat(index_fd).st_size > disk_budget:
+                    raise SnapshotError('dataset_seed_control_spool_budget')
+                if not page.get('IsTruncated'):
+                    break
+                next_cursor = page.get('NextContinuationToken')
+                if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                    raise SnapshotError('dataset_seed_journal_cursor_invalid')
+                cursor = next_cursor
+
+            # This is byte-for-byte the canonical encode() representation:
+            # sorted top-level keys and sorted object records, compact UTF-8 JSON.
+            write(b'{"codec":"rkb.dataset-journal.v1","objects":[')
+            rows = await asyncio.to_thread(index_db.execute,
+                'SELECT key,size FROM object_keys ORDER BY key')
+            object_count = 0
+            while page_rows := await asyncio.to_thread(rows.fetchmany, 1000):
+                for key, expected_size in page_rows:
+                    if expected_size > 1024 * 1024:
+                        raise SnapshotError('dataset_seed_journal_object_budget')
+                    obj = await store.read(key, max_bytes=1024 * 1024)
+                    if obj is None:
+                        raise SnapshotError('dataset_seed_journal_object_missing')
+                    if len(obj.data) != expected_size:
+                        raise SnapshotError('dataset_seed_journal_object_changed')
+                    record = json.dumps(
+                        dict(key=key, token=obj.token,
+                             data_b64=base64.b64encode(obj.data).decode('ascii')),
+                        sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+                        allow_nan=False).encode('utf-8')
+                    if object_count:
+                        write(b',')
+                    write(record)
+                    object_count += 1
+                    del record, obj
+            write(b']}')
+            spool.flush()
+            spool.seek(0)
+            _LOG.info('dataset_seed_journal_spooled objects=%s bytes=%s memory_limit_bytes=%s',
+                object_count, size, 1024 * 1024)
+            return PreparedControlFile(spool, size, digest.hexdigest())
+        except BaseException:
+            spool.close()
+            raise
+        finally:
+            if index_db is not None:
+                index_db.close()
+            if index_fd is not None:
+                os.close(index_fd)
+            if index_path is not None:
+                try:
+                    os.unlink(index_path)
+                except FileNotFoundError:
+                    pass
 
     async def capture_once(self, binding):
         with self.queue.connect(write=False) as db:
@@ -184,21 +334,30 @@ class SourceDatasetSeed:
                     journal_head=proof.head.reference.wire() if proof.head else None, source_control=control_ref))
                 # Only bounded recovery metadata is uploaded from Dev.
                 files = [archive]
-                journal_control=await self._journal_control()
-                for name, data in (('base-manifest.json', manifest),
-                        ('source-control.json', control), ('journal-control.json',journal_control)):
-                    # These uploads are unpublished preparation. Keep their
-                    # tokens only with the complete publication intent below,
-                    # rather than pinning changing control bytes to old URLs.
-                    async with self.startup.config.writer_owner(self.startup.config.writer_generation):
-                        if not self.binding_current(binding):
-                            raise DatasetPublicationError('dataset_capture_writer_changed')
-                        grant=await asyncio.to_thread(lambda:self.publisher.reserve(
-                            name=name,size=len(data),sha256=sha(data),now=self.tickets.clock()))
-                        if not self.binding_current(binding):
-                            raise DatasetPublicationError('dataset_capture_writer_changed')
-                    await asyncio.to_thread(_put_control, grant, data)
-                    files.append(grant)
+                journal_control = await self._journal_control()
+                try:
+                    for name, data in (('base-manifest.json', manifest),
+                            ('source-control.json', control), ('journal-control.json', journal_control)):
+                        # These uploads are unpublished preparation. Keep their
+                        # tokens only with the complete publication intent below,
+                        # rather than pinning changing control bytes to old URLs.
+                        if isinstance(data, PreparedControlFile):
+                            size, digest = data.size, data.sha256
+                        else:
+                            size = len(data)
+                            digest = await asyncio.to_thread(sha, data)
+                        async with self.startup.config.writer_owner(self.startup.config.writer_generation):
+                            if not self.binding_current(binding):
+                                raise DatasetPublicationError('dataset_capture_writer_changed')
+                            grant = await asyncio.to_thread(lambda: self.publisher.reserve(
+                                name=name, size=size, sha256=digest, now=self.tickets.clock()))
+                            if not self.binding_current(binding):
+                                raise DatasetPublicationError('dataset_capture_writer_changed')
+                        await asyncio.to_thread(_put_control, grant, data)
+                        files.append(grant)
+                finally:
+                    if isinstance(journal_control, PreparedControlFile):
+                        journal_control.close()
                 previous = await asyncio.to_thread(self.publisher.observe)
                 package = dict(files=[dict(name=f.name, size=f.size, sha256=f.sha256, token=f.token, url=f.url) for f in files],
                     previous_version=previous, base_sequence=proof.applied_sequence,
