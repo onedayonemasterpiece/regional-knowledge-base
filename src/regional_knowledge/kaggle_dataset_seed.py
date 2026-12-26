@@ -52,8 +52,23 @@ def _put_control(grant, data):
     try:
         path = parsed.path + ('?' + parsed.query if parsed.query else '')
         view=memoryview(data)
-        body=(view[offset:offset+1024*1024] for offset in range(0,len(view),1024*1024))
-        connection.request('PUT', path, body=body,
+        streamed=0
+        last_reported_bytes=0
+        last_reported_at=started
+        def body():
+            nonlocal streamed,last_reported_bytes,last_reported_at
+            for offset in range(0,len(view),1024*1024):
+                chunk=view[offset:offset+1024*1024]
+                streamed+=len(chunk)
+                yield chunk
+                now=time.monotonic()
+                if streamed-last_reported_bytes>=32*1024*1024 or now-last_reported_at>=30:
+                    _LOG.info('dataset_control_upload_progress name=%s bytes_streamed=%s bytes_total=%s '
+                        'bytes_per_second=%.1f elapsed_ms=%.3f',
+                        name,streamed,len(data),streamed/max(now-started,0.001)*1000,
+                        (now-started)*1000)
+                    last_reported_bytes,last_reported_at=streamed,now
+        connection.request('PUT', path, body=body(),
             headers={'Content-Length':str(len(data)), 'Content-Type':'application/octet-stream'})
         response = connection.getresponse()
         status=response.status
