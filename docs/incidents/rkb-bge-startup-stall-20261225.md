@@ -1255,3 +1255,20 @@ PR description на момент проверки был устаревшим и
 3. Для main_rotation получить только безопасный failure reason code/stage, не exception text/config/credentials; проверить, не является ли это просто doc-only release rotation. Не считать его причиной #481/#482, пока не связана с provider attach/target pin.
 4. Для H2 проверить source_graph connection acquire/cancellation/transaction rollback/return-to-pool на exact deployed implementation. execute_source_graph_read() использует отдельный async with acquire() lease, asyncio.timeout_at() с максимум 2s, REPEATABLE READ READ ONLY transaction и statement_timeout; целевой pool в TargetRuntime.prepare() настроен min_size=1/max_size=8/max_waiting=8/timeout=2. Вторичное another command is already in progress возникает в rollback cleanup после timeout, но без operation-stage/lease receipts нельзя заключить, что connection был повторно выдан другому запросу. Не менять pool limits или timeout по одному stack trace.
 
+
+### 18.9. Фактический Dataset upload TTL и почему ACK не измеряет PUT — 2026-12-26
+
+Source readback для deployed release 9f879… установил точную конфигурацию текущего transfer path:
+
+- SnapshotRecoveryConfig.seconds имеет default **900 s** и валидируется в диапазоне 1–900 s.
+- В DeferredRecoveryRuntime ticket channel создаётся с timeout_seconds=min(seconds, 600), то есть обычно **600 s** для WSS request/response обмена с контроллером.
+- В KaggleRestoreStartup._compose DatasetSnapshotTicketIssuer создаётся с ttl_seconds=self.config.seconds. Следовательно, для штатной Dataset recovery конфигурации ticket lifetime — **900 s** (а не default 600 s конструктора).
+- Там же NativeSnapshotTransfer создаётся с timeout_seconds=self.spec.seconds, то есть direct native PUT имеет общий timeout **900 s**.
+- Это важно разделять: фаза capture_upload ждёт выдачу билета и стартует background transfer task; после возврата {"status":"started"} она не ждёт завершения PUT. Поэтому 1.475 s в #481 — время обработки команды/старта фоновой операции, не upload duration.
+- Для PG archive #481 размером 8,666,624,000 bytes полный PUT за 900 s требует средней скорости не ниже примерно **9,629,582 bytes/s (~9.63 MB/s, ~9.18 MiB/s)**. Это необходимая скорость, а не наблюдавшаяся скорость.
+- Между capture_upload start на elapsed около 5,778.7 s и worker exit около 6,914 s прошло около 1,135 s, то есть больше 900 s. В доступном notebook output при этом нет upload byte progress, provider storage receipt, завершённого ticket/blob state или exact Dataset publish/readback. Это делает timeout/expiry возможной веткой H1, но не доказывает её: transfer мог завершиться раньше, а последующее ожидание/потеря authority могло происходить уже на другой стадии.
+- Историческая точка #480 ещё слабее: после capture_upload start около 5,559.1 s WSS worker закрылся примерно через 197 s. Из доступных сообщений нельзя определить, успел ли прямой PUT завершить 8.67 GB за этот интервал.
+- Изменение release 9f879… в DatasetSnapshotTicketIssuer заменило hard-coded 600 s на bounded ttl_seconds; фактическая wiring передаёт 900 s. Следовательно, этот diff сам по себе увеличил возможное время жизни билета и не является очевидным объяснением регрессии. Но upload остаётся ограниченным 900 s и не имеет deployed byte-progress receipt в #480/#481.
+
+**Минимальный различающий сигнал:** один и тот же operation_ref/run_id с upload ticket issue timestamp/expiry, bytes sent, PUT HTTP status + ETag/GCS generation, transfer elapsed, затем provider Dataset version/READY/files. Diagnostic commit b92… добавляет notebook-side PUT byte progress/completion/failure в существующий путь, но он не был развернут в #480/#481 и не покрывает ещё все server-side ticket/storage receipts. Не увеличивать timeout, пока не увидим реальную скорость и стадию истечения.
+
