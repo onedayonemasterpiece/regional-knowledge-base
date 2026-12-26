@@ -209,9 +209,11 @@ def test_heartbeat_has_priority_over_queued_recovery_service_frames():
     async def order():
         frames=asyncio.PriorityQueue()
         frames.put_nowait((_service_frame_priority({'type':'RECOVERY_PHASE_RESULT'}),0,'recovery'))
-        frames.put_nowait((_service_frame_priority({'type':'HEARTBEAT'}),1,'heartbeat'))
-        return [(await frames.get())[2],(await frames.get())[2]]
-    assert asyncio.run(order())==['heartbeat','recovery']
+        frames.put_nowait((_service_frame_priority({'type':'SNAPSHOT_UPLOAD_INTENT'}),1,'snapshot'))
+        frames.put_nowait((_service_frame_priority({'type':'HEARTBEAT'}),2,'heartbeat'))
+        frames.put_nowait((_service_frame_priority({'type':'SOURCE_COMMAND_RESULT'}),3,'source'))
+        return [(await frames.get())[2] for _ in range(4)]
+    assert asyncio.run(order())==['heartbeat','recovery','snapshot','source']
 
 
 def test_heartbeat_ack_uses_atomic_queue_heartbeat_result(queue):
