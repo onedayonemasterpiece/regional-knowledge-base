@@ -1585,3 +1585,18 @@ This append records the current repair candidate. It does **not** close the Data
 3. Observe one full checkpoint attempt on the same live target. Require all three control uploads, `package_json` persisted, Dataset READY, exact archive/control file listing and remote byte/SHA readback, pointer promotion above base_sequence 66843, and terminal `dataset_checkpoint_verified`. Require the next frozen target to carry the promoted pin.
 
 Until those readbacks exist, production checkpoint status remains **NOT FIXED / NOT ACCEPTED**.
+
+
+### 18.24. Async SQLite index refinement and exact-head CI restart — 2026-12-26 23:36 UTC
+
+This append supersedes only the candidate commit/test/CI status in §18.23. It does not change production acceptance status or claim a root cause for any individual OOM kill.
+
+- A final code review found that SQLite key-index insert/commit/fetch operations in the disk-backed journal serializer were still synchronous on the asyncio event loop. They are now executed via `asyncio.to_thread`; operations remain serialized and awaited sequentially.
+- Final branch head: `f4bce0005dc4abad62503ac645a4fc04a469bec8` (second PR commit after `6a1d4fd...`); PR #979 remains open, draft and mergeable. Scope remains three files.
+- Re-ran the 5 checkpoint/publisher/recovery-store modules on the latest source: **91 passed**.
+- Re-ran six recovery-S3/source-owner/snapshot-startup/snapshot-I/O/PG-recovery/restore-startup modules on the latest source: **pytest exit 0**.
+- Exact-head GitHub Actions for `f4bce000...`: Python 3.12 and 3.13 tests in progress; actual-metadata succeeded. The launch-envelope workflow is also running. Prior SHA checks are not valid for this head.
+- Latest host observation in this continuation: MCP active/running at PID **788468**, `NRestarts=23`, still on old release `3441feba821c7fcc050d36981e1ada22ff670c1c`. Same Kaggle run `32010d9c-f2d6-4bfd-a715-bebda34aa430` was exchanging accepted recovery receipts on WSS generation **26**. BGE controller remained active PID **1403**, `NRestarts=0`. These are service/runtime observations, not checkpoint acceptance.
+- No production release, Kaggle kernel push/cancel/restart, Dataset publication or pointer mutation was performed in this continuation.
+
+Production remains **NOT FIXED / NOT ACCEPTED**. Keep the existing worker run alive. Require exact-head CI, then existing versioned MCP-only rollout, followed by Dataset READY, exact remote archive/control readback, pointer promotion above base_sequence 66843, terminal `dataset_checkpoint_verified`, and the next target carrying the promoted pin.
