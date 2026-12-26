@@ -57,6 +57,26 @@ async def test_actual_pg_search_returns_exact_gold_candidates_and_provenance(cat
     assert len(sources) == 2 and len(passages) == 6
 
     async with database.transaction():
+        # The production read fence deliberately rejects writes until a trusted
+        # controller has initialized the singleton. Seed an explicit identity
+        # only in this disposable Stage A test database.
+        await database.execute(
+            "INSERT INTO rkb_v4.writer_generations (generation) VALUES (%s)",
+            ("stage-a-gold-writer",),
+        )
+        await database.execute(
+            """INSERT INTO rkb_v4.recovery_state
+               (singleton,database_generation,writer_generation,applied_seq,
+                schema_revision,function_revision,executor_revision)
+               VALUES (true,%s,%s,0,%s,%s,%s)""",
+            (
+                "stage-a-gold-database",
+                "stage-a-gold-writer",
+                "stage-a-gold-schema",
+                "stage-a-gold-function",
+                "stage-a-gold-executor",
+            ),
+        )
         for source in manifest["sources"]:
             await database.execute(
                 """INSERT INTO rkb_v4.sources
