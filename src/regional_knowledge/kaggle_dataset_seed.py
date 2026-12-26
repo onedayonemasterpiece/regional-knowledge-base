@@ -194,12 +194,13 @@ class SourceDatasetSeed:
             # after opening it, so an OOM-killed process leaves no temp artifact.
             index_fd, index_path = tempfile.mkstemp(
                 dir=str(temp_dir), prefix='rkb-seed-keys-', suffix='.sqlite')
-            index_db = sqlite3.connect(index_path)
-            index_db.execute('PRAGMA journal_mode=OFF')
-            index_db.execute('PRAGMA synchronous=OFF')
+            index_db = sqlite3.connect(index_path, check_same_thread=False)
+            await asyncio.to_thread(index_db.execute, 'PRAGMA journal_mode=OFF')
+            await asyncio.to_thread(index_db.execute, 'PRAGMA synchronous=OFF')
             os.unlink(index_path)
             index_path = None
-            index_db.execute('CREATE TABLE object_keys (key TEXT PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID')
+            await asyncio.to_thread(index_db.execute,
+                'CREATE TABLE object_keys (key TEXT PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID')
             cursor = None
             while True:
                 options = dict(Bucket=store.bucket, Prefix=store.prefix, MaxKeys=1000)
@@ -209,8 +210,9 @@ class SourceDatasetSeed:
                 entries = [(item['Key'], item['Size']) for item in page.get('Contents', [])
                     if '/snapshots/' not in item['Key']]
                 try:
-                    index_db.executemany('INSERT INTO object_keys(key,size) VALUES(?,?)', entries)
-                    index_db.commit()
+                    await asyncio.to_thread(index_db.executemany,
+                        'INSERT INTO object_keys(key,size) VALUES(?,?)', entries)
+                    await asyncio.to_thread(index_db.commit)
                 except sqlite3.IntegrityError as exc:
                     raise SnapshotError('dataset_seed_journal_listing_duplicate') from exc
                 except sqlite3.OperationalError as exc:
@@ -227,9 +229,10 @@ class SourceDatasetSeed:
             # This is byte-for-byte the canonical encode() representation:
             # sorted top-level keys and sorted object records, compact UTF-8 JSON.
             write(b'{"codec":"rkb.dataset-journal.v1","objects":[')
-            rows = index_db.execute('SELECT key,size FROM object_keys ORDER BY key')
+            rows = await asyncio.to_thread(index_db.execute,
+                'SELECT key,size FROM object_keys ORDER BY key')
             object_count = 0
-            while page_rows := rows.fetchmany(1000):
+            while page_rows := await asyncio.to_thread(rows.fetchmany, 1000):
                 for key, expected_size in page_rows:
                     if expected_size > 1024 * 1024:
                         raise SnapshotError('dataset_seed_journal_object_budget')
