@@ -1514,3 +1514,14 @@ Production code for both PRs is deployed, and the same Kaggle run is now progres
 - Dataset pointer remains version **1188 / base 66843**. The current checkpoint intent remains `pending`, `package_json=NULL`, no publication version.
 
 Both reconnect waits now have separately tested code fixes merged, but only the first two are deployed. Generation 3 has remained stable and is replaying durable work. Do not equate that with product acceptance: require replay through 70039, verified READY, then a newly published/read-back/promoted Dataset checkpoint with base sequence greater than 66843 and the promoted pin in the next frozen target.
+
+
+### 18.21. Later restore queue readback — 2026-12-26 20:34 UTC
+
+This is a later append-only queue snapshot; it supersedes the numeric replay count in §18.20 but does not change the acceptance criteria.
+
+- Same current run `32010d9c-f2d6-4bfd-a715-bebda34aa430`, provider version **485**, generation **3**, `channel_active=1`, heartbeat current.
+- `prepare=done`. Recovery `apply` queue: **1,185 unique jobs**, **1,184 done / 1 claimed**, sequence range **66844–68028**, zero decode errors. Routes: 750 `source.batch.v1`, 15 `source.catalog.v1`, 2 `source.finish.v1`, 418 `source.stage.v1`.
+- Accepted boundary remains **70039**; the replay has not yet reached it. Run remains `starting`, `ready_at=null`.
+- Dataset pointer remains version **1188 / base 66843**. Current checkpoint intent still has `state=pending`, `package_json=NULL`, no version.
+- PR #978 (`ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041`) is merged and exact-head CI is green on Python 3.12 and 3.13, but its release is only materialized/preflighted; it is not deployed. Keep the current generation alive and defer that third restart until a safe boundary.
