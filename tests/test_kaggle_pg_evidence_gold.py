@@ -13,7 +13,7 @@ import pytest
 from regional_knowledge.kaggle_protocol import QueryFilters
 from regional_knowledge.kaggle_search import fused_search
 from psycopg.pq import TransactionStatus
-from test_kaggle_pg_driver import catalog_database, connect
+from test_kaggle_pg_driver import catalog_database, connect, database
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLD_MANIFEST = ROOT / "tests/fixtures/rkb-pg-opencode-gold-v1.json"
