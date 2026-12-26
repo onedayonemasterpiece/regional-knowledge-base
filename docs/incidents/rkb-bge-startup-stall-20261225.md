@@ -1272,3 +1272,21 @@ Source readback для deployed release 9f879… установил точную
 
 **Минимальный различающий сигнал:** один и тот же operation_ref/run_id с upload ticket issue timestamp/expiry, bytes sent, PUT HTTP status + ETag/GCS generation, transfer elapsed, затем provider Dataset version/READY/files. Diagnostic commit b92… добавляет notebook-side PUT byte progress/completion/failure в существующий путь, но он не был развернут в #480/#481 и не покрывает ещё все server-side ticket/storage receipts. Не увеличивать timeout, пока не увидим реальную скорость и стадию истечения.
 
+
+### 18.10. WSS heartbeat queue: конкретный source-level bottleneck и минимальный patch — 2026-12-26
+
+Read-only review exact deployed source 9f879963396b2f069ecbda1695d3c42351283f26 уточнил H3 и нашёл лишний database round-trip:
+
+- Worker (scripts/production/bge_wss_transport.py) держит один asyncio.PriorityQueue(maxsize=4) и один writer task для всех outbound WSS frames. heartbeat() вызывает put({'type':'HEARTBEAT', ...}); для heartbeat используется default priority 0. SOURCE_COMMAND_RESULT/RECOVERY_PHASE_RESULT имеют priority 1, но другие control/read/vector frames используют default 0. Отправка сериализована через один await send(frame). Поэтому heartbeat не имеет эксклюзивного control slot; он может ждать за уже поставленными priority-0 frames или текущим websocket send. В #481 нет worker-side timestamps, позволяющих измерить такую задержку.
+- Server (src/regional_knowledge/bge_channel.py) принимает HEARTBEAT в socket receiver и ставит его через service_frames.put_nowait(frame) в обычную FIFO asyncio.Queue вместе с RECOVERY_PHASE_RESULT, SNAPSHOT_UPLOAD_INTENT, RKB1_BIND_REQUEST и SOURCE_COMMAND_RESULT. Отдельный receiver(service=True) обрабатывает эти frames последовательно. Перед любым service frame он делает channel_status через asyncio.to_thread; для HEARTBEAT после этого повторно вызывает queue.heartbeat через asyncio.to_thread.
+- Production BgeQueue.heartbeat() самостоятельно выполняет _shared_owner, _expire, _authorize(run_id, token), _dispatch_authorize(connection_generation), обновляет heartbeat и lease claim, и возвращает fresh _status. Значит, предварительный channel_status перед heartbeat избыточен: это отдельный SQLite read перед write в том же обработчике. Если service queue/back-end DB занят, этот дополнительный read удлиняет путь, не добавляя новой проверки безопасности.
+- Это конкретный механизм, согласующийся с 120s expiry и высокой активностью recovery/read paths, но не доказанный root cause #481: в старом output нет queue depth, service-frame wait или heartbeat send/receive/ACK timestamps. Текущий код worker также может задержать heartbeat до server receive; этот отдельный участок остаётся не измеренным.
+
+**Минимальный кандидат patch:** draft PR [#971](https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/971), branch chatgpt/rkb-wss-heartbeat-priority-20261226, base main. Он меняет только bge_channel.py + tests/test_bge_channel.py:
+1. Существующая per-connection service_frames queue становится PriorityQueue: HEARTBEAT получает приоритет перед recovery/source result/service frames; FIFO сохраняется внутри каждого приоритета.
+2. Для HEARTBEAT пропускается отдельный предварительный channel_status; authorization + lease update + fresh provider status берутся из одной queue.heartbeat операции. Fallback на отдельный status есть только для fake/compat queue adapter, который не вернул dict.
+3. После ACK пишется безопасный bge_heartbeat_processed с queue wait / heartbeat DB update / ACK send timings.
+4. Добавлены tests: priority ordering и ACK provider version берётся из atomic heartbeat return, а не предыдущего status snapshot.
+
+**Safety/limits:** PR не меняет 120s lease, HEARTBEAT_SECONDS=20, terminal receipt/owner fencing, provider submission или STOP semantics. Не прерывает уже выполняющийся server handler и не гарантирует обход зависшего websocket send на worker side. CI Python 3.12/3.13 запущен на точном head; результат пока UNKNOWN. Не merge/deploy до terminal green CI и review. После deploy первый проверочный run должен показать регулярный bge_heartbeat_processed с низким queue_wait_ms и queue_update_ms; если lease снова пропадёт без этих событий, искать проблему до server receive (worker send/event loop/network), а не расширять DB pool/lease вслепую.
+
