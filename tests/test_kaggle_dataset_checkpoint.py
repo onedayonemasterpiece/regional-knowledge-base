@@ -13,7 +13,8 @@ from test_control_spool import env,people,receipt
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('advance_sequence',[True,False])
-async def test_work_cycle_waits_for_quiet_then_resumes_published_version_after_lost_native_readback(tmp_path,monkeypatch,advance_sequence):
+async def test_work_cycle_waits_for_quiet_then_resumes_published_version_after_lost_native_readback(tmp_path,monkeypatch,advance_sequence,caplog):
+    caplog.set_level('INFO')
     p=prepared(tmp_path);store=p.store;clock=[0.];calls=[]
     base_sequence=8 if advance_sequence else 7
     if not advance_sequence:
@@ -83,6 +84,13 @@ async def test_work_cycle_waits_for_quiet_then_resumes_published_version_after_l
     assert store.latest_checkpoint==checkpoint
     assert calls==['capture_and_publish','native_verify','native_verify']
     assert not await again.refresh('binding')
+    assert 'dataset_checkpoint_capture_verify_start' in caplog.text
+    assert 'dataset_checkpoint_dataset_published' in caplog.text
+    assert 'dataset_checkpoint_archive_readback_failed' in caplog.text
+    assert 'dataset_checkpoint_archive_readback_complete' in caplog.text
+    assert 'dataset_checkpoint_promote_start' in caplog.text
+    assert 'dataset_checkpoint_promote_complete' in caplog.text
+    assert 'pointer_verified=true' in caplog.text
 
 
 @pytest.mark.asyncio
