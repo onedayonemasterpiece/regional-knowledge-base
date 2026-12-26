@@ -22,6 +22,7 @@ class SourceVectorCompute:
         source = self.source
         with source.queue.connect(write=False) as db:
             job = db.execute('select * from jobs where id=?', (frame['job_id'],)).fetchone()
+        parent = None
         if job is not None and job['kind'] == 'recovery_phase':
             recovery = source.queue._recovery_phases
             if recovery is None:
@@ -45,15 +46,6 @@ class SourceVectorCompute:
                     run_id, frame['job_id'], waited_ms)
             parent = await recovery.dispatch_payload(frame['job_id'], run_id=run_id,
                 token=token, generation=generation)
-            if parent['phase'] != 'apply':raise PermissionError('accepted replay required')
-            from .kaggle_source_commands import decode_command
-            data = base64.b64decode(parent['arguments']['command_b64'], validate=True)
-            command = decode_command(data)
-            entry = await source.spool.get(command.operation_key)
-            if entry.command_bytes != data or entry.accepted is None:
-                raise PermissionError('replay differs from accepted source')
-            if await source.spool.journal.verify_accepted(entry.accepted, entry.command) != entry.command_sha256:
-                raise PermissionError('replay journal acceptance differs')
             run = dict(id=run_id, launch_nonce=parent['launch_nonce'],
                 runtime_incarnation=parent['runtime_incarnation'])
         else:
@@ -65,6 +57,20 @@ class SourceVectorCompute:
                 or frame['launch_nonce'] != run['launch_nonce']
                 or frame['runtime_incarnation'] != run['runtime_incarnation']):
             raise PermissionError('source vector parent assignment differs')
+        if parent is not None:
+            if parent['phase'] != 'apply':
+                LOG.warning('source_vector_fallback run_id=%s request_id=%s parent_job_id=%s '
+                    'parent_phase=%s reason=parent_not_apply',
+                    run_id, frame.get('request_id'), frame['job_id'], parent['phase'])
+                return None
+            from .kaggle_source_commands import decode_command
+            data = base64.b64decode(parent['arguments']['command_b64'], validate=True)
+            command = decode_command(data)
+            entry = await source.spool.get(command.operation_key)
+            if entry.command_bytes != data or entry.accepted is None:
+                raise PermissionError('replay differs from accepted source')
+            if await source.spool.journal.verify_accepted(entry.accepted, entry.command) != entry.command_sha256:
+                raise PermissionError('replay journal acceptance differs')
         text = frame['text']
         if not isinstance(text, str) or not text.strip() or len(text) > 40000:
             raise ValueError('source vector input contract')
