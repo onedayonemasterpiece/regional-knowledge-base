@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 
 from regional_knowledge.kaggle_search import fused_search
+from regional_knowledge.kaggle_protocol import QueryFilters
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTAINER = "rkb-v4-fixture-20261020"
@@ -223,4 +224,136 @@ async def test_actual_locked_query_cancel_cleanup_and_connection_reuse(catalog_d
             await asyncio.gather(task, return_exceptions=True)
         await blocker.rollback()
         await blocker.close()
+        await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_actual_fused_search_matches_rkb_pg_opencode_gold_fixture(catalog_database):
+    """Run the versioned synthetic evidence-relation gold set through real PG17 SQL.
+
+    The manifest is a future OpenCode adjudication oracle, not a claim that the
+    SQL retrieval layer itself classifies relevance or that bounded ANN proves
+    corpus-wide absence. This test uses one-hot synthetic vectors, not BGE.
+    """
+    manifest = json.loads(
+        (ROOT / "tests" / "rkb_pg_opencode_gold_v1.json").read_text(encoding="utf-8")
+    )
+    assert manifest["schema_version"] == 1
+    assert manifest["data_class"] == "synthetic_only"
+    assert manifest["embedding"]["dimensions"] == 1024
+    passages = {row["passage_id"]: row for row in manifest["passages"]}
+    sources = {row["source_id"]: row for row in manifest["sources"]}
+    assert len(passages) == len(manifest["passages"]) == 6
+    assert len(sources) == len(manifest["sources"]) == 6
+
+    observed_relations = {
+        relation
+        for case in manifest["queries"]
+        for relation in case["relations"].values()
+    }
+    assert {
+        "direct",
+        "contextual_only",
+        "incidental_overlap",
+        "unrelated",
+        "ambiguous_conflict_a",
+        "ambiguous_conflict_b",
+    } <= observed_relations
+    assert {
+        "direct_supported",
+        "contextual_only_abstain",
+        "ambiguous_conflict",
+        "no_support_abstain",
+    } <= {case["expected_disposition"] for case in manifest["queries"]}
+
+    async with catalog_database.transaction():
+        # Replace the one-row default fixture only inside this disposable test DB.
+        await catalog_database.execute("DELETE FROM rkb_v4.passage_search")
+        await catalog_database.execute("DELETE FROM rkb_v4.active_revision")
+        await catalog_database.execute("DELETE FROM rkb_v4.revisions")
+        await catalog_database.execute("DELETE FROM rkb_v4.sources")
+        await catalog_database.executemany(
+            "INSERT INTO rkb_v4.sources VALUES (%s,%s,true,false)",
+            [(row["source_id"], row["bibliography"]) for row in manifest["sources"]],
+        )
+        await catalog_database.executemany(
+            "INSERT INTO rkb_v4.revisions VALUES (%s,1)",
+            [(row["source_id"],) for row in manifest["sources"]],
+        )
+        await catalog_database.executemany(
+            "INSERT INTO rkb_v4.active_revision VALUES (%s,1)",
+            [(row["source_id"],) for row in manifest["sources"]],
+        )
+        seeded = []
+        for row in manifest["passages"]:
+            vector = [0.0] * 1024
+            vector[row["embedding_axis"]] = 1.0
+            vector_text = "[" + ",".join(map(str, vector)) + "]"
+            seeded.append((
+                row["passage_id"], row["source_id"], row["ordinal"],
+                row["locator"], row["body"], vector_text,
+            ))
+        await catalog_database.executemany(
+            """INSERT INTO rkb_v4.passage_search
+               (passage_id,source_id,revision,ordinal,locator,body,language,config,embedding)
+               VALUES (%s,%s,1,%s,%s,%s,'simple','pg_catalog.simple',%s::vector)""",
+            seeded,
+        )
+
+    connection = await connect()
+    try:
+        for case in manifest["queries"]:
+            expected_ids = set(case["expected_passage_ids"])
+            assert expected_ids == set(case["relations"])
+            assert expected_ids <= set(passages)
+            assert set(case["source_ids"]) == {
+                passages[passage_id]["source_id"] for passage_id in expected_ids
+            }
+            assert case["top_k"] == len(expected_ids)
+
+            async def encode(query):
+                assert query == case["query"]
+                vector = [0.0] * 1024
+                vector[case["embedding_axis"]] = 1.0
+                return vector
+
+            result = await fused_search(
+                connection,
+                case["query"],
+                encode=encode,
+                top_k=case["top_k"],
+                candidate_budget=20,
+                timeout_seconds=2.0,
+                filters=QueryFilters(
+                    kinds=("source",),
+                    source_ids=tuple(case["source_ids"]),
+                ),
+            )
+            actual = {
+                row.passage_id: (row.source_id, row.locator, row.body)
+                for row in result.evidence
+            }
+            expected = {
+                passage_id: (
+                    passages[passage_id]["source_id"],
+                    passages[passage_id]["locator"],
+                    passages[passage_id]["body"],
+                )
+                for passage_id in expected_ids
+            }
+            assert actual == expected, case["case_id"]
+            assert result.incomplete is True
+            assert result.limitation == "bounded_candidate_fusion_unverified"
+            assert connection.info.transaction_status == TransactionStatus.IDLE
+
+        async with catalog_database.transaction():
+            source_count = await (await catalog_database.execute(
+                "SELECT count(*) FROM rkb_v4.sources"
+            )).fetchone()
+            passage_count = await (await catalog_database.execute(
+                "SELECT count(*) FROM rkb_v4.passage_search"
+            )).fetchone()
+        assert source_count == (6,)
+        assert passage_count == (6,)
+    finally:
         await connection.close()
