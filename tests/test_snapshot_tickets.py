@@ -72,7 +72,7 @@ async def test_current_binding_and_bound_before_presign(deployment):
 
 
 @pytest.mark.asyncio
-async def test_real_kaggle_json_upload_uses_scoped_origin_and_object_generation(tmp_path,monkeypatch):
+async def test_real_kaggle_json_upload_uses_scoped_origin_and_object_generation(tmp_path,monkeypatch,capsys):
     import aiohttp,json
     from pathlib import Path
     raw=b'synthetic physical archive';path=tmp_path/'pg.blob';path.write_bytes(raw)
@@ -104,6 +104,16 @@ async def test_real_kaggle_json_upload_uses_scoped_origin_and_object_generation(
     monkeypatch.setattr(transfer,'_path',lambda value:Path(value))
     assert await transfer.upload(ticket,path,operation_key=key)=='gcs-generation:123456789'
     assert sent==[raw]
+    events=[json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    names=[event['event'] for event in events]
+    assert 'native_snapshot_upload_local_verified' in names
+    assert 'native_snapshot_upload_start' in names
+    assert 'native_snapshot_upload_response' in names
+    complete=next(event for event in events if event['event']=='native_snapshot_upload_complete')
+    assert complete['bytes_streamed']==len(raw) and complete['bytes_total']==len(raw)
+    assert complete['provider_receipt'] is True and complete['receipt_kind']=='gcs_generation'
+    output=json.dumps(events)
+    assert 'upload_id=opaque' not in output and 'www.googleapis.com/upload/storage' not in output
 
 
 @pytest.mark.asyncio
