@@ -142,10 +142,21 @@ class NativeSnapshotTransfer:
     async def upload(self, ticket, path, *, operation_key):
         import aiohttp
         from yarl import URL
-        seconds = self._check(ticket, 'PUT', operation_key)
-        path = self._path(path)
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        started = time.monotonic()
+        used = 0
+        last_reported_bytes = 0
+        last_reported_at = started
+        response_status = None
+        operation_hash = hashlib.sha256(operation_key.encode()).hexdigest()[:16]
+        def emit(event, **fields):
+            print(json.dumps({'event':event,'operation_hash':operation_hash,
+                'bytes_streamed':used,'bytes_total':ticket.size,
+                'elapsed_seconds':round(time.monotonic()-started,3),**fields}),flush=True)
+        fd = None
         try:
+            seconds = self._check(ticket, 'PUT', operation_key)
+            path = self._path(path)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_size != ticket.size:
                 raise SnapshotTransferError('snapshot_transfer_local_bytes')
@@ -156,21 +167,34 @@ class NativeSnapshotTransfer:
                     raise SnapshotTransferError('snapshot_transfer_local_bytes')
                 os.lseek(fd, 0, os.SEEK_SET)
             await _blocking(verify)
+            emit('native_snapshot_upload_local_verified',digest_verified=True,
+                sha256_prefix=ticket.sha256[:16])
             seconds = self._check(ticket, 'PUT', operation_key)
             async def chunks():
+                nonlocal used,last_reported_bytes,last_reported_at
                 while chunk := await _blocking(os.read, fd, 1024 * 1024):
+                    used += len(chunk)
                     yield chunk
+                    now=time.monotonic()
+                    if used-last_reported_bytes>=32*1024*1024 or now-last_reported_at>=30:
+                        emit('native_snapshot_upload_progress',
+                            bytes_per_second=round(used/max(now-started,0.001),1))
+                        last_reported_bytes,last_reported_at=used,now
+            emit('native_snapshot_upload_start',timeout_seconds=round(seconds,3),
+                ticket_remaining_seconds=round(max(0.0,ticket.expires_at-self.clock()),3))
             async with aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
                     auto_decompress=False, timeout=aiohttp.ClientTimeout(total=seconds)) as session:
                 async with session.put(URL(ticket.url, encoded=True), data=chunks(),
                         headers=dict(ticket.headers), allow_redirects=False) as response:
+                    response_status=response.status
+                    emit('native_snapshot_upload_response',http_status=response.status)
                     if response.status not in (200, 201, 204):
                         raise SnapshotTransferError('snapshot_transfer_upload_unknown')
                     version = response.headers.get('ETag')
+                    receipt_kind='etag' if version else None
                     if not version and ticket.upload_kind=='kaggle-dataset':
-                        # Kaggle's real signed JSON upload endpoint is
-                        # www.googleapis.com. Its object generation may be in
-                        # the bounded JSON receipt rather than an ETag header.
+                        # Kaggle's signed JSON endpoint may return object
+                        # generation instead of an ETag; never log the receipt body.
                         receipt=bytearray()
                         while len(receipt)<=16384:
                             chunk=await response.content.read(min(4096,16385-len(receipt)))
@@ -182,14 +206,28 @@ class NativeSnapshotTransfer:
                                 if (type(generation) is str and 1<=len(generation)<=128 and generation.isdecimal()
                                         and str(value.get('size',ticket.size))==str(ticket.size)):
                                     version='gcs-generation:'+generation
+                                    receipt_kind='gcs_generation'
                             except (ValueError,TypeError,AttributeError):pass
                     if not version or len(version) > 512:
                         raise SnapshotTransferError('snapshot_transfer_upload_unknown')
+                    emit('native_snapshot_upload_complete',
+                        bytes_per_second=round(used/max(time.monotonic()-started,0.001),1),
+                        provider_receipt=True,receipt_kind=receipt_kind,http_status=response.status)
                     return version
-        except (OSError, asyncio.TimeoutError, aiohttp.ClientError):
+        except SnapshotTransferError as error:
+            code=(error.args[0] if len(error.args)==1 and type(error.args[0]) is str
+                else 'snapshot_transfer_rejected')
+            emit('native_snapshot_upload_failed',failure_code=code,
+                http_status=response_status,
+                ticket_remaining_seconds=round(max(0.0,ticket.expires_at-self.clock()),3))
+            raise
+        except (OSError, asyncio.TimeoutError, aiohttp.ClientError) as error:
+            emit('native_snapshot_upload_failed',failure_code='snapshot_transfer_upload_unknown',
+                error_type=type(error).__name__,http_status=response_status,
+                ticket_remaining_seconds=round(max(0.0,ticket.expires_at-self.clock()),3))
             raise SnapshotTransferError('snapshot_transfer_upload_unknown') from None
         finally:
-            os.close(fd)
+            if fd is not None:os.close(fd)
 
     async def download(self, ticket, path, *, operation_key, on_progress=None):
         import aiohttp
