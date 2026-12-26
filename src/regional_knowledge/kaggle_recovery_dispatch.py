@@ -19,6 +19,10 @@ from .original_intake import TERMINAL_REJECTIONS
 
 _RETRYABLE_TELEGRAM_ACQUIRE=frozenset(('original_telegram_presence_unknown','original_telegram_binding_required',
     'original_telegram_lease_changed','original_telegram_download_unavailable','original_intake_unavailable'))
+# Private page status polls use the same WSS/shared-read lane as other work.
+# Start responsively, then back off to bound load while the renderer is running.
+PRIVATE_PAGE_POLL_INITIAL_SECONDS = 0.1
+PRIVATE_PAGE_POLL_MAX_SECONDS = 1.0
 _LOG=logging.getLogger(__name__)
 
 
@@ -194,6 +198,7 @@ class RecoveryPhaseDispatch:
         if phase in ('capture','dataset_verify','original_pages') and isinstance(value,dict) and value.get('status')=='pending':
             handle=value.get('handle')
             if not isinstance(handle,str):raise SnapshotError('snapshot_io_receipt_invalid')
+            page_poll_interval=PRIVATE_PAGE_POLL_INITIAL_SECONDS
             async with asyncio.timeout(self.timeout):
                 while True:
                     if page_read is None and not self.current(binding):
@@ -208,7 +213,11 @@ class RecoveryPhaseDispatch:
                             operation_key=operation_key+':upload')
                         if upload!={'status':'started'}:raise SnapshotError('snapshot_io_upload_pending')
                     elif status.get('status')!='pending':raise SnapshotError('snapshot_io_pending_reconciliation')
-                    await asyncio.sleep(0 if page_read is not None else 2)
+                    if page_read is None:
+                        await asyncio.sleep(2)
+                    else:
+                        await asyncio.sleep(page_poll_interval)
+                        page_poll_interval=min(PRIVATE_PAGE_POLL_MAX_SECONDS,page_poll_interval*2)
         return value
 
 

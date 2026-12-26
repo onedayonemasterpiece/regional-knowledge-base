@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import logging
+from collections import OrderedDict
 import secrets
 import time
 from uuid import UUID,uuid5
@@ -20,6 +21,9 @@ from .original_intake import (OriginalIntakeSpec,OriginalIntakeStatus,VerifiedOr
     decode_page_cursor,encode_page_cursor,assemble_native_page,issued_image_receipt)
 from .recovery_s3 import _blocking,_missing
 from .source_stage import MAX_BATCH_PAGES
+
+_PAGE_PROOF_CACHE_MAX_ENTRIES = 64
+_PAGE_PROOF_CACHE_MAX_BYTES = 32 * 1024 * 1024
 
 _LOG=logging.getLogger(__name__)
 _RESTORE_LOG=logging.getLogger(__name__+'.restore')
@@ -46,7 +50,8 @@ class OriginalIntakeController:
         self.queue,self.spool,self.participants=queue,spool,participants
         self.store,self.binding_current,self.current_binding=object_store,binding_current,current_binding
         self.allowed_origins,self.max_bytes=allowed_origins,max_bytes
-        self._private={};self._lock=asyncio.Lock();self._page_proofs={};self._page_chunks={}
+        self._private={};self._lock=asyncio.Lock();self._page_chunks={}
+        self._reset_page_proof_cache()
         self._storage=digest(canonical([self.store.client.meta.endpoint_url,self.store.bucket]))
         with queue.connect() as db:
             # Only bounded image identity metadata, not page text or pixels.
@@ -434,6 +439,61 @@ class OriginalIntakeController:
         await self._authorize(context)
         return tuple(result)
 
+    def _reset_page_proof_cache(self):
+        """Reset the bounded RAM cache; durable image receipts remain in SQLite."""
+        self._page_proofs={}
+        self._page_proof_lru=OrderedDict()
+        self._page_proof_bytes=0
+        self._page_proof_pins={}
+        self._page_proof_max_entries=_PAGE_PROOF_CACHE_MAX_ENTRIES
+        self._page_proof_max_bytes=_PAGE_PROOF_CACHE_MAX_BYTES
+
+    def _trim_page_proof_cache(self):
+        while (len(self._page_proof_lru)>self._page_proof_max_entries
+                or self._page_proof_bytes>self._page_proof_max_bytes):
+            victim=next((key for key in self._page_proof_lru if not self._page_proof_pins.get(key)),None)
+            if victim is None:break
+            size=self._page_proof_lru.pop(victim)
+            self._page_proof_bytes-=size
+            ingestion_id,index=victim
+            pages=self._page_proofs.get(ingestion_id)
+            if pages is not None:
+                pages.pop(index,None)
+                if not pages:self._page_proofs.pop(ingestion_id,None)
+
+    def _store_page_proof(self,ingestion_id,index,raw):
+        if type(raw) is not bytes:raise TypeError('canonical page proof bytes required')
+        key=(ingestion_id,index)
+        old_size=self._page_proof_lru.pop(key,None)
+        if old_size is not None:self._page_proof_bytes-=old_size
+        self._page_proofs.setdefault(ingestion_id,{})[index]=raw
+        self._page_proof_lru[key]=len(raw)
+        self._page_proof_bytes+=len(raw)
+        self._trim_page_proof_cache()
+
+    def page_proof(self,ingestion_id,index):
+        pages=self._page_proofs.get(ingestion_id)
+        raw=pages.get(index) if pages is not None else None
+        if raw is None:return None
+        key=(ingestion_id,index)
+        if key not in self._page_proof_lru:
+            self._page_proof_lru[key]=len(raw)
+            self._page_proof_bytes+=len(raw)
+        else:
+            self._page_proof_lru.move_to_end(key)
+        self._trim_page_proof_cache()
+        return raw
+
+    def _pin_page_proofs(self,keys):
+        for key in keys:self._page_proof_pins[key]=self._page_proof_pins.get(key,0)+1
+
+    def _unpin_page_proofs(self,keys):
+        for key in keys:
+            count=self._page_proof_pins.get(key,0)
+            if count<=1:self._page_proof_pins.pop(key,None)
+            else:self._page_proof_pins[key]=count-1
+        self._trim_page_proof_cache()
+
     def _assemble_available(self,ingestion_id,index,chunks):
         cursor=dict(block=0,offset=0,text=0);parts=[];seen=set()
         for _ in range(4096):
@@ -442,7 +502,7 @@ class OriginalIntakeController:
             if key in seen:raise OriginalIntakeError('original_page_cursor_did_not_advance')
             seen.add(key);part=json.loads(chunks[key]);parts.append(part);cursor=part['next_native']
             if cursor is None:
-                self._page_proofs.setdefault(ingestion_id,{})[index]=canonical(assemble_native_page(parts))
+                self._store_page_proof(ingestion_id,index,canonical(assemble_native_page(parts)))
                 del self._page_chunks[ingestion_id][index]
                 if not self._page_chunks[ingestion_id]:
                     del self._page_chunks[ingestion_id]
@@ -622,16 +682,24 @@ class OriginalIntakeController:
     async def native_pages(self,context,ingestion_id):
         receipt=await self.verified(context,ingestion_id)
         if receipt is None or receipt.page_count>32:raise OriginalIntakeError('original_bounded_page_proof_required')
-        for index in range(receipt.page_count):
-            if index not in self._page_proofs.get(ingestion_id,{}):
-                cursor=str(index);seen=set()
-                for _ in range(4096):
-                    if cursor in seen:raise OriginalIntakeError('original_page_cursor_did_not_advance')
-                    seen.add(cursor);batch=await self.pages(context,ingestion_id,cursor=cursor,batch_size=1)
-                    cursor=batch.next_cursor
-                    if index in self._page_proofs.get(ingestion_id,{}):break
-                    if cursor is None or decode_page_cursor(cursor)[0]!=index:
-                        raise OriginalIntakeError('original_page_continuation_required')
-                else:raise OriginalIntakeError('original_page_continuation_bound')
-        await self._authorize(context)
-        return NativePagesProof(receipt.receipt_sha256,tuple(self._page_proofs[ingestion_id][i] for i in range(receipt.page_count)))
+        pinned=tuple((ingestion_id,index) for index in range(receipt.page_count))
+        self._pin_page_proofs(pinned)
+        try:
+            for index in range(receipt.page_count):
+                if self.page_proof(ingestion_id,index) is None:
+                    cursor=str(index);seen=set()
+                    for _ in range(4096):
+                        if cursor in seen:raise OriginalIntakeError('original_page_cursor_did_not_advance')
+                        seen.add(cursor);batch=await self.pages(context,ingestion_id,cursor=cursor,batch_size=1)
+                        cursor=batch.next_cursor
+                        if self.page_proof(ingestion_id,index) is not None:break
+                        if cursor is None or decode_page_cursor(cursor)[0]!=index:
+                            raise OriginalIntakeError('original_page_continuation_required')
+                    else:raise OriginalIntakeError('original_page_continuation_bound')
+            await self._authorize(context)
+            page_bytes=tuple(self.page_proof(ingestion_id,index) for index in range(receipt.page_count))
+            if any(raw is None for raw in page_bytes):
+                raise OriginalIntakeError('original_page_continuation_required')
+            return NativePagesProof(receipt.receipt_sha256,page_bytes)
+        finally:
+            self._unpin_page_proofs(pinned)

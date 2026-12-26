@@ -517,7 +517,7 @@ async def test_existing_queue_receipts_url_privacy_and_native_original_readback(
 @pytest.mark.asyncio
 async def test_large_original_page_releases_chunks_and_keeps_proof():
     controller=object.__new__(OriginalIntakeController)
-    controller._page_chunks={};controller._page_proofs={}
+    controller._page_chunks={};controller._reset_page_proof_cache()
     receipt=SimpleNamespace(source_id=SOURCE,page_count=139,sha256=digest(PDF),parser_sha256='parser')
     cursor=dict(block=0,offset=0,text=0)
     native='page text'
@@ -549,6 +549,26 @@ async def test_large_original_page_releases_chunks_and_keeps_proof():
     assert batch.next_cursor=='1'
     assert controller._page_chunks=={}
     assert 0 in controller._page_proofs[INGEST]
+
+
+def test_page_proof_cache_evicts_lru_entries_and_obeys_byte_limit():
+    controller=object.__new__(OriginalIntakeController)
+    controller._reset_page_proof_cache()
+    controller._page_proof_max_entries=2
+    controller._page_proof_max_bytes=3
+    controller._store_page_proof(INGEST,0,b'a')
+    controller._store_page_proof(INGEST,1,b'b')
+    assert controller.page_proof(INGEST,0)==b'a'
+    controller._store_page_proof(INGEST,2,b'c')
+    assert controller.page_proof(INGEST,1) is None
+    assert controller.page_proof(INGEST,0)==b'a'
+    assert controller.page_proof(INGEST,2)==b'c'
+    assert controller._page_proof_bytes==2
+    controller._page_proof_max_entries=4
+    controller._page_proof_max_bytes=2
+    controller._store_page_proof(INGEST,3,b'dd')
+    assert controller._page_proofs=={INGEST:{3:b'dd'}}
+    assert controller._page_proof_bytes==2
 
 
 @pytest.mark.asyncio

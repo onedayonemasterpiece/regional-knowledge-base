@@ -1158,7 +1158,7 @@ class KaggleSourceImporter:
             if (response_id is not None and (cursor is None or cursor.isdecimal())
                     and batch.next_cursor and batch.next_cursor.startswith('pc1.')):
                 first=batch;page=batch.pages[0];continuation=batch.next_cursor
-                if page.physical_page_index not in self.originals._page_proofs.get(row['ingestion_id'],{}):
+                if self.originals.page_proof(row['ingestion_id'],page.physical_page_index) is None:
                     for _ in range(4096):
                         if not continuation or decode_page_cursor(continuation)[0]!=page.physical_page_index:break
                         async with self._access(principal) as read:
@@ -1171,8 +1171,9 @@ class KaggleSourceImporter:
                                 break
                         continuation=part.next_cursor
                     else:raise OriginalIntakeError('original_page_continuation_bound')
-                if page.physical_page_index in self.originals._page_proofs.get(row['ingestion_id'],{}):
-                    proof=json.loads(self.originals._page_proofs[row['ingestion_id']][page.physical_page_index])
+                proof_bytes=self.originals.page_proof(row['ingestion_id'],page.physical_page_index)
+                if proof_bytes is not None:
+                    proof=json.loads(proof_bytes)
                     candidate=replace(first,pages=(replace(page,native_text=proof['native_text'],
                         native_blocks=tuple(proof['native_blocks']),native_text_info={**page.native_text_info,
                             **proof['native_text_info'],'page_receipt_sha256':proof['page_receipt_sha256']}),),
