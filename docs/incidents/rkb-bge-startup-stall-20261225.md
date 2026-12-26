@@ -1600,3 +1600,19 @@ This append supersedes only the candidate commit/test/CI status in §18.23. It d
 - No production release, Kaggle kernel push/cancel/restart, Dataset publication or pointer mutation was performed in this continuation.
 
 Production remains **NOT FIXED / NOT ACCEPTED**. Keep the existing worker run alive. Require exact-head CI, then existing versioned MCP-only rollout, followed by Dataset READY, exact remote archive/control readback, pointer promotion above base_sequence 66843, terminal `dataset_checkpoint_verified`, and the next target carrying the promoted pin.
+
+
+### 18.25. Verify actual streamed control-file bytes — 2026-12-26 23:42 UTC
+
+This append supersedes only the repair candidate SHA and local test status in §§18.23–18.24.
+
+- Final candidate head is now `648e0cc4e32b6cb20606b6a13aa144fad338c9e3` (third commit in PR #979).
+- Review added a second integrity check on the disk-backed path: `_put_control()` now re-computes size and SHA-256 from the actual spool chunks as they are consumed by the HTTP upload generator. It rejects a truncated, extended, or altered spool even when the prepared-file metadata still matches the signed grant. This preserves the prior exact-byte validation without reading the full journal into RAM.
+- A regression test deliberately changes the spool bytes after metadata creation; the streaming upload generator rejects the mismatch and closes the connection.
+- Re-ran core checkpoint/publisher/recovery-store modules on this head: **91 passed**.
+- Re-ran six recovery-S3/source-owner/snapshot-startup/snapshot-I/O/PG-recovery/restore-startup modules on this head: **pytest exit 0**.
+- GitHub CI has restarted on exact head `648e0cc4...`: Python 3.12 and 3.13 tests are in progress; actual-metadata and first-book launch-envelope succeeded. No checks from older PR heads count toward this head.
+- PR #979 remains open, draft, unmerged; PR #970 remains the documentation handoff. No production deploy occurred; the live service is still on the previous MCP release.
+- No Kaggle kernel was stopped, cancelled, pushed, or restarted. The last host observation still showed the existing restore run accepting recovery receipts, and the controller was active. No new Dataset version, remote readback, pointer promotion or `dataset_checkpoint_verified` has been observed.
+
+Production checkpoint remains **NOT FIXED / NOT ACCEPTED** until the full post-deploy Dataset publication/readback/pointer/pin gates are satisfied.
