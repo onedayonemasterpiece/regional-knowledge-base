@@ -1361,3 +1361,22 @@ For the archive, the successful native SnapshotTransfer.upload result contains t
 
 **Next read-only discriminator:** для #482 продолжать связывать exact run_id с первым connection_generation/worker attach и recovery_phase receipts. Если provider остаётся RUNNING без attach, проблема на Kaggle kernel startup/standby/broker activation до PG restore. Если attach есть, но heartbeat queue_wait/DB update растёт, исследовать WSS server queue/SQLite. Если attach стабилен, но SOURCE_GRAPH_READ timeout и psycopg rollback errors продолжаются, изолировать native PG connection lease/cancellation. Не запускать второй notebook и не менять owner fence.
 
+
+### 18.15. Worker-side heartbeat timing added to candidate PR #971
+
+The remaining pre-server-receive gap is now instrumented in the same worker WSS transport (no new connection, scheduler or background service):
+
+- heartbeat diagnostics call: start + elapsed/failure around the existing asyncio.to_thread(self.diagnostics);
+- outbound enqueue: queue depth/capacity before put, enqueue wait, queue depth after put;
+- single writer: queue wait at dequeue, websocket send start, send completion duration or sanitized exception type.
+- Events carry exact run_id and connection_generation. No channel URL, token, payload diagnostics, or credential material is logged.
+
+This pairs with server-side bge_heartbeat_process_start / bge_heartbeat_processed. For one run, the combined timing chain distinguishes:
+1. diagnostics stalls before enqueue;
+2. outbound queue is full / enqueue blocks;
+3. writer waits behind existing frames;
+4. websocket send itself stalls/fails;
+5. server received the heartbeat but service queue wait/SQLite lease update/ACK is slow.
+
+Focused existing worker transport test now asserts diagnostics/enqueue/send events appear across reconnects and confirms no token/channel URL leaks. PR #971 changed 12 existing source/test files in the current draft; latest head `22317e2864d8e8010c511181bffb26d96f4bdf32` has the full Python3.12/3.13 matrix queued. This remains a candidate only; worker logs are not present in the already failed #480/#481 outputs and require an approved deployment before a new Kaggle run can emit them.
+
