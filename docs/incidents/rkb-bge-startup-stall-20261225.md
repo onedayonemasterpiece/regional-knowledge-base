@@ -1291,3 +1291,37 @@ Read-only review exact deployed source 9f879963396b2f069ecbda1695d3c42351283f26 
 
 **Safety/limits:** PR не меняет 120s lease, HEARTBEAT_SECONDS=20, terminal receipt/owner fencing, provider submission или STOP semantics. Не прерывает уже выполняющийся server handler и не гарантирует обход зависшего websocket send на worker side. CI Python 3.12/3.13 запущен на точном head; результат пока UNKNOWN. Не merge/deploy до terminal green CI и review. После deploy первый проверочный run должен показать регулярный bge_heartbeat_processed с низким queue_wait_ms и queue_update_ms; если lease снова пропадёт без этих событий, искать проблему до server receive (worker send/event loop/network), а не расширять DB pool/lease вслепую.
 
+
+### 18.11. Read-only target/pointer reconciliation: подтверждённый разрыв #481 → #482 — 2026-12-26
+
+Из controller state read-only (queue DB opened read-only/immutable; no DB writes) получены следующие значения:
+
+**Latest verified Dataset pointer:**
+- ref: `zigomaro/rkb-pg-checkpoints`, version **1188**.
+- `base_sequence=66843`.
+- PG archive: `pg-f804c16bc7bf6e73e969117f6a64d00fc5e342f502ad704af49d1a3cf20ff3dd.blob`, size **8,666,624,000**, SHA-256 `1e450aa26ae2079f14bbec019fbc297cec895eb718604890f9c5df7cc0bb863e`.
+- `base-manifest.json`: size 2,769; SHA-256 `f86aef0cca3d7edac7c7d7959f30ba0ad819e20f32ed83226d17e310f7e21f43`.
+- `journal-control.json`: size **1,769,038,278**; SHA-256 `44aca966549d2d17b2a319d089db100696a921ca71a0cc7cc2b730eba4cbfb51`.
+- `source-control.json`: size 17,798; SHA-256 `1914b01bff805d13976ef9e0ea23700bf90925b5a57e79eb8de3221f327b8cad`.
+- Manifest schema_version 49; PG17.11; pgvector0.8.4; database_generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`.
+
+**#481 runtime readback:**
+- Exact run_id `edbf6044-ef37-4b7a-8fb6-d228074f32a1`.
+- Runtime proof from the same database_generation reports `applied_seq=projection_seq=70039`; expected base sequence remained 66843.
+- Difference from latest verified pointer base: **3,196 accepted sequence steps**. This independently matches the #480 replay count of 3,196 apply operations, although these are from different runs and must not be presented as the same event stream.
+
+**#482 frozen target fragment:**
+- Exact run_id `d339932b-303a-4a75-ac42-42506f320bad`.
+- Retrieved target metadata reports `min_data_seq=66843`, `schema_version=49`, the same database_generation, writer_generation equal to #482 run ID, PG17.11 and pgvector0.8.4.
+- The frozen target fragment therefore starts at the same minimum sequence as current verified pointer v1188, not at #481's observed runtime sequence 70039. This confirms the progress from #481 was not promoted into the latest verified checkpoint before #482 froze its target. #482 is set up to replay the same 3,196-step gap again if it uses the standard accepted-tail recovery path.
+- Exact frozen target JSON SHA and the explicit nested `dataset_version` field were not successfully emitted in the bounded output, so do **not** state that #482's target dataset version is definitively 1188 until that single field is read. The identity/base sequence and latest pointer evidence are sufficient to establish the checkpoint-progress gap, but not every target-file field.
+
+**#480/#481 target comparison remains partial:**
+- #480 target JSON values and #481 target JSON values were not both fully emitted in the captured bounded task output. Do not claim their dataset ref/version pins are identical until those exact frozen files are read.
+- The recovery-store `latest_json` was read successfully, but the subsequent seed-table inspection hit a schema mismatch (`rkb_dataset_seed` has `operation_key`, not a `run_id` column). An attempted broad JSON parse also hit a nullable field and was stopped; no database mutation occurred. Therefore exact mapping of every #480/#481 capture operation to a dataset seed/provider version remains UNKNOWN.
+- No new verified pointer above v1188 was found in the rows returned by the latest-pointer read. This statement is scoped to the retrieved current recovery-store row, not a claim about all Kaggle Dataset versions.
+
+**Revised H4:** <span>confirmed for #482 minimum base sequence</span> — #482's frozen target metadata is anchored at sequence66843 while #481 reached70039 in the same database generation, and the verified pointer remained v1188/base66843. This is the concrete reason the cycle can replay the same accepted tail. Exact #482 version pin and #480/#481 frozen version equality remain UNKNOWN.
+
+**Required next action:** repair the checkpoint chain so a completed capture is not considered useful until the direct PUT has a storage receipt, a Dataset version reaches READY with exact files, archive readback hash verifies, and the recovery-store pointer is promoted. The next launch target must then be frozen from that higher base_sequence. The WSS heartbeat PR #971 is a separate liveness mitigation; it cannot by itself advance the Dataset pointer or remove this replay gap.
+
