@@ -1525,3 +1525,18 @@ This is a later append-only queue snapshot; it supersedes the numeric replay cou
 - Accepted boundary remains **70039**; the replay has not yet reached it. Run remains `starting`, `ready_at=null`.
 - Dataset pointer remains version **1188 / base 66843**. Current checkpoint intent still has `state=pending`, `package_json=NULL`, no version.
 - PR #978 (`ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041`) is merged and exact-head CI is green on Python 3.12 and 3.13, but its release is only materialized/preflighted; it is not deployed. Keep the current generation alive and defer that third restart until a safe boundary.
+
+
+### 18.22. Generation-3 replay progress — 2026-12-26 21:01 UTC
+
+This is a later append-only queue snapshot; it supersedes the replay counters in §18.21.
+
+- Current run remains `32010d9c-f2d6-4bfd-a715-bebda34aa430`, provider kernel version **485**, WSS generation **3**, `channel_active=1`, heartbeat and claimed-job lease fresh.
+- `prepare=done`. Recovery `apply` queue: **2,150 unique jobs**, **2,149 done / 1 claimed**, sequence range **66844–68993**, zero decode errors. Routes: 1,355 `source.batch.v1`, 32 `source.catalog.v1`, 3 `source.finish.v1`, 760 `source.stage.v1`.
+- Frozen accepted boundary remains **70039**, so at least 1,046 sequence positions remain after the latest applied sequence.
+- Run still `status=starting`, `ready_at=null`; target routing is not yet READY.
+- Dataset pointer remains version **1188 / base 66843**. The latest Dataset checkpoint intent is still `pending`, with no publication package or provider version.
+- Latest 10-minute MCP journal sample: 56 retained recovery/ACK events, **zero** `bge_channel_rejected`, `bge_channel_failed`, `bge_channel_closed`, `TimeoutError` or `restore_current_attachment_unavailable` events.
+- PR #978 (`ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041`) remains merged and full CI green; its versioned production release is materialized/preflighted but intentionally not deployed while generation 3 is replaying.
+
+Production contains the first two reconnect fixes (#973 and #976). Product acceptance remains open: require replay through 70039, verified READY, and a new Dataset checkpoint promotion beyond base 66843; only then should the next frozen target carry the promoted pin.
