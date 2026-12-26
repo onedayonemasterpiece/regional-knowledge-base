@@ -24,7 +24,25 @@ class SourceVectorCompute:
             job = db.execute('select * from jobs where id=?', (frame['job_id'],)).fetchone()
         if job is not None and job['kind'] == 'recovery_phase':
             recovery = source.queue._recovery_phases
-            if recovery is None:raise PermissionError('recovery owner unavailable')
+            if recovery is None:
+                # An API-only MCP restart reattaches the existing Kaggle worker
+                # before SourceRestoreCoordinator's periodic maintenance tick
+                # has rebuilt this process-local owner. Keep the authenticated
+                # request alive for the same bounded interval as the channel's
+                # retained-result owner wait; do not reject the live run merely
+                # because owner composition is still completing.
+                wait_started = time.monotonic()
+                deadline = wait_started + 10.0
+                while recovery is None and time.monotonic() < deadline:
+                    await asyncio.sleep(min(0.25, deadline - time.monotonic()))
+                    recovery = source.queue._recovery_phases
+                waited_ms = (time.monotonic() - wait_started) * 1000
+                if recovery is None:
+                    LOG.warning('source_vector_recovery_owner_unavailable run_id=%s parent_job_id=%s wait_ms=%.3f',
+                        run_id, frame['job_id'], waited_ms)
+                    raise PermissionError('recovery owner unavailable')
+                LOG.info('source_vector_recovery_owner_restored run_id=%s parent_job_id=%s wait_ms=%.3f',
+                    run_id, frame['job_id'], waited_ms)
             parent = await recovery.dispatch_payload(frame['job_id'], run_id=run_id,
                 token=token, generation=generation)
             if parent['phase'] != 'apply':raise PermissionError('accepted replay required')

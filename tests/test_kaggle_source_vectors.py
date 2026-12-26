@@ -61,6 +61,54 @@ async def test_master_admission_does_not_take_its_helper_child(accepted):
 
 
 @pytest.mark.asyncio
+async def test_restore_apply_waits_for_recovery_owner_after_api_restart(accepted):
+    import base64
+    from test_kaggle_recovery_phases import database, work_for
+    from regional_knowledge.kaggle_recovery_dispatch import RecoveryPhaseDispatch
+    from regional_knowledge.source_stage import canonical, digest
+    e = accepted
+    text = 'Fictional final input retained across an API-only restart'
+    binding = dict(command_sha256=digest(e.command.encode()),
+        sequence=e.command.sequence, input_sha256=digest(text.encode()), space=SPACE)
+    key = e.journal.prefix + '/source-vectors/' + f'{e.command.sequence:020d}/' + digest(canonical(binding))
+    vector = [1., *([0.] * 1023)]
+    await e.journal.store.put_if_absent(key, canonical({**binding, 'vector': vector}))
+    recovery = RecoveryPhaseDispatch(e.s.q, database=database(),
+        identity=(e.s.run,e.s.nonce,'incarnation-a'), binding_current=lambda b:b is e.s)
+    task = owner_task = None
+    try:
+        task, _, parent = await work_for(e.s, recovery, phase='apply',
+            args={'command_b64':base64.b64encode(e.command.encode()).decode()})
+        frame = dict(parent, job_id=parent['id'], text=text)
+        assert parent['compute_slots'] == 1
+
+        # The replacement MCP process has not composed its local recovery
+        # owner yet. A reconnecting worker can ask for this retained vector
+        # before the next maintenance tick; the request must survive that gap.
+        e.s.q._recovery_phases = None
+
+        async def restore_owner():
+            await asyncio.sleep(0.05)
+            e.s.q._recovery_phases = recovery
+
+        owner_task = asyncio.create_task(restore_owner())
+        assert await asyncio.wait_for(SourceVectorCompute(e.bridge).compute(frame,
+            run_id=e.s.run, token=e.s.token, generation=e.s.generation), timeout=2) == vector
+        await owner_task
+        with e.s.q.connect(write=False) as db:
+            assert not db.execute("select 1 from jobs where json_extract(identity,'$.source_vector') is not null").fetchone()
+    finally:
+        if owner_task is not None:
+            owner_task.cancel()
+            await asyncio.gather(owner_task, return_exceptions=True)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        e.s.q._recovery_phases = recovery
+        await recovery.aclose()
+
+
+@pytest.mark.asyncio
 async def test_restore_apply_reuses_vector_without_a_running_helper(accepted):
     import base64
     from test_kaggle_recovery_phases import database, work_for
