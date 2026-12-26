@@ -480,13 +480,31 @@ class BgeWssTransport:
         async def put(frame, priority=0, received_at=None):
             nonlocal order
             order += 1
-            await outbound.put((priority, order, {'connection_generation': generation, **frame}, received_at))
+            queued_at=time.monotonic_ns()
+            is_heartbeat=frame.get('type')=='HEARTBEAT'
+            if is_heartbeat:
+                print(json.dumps({'event':'bge_heartbeat_enqueue_start','run_id':config['run_id'],
+                    'connection_generation':generation,'outbound_queue_depth':outbound.qsize(),
+                    'outbound_queue_capacity':4}),flush=True)
+            await outbound.put((priority, order, {'connection_generation': generation, **frame}, received_at,queued_at))
+            if is_heartbeat:
+                print(json.dumps({'event':'bge_heartbeat_enqueued','run_id':config['run_id'],
+                    'connection_generation':generation,
+                    'enqueue_wait_ms':round((time.monotonic_ns()-queued_at)/1e6,3),
+                    'outbound_queue_depth':outbound.qsize()}),flush=True)
 
         async def writer():
             while True:
-                _, _, frame, received_at = await outbound.get()
+                _, _, frame, received_at, queued_at = await outbound.get()
                 if frame.get('type') == 'QUERY_RESULT' and frame.get('connection_generation') != generation:
                     continue
+                is_heartbeat=frame.get('type')=='HEARTBEAT'
+                send_started=time.monotonic_ns() if is_heartbeat else None
+                if is_heartbeat:
+                    print(json.dumps({'event':'bge_heartbeat_send_start','run_id':config['run_id'],
+                        'connection_generation':generation,
+                        'outbound_queue_wait_ms':round((send_started-queued_at)/1e6,3),
+                        'outbound_queue_depth':outbound.qsize()}),flush=True)
                 try:
                     for event in frame.get('read_events', ()):
                         if received_at is not None and event.get('event') == 'kaggle_read_adapter_terminal':
@@ -494,7 +512,18 @@ class BgeWssTransport:
                             event['stages_ms']['transport_ms'] = (time.monotonic() - received_at) * 1000
                 except Exception:
                     pass  # Optional timing cannot prevent an existing reply.
-                await send(frame)
+                try:
+                    await send(frame)
+                except BaseException as error:
+                    if is_heartbeat:
+                        print(json.dumps({'event':'bge_heartbeat_send_failed','run_id':config['run_id'],
+                            'connection_generation':generation,'error_type':type(error).__name__,
+                            'send_elapsed_ms':round((time.monotonic_ns()-send_started)/1e6,3)}),flush=True)
+                    raise
+                if is_heartbeat:
+                    print(json.dumps({'event':'bge_heartbeat_send_complete','run_id':config['run_id'],
+                        'connection_generation':generation,
+                        'send_elapsed_ms':round((time.monotonic_ns()-send_started)/1e6,3)}),flush=True)
 
         async def queue_read_result():
             for read in tuple(self.reads.values()):
@@ -518,7 +547,20 @@ class BgeWssTransport:
         async def heartbeat():
             while True:
                 await asyncio.sleep(self.heartbeat_seconds)
-                await put({'type': 'HEARTBEAT', 'diagnostics': await asyncio.to_thread(self.diagnostics)})
+                diagnostics_started=time.monotonic_ns()
+                print(json.dumps({'event':'bge_heartbeat_diagnostics_start','run_id':config['run_id'],
+                    'connection_generation':generation}),flush=True)
+                try:
+                    diagnostics=await asyncio.to_thread(self.diagnostics)
+                except BaseException as error:
+                    print(json.dumps({'event':'bge_heartbeat_diagnostics_failed','run_id':config['run_id'],
+                        'connection_generation':generation,'error_type':type(error).__name__,
+                        'elapsed_ms':round((time.monotonic_ns()-diagnostics_started)/1e6,3)}),flush=True)
+                    raise
+                print(json.dumps({'event':'bge_heartbeat_diagnostics_complete','run_id':config['run_id'],
+                    'connection_generation':generation,
+                    'elapsed_ms':round((time.monotonic_ns()-diagnostics_started)/1e6,3)}),flush=True)
+                await put({'type': 'HEARTBEAT', 'diagnostics': diagnostics})
                 await request_telegram()
 
         async def states():
