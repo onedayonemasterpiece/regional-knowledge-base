@@ -52,6 +52,11 @@ SEND_TIMEOUT_SECONDS = 5
 logger = logging.getLogger(__name__)
 
 
+def _service_frame_priority(frame):
+    """Keep liveness control ahead of queued result/transfer service frames."""
+    return 0 if frame.get('type') == 'HEARTBEAT' else 1
+
+
 def _decode(message):
     raw = message.get('bytes')
     if raw is None:
@@ -145,7 +150,12 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                     'connection_generation': generation, 'environment': environment,
                     'readiness_verified': False}))
             outgoing = asyncio.PriorityQueue(maxsize=SEND_QUEUE_FRAMES)
-            service_frames = asyncio.Queue()
+            # Service frames share the authenticated connection but not equal
+            # urgency: a heartbeat must not wait behind a backlog of durable
+            # recovery/source receipts. The FIFO sequence preserves ordering
+            # within each priority.
+            service_frames = asyncio.PriorityQueue()
+            service_sequence = count()
             sequence = count()
             probe_nonce = None
             cancelled_work = set()
@@ -431,23 +441,34 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                 nonlocal ready, promoted, probe_nonce, runtime_readiness, runtime_blocked, telegram_inflight, telegram_challenge
                 nonlocal stop_checkpoint
                 while True:
-                    message = await (service_frames.get() if service else socket.receive())
-                    received_at=time.monotonic_ns()
-                    if message['type'] == 'websocket.disconnect':
-                        logger.info(json.dumps({'event':'bge_channel_closed','run_id':run_id,
-                            'connection_generation':generation,'reason':'peer_disconnect','close_code':message.get('code')}))
-                        return
-                    frame = message if service else _decode(message)
-                    if not service and frame['type'] in ('RECOVERY_PHASE_RESULT', 'SNAPSHOT_UPLOAD_INTENT', 'HEARTBEAT',
-                                                         'RKB1_BIND_REQUEST', 'SOURCE_COMMAND_RESULT'):
-                        service_frames.put_nowait(frame)
-                        continue
+                    if service:
+                        priority, _, frame, received_at = await service_frames.get()
+                    else:
+                        message = await socket.receive()
+                        if message['type'] == 'websocket.disconnect':
+                            logger.info(json.dumps({'event':'bge_channel_closed','run_id':run_id,
+                                'connection_generation':generation,'reason':'peer_disconnect','close_code':message.get('code')}))
+                            return
+                        frame = _decode(message)
+                        received_at=time.monotonic_ns()
+                        if frame['type'] in ('RECOVERY_PHASE_RESULT', 'SNAPSHOT_UPLOAD_INTENT', 'HEARTBEAT',
+                                             'RKB1_BIND_REQUEST', 'SOURCE_COMMAND_RESULT'):
+                            service_frames.put_nowait((_service_frame_priority(frame),next(service_sequence),
+                                frame,received_at))
+                            continue
                     if type(frame.get('connection_generation')) is not int or frame['connection_generation'] != generation:
                         raise StaleAttachment('generation')
-                    status_started=time.monotonic_ns()
-                    observed = await status()
-                    status_ms=(time.monotonic_ns()-status_started)/1e6
                     common = ('type', 'protocol_version', 'connection_generation')
+                    # queue.heartbeat performs the same run/token/generation
+                    # authorization and returns a fresh status. Do not spend a
+                    # separate SQLite read before the liveness write itself.
+                    status_ms=0.0
+                    if frame['type'] == 'HEARTBEAT':
+                        observed = None
+                    else:
+                        status_started=time.monotonic_ns()
+                        observed = await status()
+                        status_ms=(time.monotonic_ns()-status_started)/1e6
                     if shared is None and frame['type'] == 'RESOURCE_STATE':
                         _fields(frame, (*common, 'state'))
                         if frame['state'] != 'idle':
@@ -570,9 +591,14 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                             await promote(observed)
                     elif frame['type'] == 'HEARTBEAT':
                         _fields(frame, common, ('diagnostics',))
-                        await queue_call(queue.heartbeat, run_id, token,
-                                         diagnostics=frame.get('diagnostics'),
-                                         connection_generation=generation)
+                        heartbeat_started=time.monotonic_ns()
+                        observed=await queue_call(queue.heartbeat,run_id,token,
+                            diagnostics=frame.get('diagnostics'),connection_generation=generation)
+                        heartbeat_db_ms=(time.monotonic_ns()-heartbeat_started)/1e6
+                        if not isinstance(observed,dict):
+                            # Compatibility for test/fake queue adapters; the
+                            # production BgeQueue returns its status atomically.
+                            observed=await status()
                         if (stop_checkpoint is not None and stop_checkpoint.done()
                                 and not stop_checkpoint.cancelled()
                                 and isinstance(stop_checkpoint.exception(),CheckpointPending)):
@@ -581,8 +607,14 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                             tasks.remove(stop_checkpoint)
                             stop_checkpoint = None
                         if not await maybe_stop():
+                            ack_started=time.monotonic_ns()
                             await send('HEARTBEAT_ACK', provider_version=(str(observed['provider_version'])
                                        if observed['provider_version'] is not None else None))
+                            logger.info(json.dumps({'event':'bge_heartbeat_processed','run_id':run_id,
+                                'connection_generation':generation,
+                                'service_queue_wait_ms':round(max(0,(heartbeat_started-received_at)/1e6),3),
+                                'queue_update_ms':round(heartbeat_db_ms,3),
+                                'ack_send_ms':round((time.monotonic_ns()-ack_started)/1e6,3)}))
                     elif frame['type']=='SOURCE_VECTOR_REQUEST':
                         _fields(frame,(*common,'request_id','job_id','claim','run_id','launch_nonce','runtime_incarnation','text'))
                         _identifier(frame['request_id'])
