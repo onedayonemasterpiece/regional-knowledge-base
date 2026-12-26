@@ -14,6 +14,8 @@ import pytest_asyncio
 
 from regional_knowledge.kaggle_search import fused_search
 from regional_knowledge.kaggle_protocol import QueryFilters
+from regional_knowledge.kaggle_apply import Revisions
+from pg_schema_metadata import initialize_fixture_database
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTAINER = "rkb-v4-fixture-20261020"
@@ -227,8 +229,73 @@ async def test_actual_locked_query_cancel_cleanup_and_connection_reuse(catalog_d
         await connection.close()
 
 
+@pytest_asyncio.fixture
+async def pg_opencode_gold_database(database):
+    """Reuse the guarded PG fixture; seed before read-fence migrations, then initialize."""
+    manifest = json.loads(
+        (ROOT / "tests" / "rkb_pg_opencode_gold_v1.json").read_text(encoding="utf-8")
+    )
+
+    # database has only immutable SQL001 plus its one base fixture row at this point.
+    # Seed synthetic rows before installing the read-fence writer guard.
+    async with database.transaction():
+        await database.executemany(
+            "INSERT INTO rkb_v4.sources VALUES (%s,%s,true,false)",
+            [(row["source_id"], row["bibliography"]) for row in manifest["sources"]],
+        )
+        await database.executemany(
+            "INSERT INTO rkb_v4.revisions VALUES (%s,1)",
+            [(row["source_id"],) for row in manifest["sources"]],
+        )
+        await database.executemany(
+            "INSERT INTO rkb_v4.active_revision VALUES (%s,1)",
+            [(row["source_id"],) for row in manifest["sources"]],
+        )
+        seeded = []
+        for row in manifest["passages"]:
+            vector = [0.0] * 1024
+            vector[row["embedding_axis"]] = 1.0
+            seeded.append((
+                row["passage_id"], row["source_id"], row["ordinal"],
+                row["locator"], row["body"],
+                "[" + ",".join(map(str, vector)) + "]",
+            ))
+        await database.executemany(
+            """INSERT INTO rkb_v4.passage_search
+               (passage_id,source_id,revision,ordinal,locator,body,language,config,embedding)
+               VALUES (%s,%s,1,%s,%s,%s,'simple','pg_catalog.simple',%s::vector)""",
+            seeded,
+        )
+
+    async with database.transaction():
+        await database.execute((ROOT / "sql/kaggle/002_recovery.sql").read_text(), prepare=False)
+    await initialize_fixture_database(
+        database,
+        database_generation="query-fixture",
+        writer_generation="writer-1",
+        revisions=Revisions("s1", "f1", "e1"),
+        applied_seq=5,
+    )
+    async with database.transaction():
+        for path in sorted((ROOT / "sql/kaggle").glob("00[3-9]_*.sql")):
+            await database.execute(path.read_text(), prepare=False)
+        await database.execute(
+            "CREATE TABLE rkb_v4.source_catalog_corrections "
+            "(source_id uuid, accepted_sequence bigint, metadata jsonb)"
+        )
+    async with database.transaction():
+        epoch = (await (await database.execute(
+            "SELECT visibility_epoch FROM rkb_v4.read_frontier"
+        )).fetchone())[0]
+        await database.execute(
+            "SELECT rkb_v4.publish_read_frontier('query-fixture','writer-1',%s,5,true,true)",
+            (epoch,),
+        )
+    yield database
+
+
 @pytest.mark.asyncio
-async def test_actual_fused_search_matches_rkb_pg_opencode_gold_fixture(catalog_database):
+async def test_actual_fused_search_matches_rkb_pg_opencode_gold_fixture(pg_opencode_gold_database):
     """Run the versioned synthetic evidence-relation gold set through real PG17 SQL.
 
     The manifest is a future OpenCode adjudication oracle, not a claim that the
@@ -265,40 +332,6 @@ async def test_actual_fused_search_matches_rkb_pg_opencode_gold_fixture(catalog_
         "ambiguous_conflict",
         "no_support_abstain",
     } <= {case["expected_disposition"] for case in manifest["queries"]}
-
-    async with catalog_database.transaction():
-        # Replace the one-row default fixture only inside this disposable test DB.
-        await catalog_database.execute("DELETE FROM rkb_v4.passage_search")
-        await catalog_database.execute("DELETE FROM rkb_v4.active_revision")
-        await catalog_database.execute("DELETE FROM rkb_v4.revisions")
-        await catalog_database.execute("DELETE FROM rkb_v4.sources")
-        await catalog_database.executemany(
-            "INSERT INTO rkb_v4.sources VALUES (%s,%s,true,false)",
-            [(row["source_id"], row["bibliography"]) for row in manifest["sources"]],
-        )
-        await catalog_database.executemany(
-            "INSERT INTO rkb_v4.revisions VALUES (%s,1)",
-            [(row["source_id"],) for row in manifest["sources"]],
-        )
-        await catalog_database.executemany(
-            "INSERT INTO rkb_v4.active_revision VALUES (%s,1)",
-            [(row["source_id"],) for row in manifest["sources"]],
-        )
-        seeded = []
-        for row in manifest["passages"]:
-            vector = [0.0] * 1024
-            vector[row["embedding_axis"]] = 1.0
-            vector_text = "[" + ",".join(map(str, vector)) + "]"
-            seeded.append((
-                row["passage_id"], row["source_id"], row["ordinal"],
-                row["locator"], row["body"], vector_text,
-            ))
-        await catalog_database.executemany(
-            """INSERT INTO rkb_v4.passage_search
-               (passage_id,source_id,revision,ordinal,locator,body,language,config,embedding)
-               VALUES (%s,%s,1,%s,%s,%s,'simple','pg_catalog.simple',%s::vector)""",
-            seeded,
-        )
 
     connection = await connect()
     try:
@@ -346,14 +379,15 @@ async def test_actual_fused_search_matches_rkb_pg_opencode_gold_fixture(catalog_
             assert result.limitation == "bounded_candidate_fusion_unverified"
             assert connection.info.transaction_status == TransactionStatus.IDLE
 
-        async with catalog_database.transaction():
-            source_count = await (await catalog_database.execute(
+        async with pg_opencode_gold_database.transaction():
+            source_count = await (await pg_opencode_gold_database.execute(
                 "SELECT count(*) FROM rkb_v4.sources"
             )).fetchone()
-            passage_count = await (await catalog_database.execute(
+            passage_count = await (await pg_opencode_gold_database.execute(
                 "SELECT count(*) FROM rkb_v4.passage_search"
             )).fetchone()
-        assert source_count == (6,)
-        assert passage_count == (6,)
+        # One original SQL001 fixture row plus the six versioned synthetic gold rows.
+        assert source_count == (7,)
+        assert passage_count == (7,)
     finally:
         await connection.close()
