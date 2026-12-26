@@ -240,8 +240,8 @@ class SourceDatasetSeed:
                 journal_started=time.monotonic()
                 journal_control=await self._journal_control()
                 _LOG.info('dataset_seed_journal_control_export_complete provider_ref=%s operation_hash=%s '
-                    'bytes=%s sha256_prefix=%s elapsed_ms=%.3f',
-                    self.config.provider_ref,operation_hash,len(journal_control),sha(journal_control)[:16],
+                    'bytes=%s elapsed_ms=%.3f',
+                    self.config.provider_ref,operation_hash,len(journal_control),
                     (time.monotonic()-journal_started)*1000)
                 for name, data in (('base-manifest.json', manifest),
                         ('source-control.json', control), ('journal-control.json',journal_control)):
