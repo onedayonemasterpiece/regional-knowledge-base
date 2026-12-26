@@ -290,20 +290,30 @@ def configured_source_service():
         runtime=queue._runtime_row(db,run_id) if run_id else None
     selected_checkpoint=None
     target_path=queue.path.parent/'bge-launches'/str(run_id)/'target.json'
-    if (run_id and runtime is not None and runtime['expected_json'] and target_path.is_file()
-            and value.get('source_restore',{}).get('dataset_checkpoint') is not None):
+    if run_id and runtime is not None and runtime['expected_json'] and target_path.is_file():
+        # The frozen per-run target is the authority for the restore input.
+        # Do not gate Dataset owner composition on a stale optional marker in
+        # the long-lived source-service template: the target can be Dataset-
+        # backed even when that template predates Dataset checkpoint wiring.
         from .kaggle_launch_config import load_target_launch
         target=load_target_launch(target_path)
         selected_checkpoint=target.dataset_checkpoint
-        checkpoint=selected_checkpoint.wire()
-        value['run_id']=run_id;value['database']=target.database.wire()
-        restore=value['source_restore'];manifest=checkpoint['manifest']
-        restore.update(dataset_checkpoint=checkpoint,operation_key='rkb-restore-'+run_id,
-            launch_config_sha256=queue._runtime_expected(runtime).hashes['launch_config'],
-            manifest=dict(key=restore['manifest']['key'].rsplit('/',1)[0]+'/'+manifest['sha256'],
-                last_sequence=checkpoint['base_sequence'],length=manifest['size'],sha256=manifest['sha256']))
-        if 'source_import' in value:
-            value['source_import']['launch_config_sha256']=restore['launch_config_sha256']
+        source_restore=value.get('source_restore')
+        if selected_checkpoint is not None:
+            if source_restore is None:
+                raise ValueError('Dataset-backed target requires source restore owner configuration')
+            checkpoint=selected_checkpoint.wire()
+            value['run_id']=run_id;value['database']=target.database.wire()
+            restore=source_restore;manifest=checkpoint['manifest']
+            restore.update(dataset_checkpoint=checkpoint,operation_key='rkb-restore-'+run_id,
+                launch_config_sha256=queue._runtime_expected(runtime).hashes['launch_config'],
+                manifest=dict(key=restore['manifest']['key'].rsplit('/',1)[0]+'/'+manifest['sha256'],
+                    last_sequence=checkpoint['base_sequence'],length=manifest['size'],sha256=manifest['sha256']))
+            if 'source_import' in value:
+                value['source_import']['launch_config_sha256']=restore['launch_config_sha256']
+        elif (source_restore is not None
+                and source_restore.get('dataset_checkpoint') is not None):
+            raise ValueError('source owner Dataset checkpoint does not match the current target')
     database=OwnedDatabase(**value['database'])
     with queue.connect(write=False) as db:
         runtime=queue._runtime_row(db,value['run_id'])

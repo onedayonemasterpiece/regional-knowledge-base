@@ -220,7 +220,7 @@ async def test_production_owner_restores_before_ready_through_same_claim_and_tic
             path=e.q.path.parent/'source-service.json'
             path.write_text(json.dumps(dict(codec='rkb.source-service.v1',run_id=e.run,stream=e.j.stream,
                 database=database.wire(),registry_sha256='a'*64,observer_sha256='c'*64,
-                source_restore=plan.wire(),source_import=imports.wire())))
+                source_restore={key:value for key,value in plan.wire().items() if key!='dataset_checkpoint'},source_import=imports.wire())))
             path.chmod(0o600)
             store=object.__new__(S3ObjectStore);store.client=e.old.c;store.bucket=e.s.bucket
             monkeypatch.setenv('RKB_KAGGLE_SOURCE_CONFIG',str(path))
@@ -232,6 +232,8 @@ async def test_production_owner_restores_before_ready_through_same_claim_and_tic
                 assert fresh.config.writer_owner.run_id==successor
                 assert fresh.config.writer_generation==frozen.database.writer_generation==successor
                 assert fresh.restorer.config.dataset_checkpoint==checkpoint
+                assert fresh.dataset_checkpoints is not None
+                assert fresh.dataset_checkpoints.store.checkpoint==checkpoint
                 assert fresh.config.import_launch_config_sha256==pins.hashes['launch_config']
                 assert not fresh.reads_current()
                 # Another process restart reconstructs the same operation key
