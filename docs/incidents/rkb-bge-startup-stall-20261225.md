@@ -1490,3 +1490,27 @@ This section supersedes the deployment and candidate status in §18.18.
 - The next gate is to finish the existing replay to the frozen accepted boundary, observe `ready_at` and open target routing, then confirm a fresh checkpoint intent proceeds through native archive, three control uploads, provider READY, exact readback and pointer promotion. The following frozen target must carry that promoted pin.
 
 Production code for both PRs is deployed, and the same Kaggle run is now progressing through replay on generation 3. Product acceptance remains **NOT YET ACCEPTED** until restore reaches READY and a Dataset checkpoint with base sequence greater than 66843 is verified.
+
+
+### 18.20. Retained-result wait hardening merged; third deployment deliberately held — 2026-12-26 20:33 UTC
+
+**PR #978 is merged, but is not yet in production:**
+- PR #978 exact tested head `d3f393dfd1ae32d183927fd2b837abacc0fb1037`; squash merge/current main `ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041`.
+- Exact-head CI run `52002571250`: Python 3.12 **success**, Python 3.13 **success**, actual-metadata **success**, first-book launch-envelope **success**.
+- Exact-release focused test `test_actual_asgi_runs_maintenance_before_ready_and_persists_receipt[True]` passed with a **10.2-second** deferred-owner reconstruction delay. This crosses the former 10-second WSS receiver limit and passes with the new 30-second bounded wait.
+- Production release preflight for `ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041` passed and materialized at `/home/dev/.local/share/regional-knowledge-base/releases/ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041/source`. Only `regional-knowledge-base.service` is planned for restart.
+- Do **not** apply this release while run `32010d9c-f2d6-4bfd-a715-bebda34aa430` is actively replaying. A third API restart would deliberately interrupt its current generation; hold the preflighted candidate for the next safe restore/READY boundary.
+
+**Current production remains PR #976 release:**
+- MCP PID **355826**, NRestarts=0, CWD release `3441feba821c7fcc050d36981e1ada22ff670c1c`.
+- Controller PID **1403**, NRestarts=0, unchanged. Kaggle kernel version **485** and run `32010d9c-f2d6-4bfd-a715-bebda34aa430` are unchanged.
+- Generation **3** remains attached and active. A fresh 15-minute journal sample contained 57 recovery/ACK events and **zero** new channel rejects, failures, closes or `restore_current_attachment_unavailable` warnings.
+
+**Native replay progress (read-only SQLite, 20:32:44 UTC):**
+- The `prepare` phase is `done`.
+- **1,096** unique `apply` phase jobs cover sequence **66844–67939**; **1,095 done / 1 claimed**, zero command decode errors. Routes: 695 `source.batch.v1`, 12 `source.catalog.v1`, 2 `source.finish.v1`, 387 `source.stage.v1`.
+- Frozen accepted boundary remains **70039**, so **2,100** sequence values remain beyond the latest replayed sequence.
+- Run still `status=starting`, `ready_at=null`; target routing has not been accepted as READY.
+- Dataset pointer remains version **1188 / base 66843**. The current checkpoint intent remains `pending`, `package_json=NULL`, no publication version.
+
+Both reconnect waits now have separately tested code fixes merged, but only the first two are deployed. Generation 3 has remained stable and is replaying durable work. Do not equate that with product acceptance: require replay through 70039, verified READY, then a newly published/read-back/promoted Dataset checkpoint with base sequence greater than 66843 and the promoted pin in the next frozen target.
