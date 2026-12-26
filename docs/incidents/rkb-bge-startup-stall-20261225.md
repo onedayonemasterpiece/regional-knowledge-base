@@ -1439,3 +1439,28 @@ This section supersedes time-sensitive branch/release statements in §18.16; the
 - After startup, read back the effective configured_source_service() owner composition for the active frozen Dataset target (without exposing private config contents): verify a Dataset-backed DatasetRecoveryStore and a live SourceDatasetCheckpoints owner, not S3 fallback.
 - Then watch an actual checkpoint cycle end-to-end: native archive receipt; three control-file upload outcomes; Dataset READY plus exact file list; exact archive/control readback; pointer promotion; terminal dataset_checkpoint_verified. Require the verified base sequence to exceed 66843 and the following frozen target to carry the promoted pin.
 - Production remains **NOT FIXED** until these runtime and persistence readbacks pass. The code merge/deployment by itself is not product acceptance.
+
+
+### 18.18. Production deployment, API reconnect recovery and replacement run — 2026-12-26 19:53 UTC
+
+This section supersedes earlier live-state snapshots. It separates code deployment, app health, worker attachment and Dataset Saved acceptance.
+
+**First production release is deployed:**
+- PR #973 merged as `9a4ad94d45c62f9970d282895247c5dc9df53db2`.
+- Exact production release materialized at `/home/dev/.local/share/regional-knowledge-base/releases/9a4ad94d45c62f9970d282895247c5dc9df53db2/source`.
+- MCP service is active on that release; latest observed PID **307857**. It was first started as PID 296377 at 19:46:06 UTC, then exited with systemd result `75/TEMPFAIL` at 19:49:51 UTC and was restarted by the existing unit at 19:50:21 UTC. The controller was not restarted (PID **1403**, NRestarts=0).
+- The deployment's consistent SQLite backup is `/home/dev/.local/state/regional-knowledge-base/backups/story-registry/pre-story-20261226T194600Z-295519.sqlite3`, 114,794,496 bytes, SHA256 `42dd13241111930170a72f42475e039b221df0c97153276a693ad4b18ae526da`, `integrity_check=ok`, `foreign_key_check=ok`. Both local and public health checks passed.
+
+**Reconnect incident after first MCP restart:**
+- Existing Kaggle run `13082a44-b70e-454b-8835-b5ddfd7b75ff` reattached to the replacement MCP at WSS generation 2, but the channel rejected a recovery-phase `SOURCE_VECTOR_REQUEST` at `kaggle_source_vectors.py:27` with `recovery owner unavailable`. The process-local `RecoveryPhaseDispatch` had not yet been rebuilt by periodic startup maintenance. This closed the channel; `TargetServiceStartup` then continued to report `restore_current_attachment_unavailable` while the channel was absent.
+- The unchanged controller subsequently provisioned a replacement Kaggle kernel version **485**. Run `32010d9c-f2d6-4bfd-a715-bebda34aa430` attached to MCP PID 307857 at WSS generation 1, and its existing recovery owner successfully queued/issued the restore `prepare` phase: job `8ac061b5-9a72-42bc-aabb-7d60472a96a6`, 8,666,624,000-byte archive ticket, dispatch 19:52:33 UTC. Heartbeat ACKs at 19:52:47 and 19:53:07 UTC show the channel remained connected. The run was still `starting`, `ready_at=null`, and the prepare job was still claimed at the last queue readback. The Dataset pointer remained version 1188/base sequence 66843; accepted sequence remained 70039.
+
+**Reconnect hardening candidate (not yet in production):**
+- PR #976 head `3bff84a32242e15e59f4764d4b1d5213e54cbe34` adds a bounded 10-second wait for the existing `RecoveryPhaseDispatch` owner to be reconstructed before a recovery-phase vector request fails. It mirrors the already existing bounded owner wait on the channel's retained-result path; no scheduler, second queue, or retry owner is introduced.
+- Exact-release focused regression `test_restore_apply_waits_for_recovery_owner_after_api_restart` passed (pytest exit code 0). Exact-head full CI on Python 3.12 and 3.13 was still running at this timestamp.
+- Do not roll out this second MCP restart while the replacement run's 8.67 GB `prepare` job is actively claimed. First establish the restore/READY boundary; then deploy the tested reconnect hardening at a controlled boundary if still needed.
+
+**Acceptance remains open:**
+- The deployed SHA and HTTP health do not constitute Dataset acceptance.
+- Require the replacement run to remain attached, complete the native prepare/restore and reach verified READY; then require a fresh Dataset work-cycle checkpoint intent to progress through archive and control uploads, provider READY, exact file/readback, pointer promotion, and terminal `dataset_checkpoint_verified`.
+- Final saved base sequence must exceed 66843, and the next frozen target must carry the promoted pin. Until those readbacks exist, production product state is **NOT YET ACCEPTED**.
