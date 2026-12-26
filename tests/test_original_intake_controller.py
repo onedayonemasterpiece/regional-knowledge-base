@@ -517,7 +517,7 @@ async def test_existing_queue_receipts_url_privacy_and_native_original_readback(
 @pytest.mark.asyncio
 async def test_large_original_page_releases_chunks_and_keeps_proof():
     controller=object.__new__(OriginalIntakeController)
-    controller._page_chunks={};controller._reset_page_proof_cache()
+    controller._reset_page_chunk_cache();controller._reset_page_proof_cache()
     receipt=SimpleNamespace(source_id=SOURCE,page_count=139,sha256=digest(PDF),parser_sha256='parser')
     cursor=dict(block=0,offset=0,text=0)
     native='page text'

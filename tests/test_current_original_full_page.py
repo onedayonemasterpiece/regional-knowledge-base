@@ -9,7 +9,7 @@ import pytest
 from starlette.requests import Request
 
 from regional_knowledge.backend import RenderedPage, RenderedPageBatch
-from regional_knowledge.original_intake import canonical, digest, decode_page_cursor, encode_page_cursor
+from regional_knowledge.original_intake import OriginalIntakeError, canonical, digest, decode_page_cursor, encode_page_cursor
 from regional_knowledge.read_issuance import MAX_RESPONSE_BYTES, ReadIssuanceMiddleware
 from regional_knowledge.server import build_server
 from test_kaggle_native_source_importer import native_intake, start, target, auth, people
@@ -50,7 +50,10 @@ async def setup_page(s, monkeypatch, *, characters=120, gap=None, accepted=None)
     import regional_knowledge.server as server_module
     book=await start(s,mime_type='application/pdf',file_id='fictional-old-pin-pdf')
     receipt=s.originals.receipts[book.ingestion_id];parts,native=old_fragments(receipt,characters=characters)
-    originals=s.originals;originals._page_chunks={};originals._page_proofs={};calls=[]
+    originals=s.originals
+    originals._reset_page_chunk_cache()
+    originals._reset_page_proof_cache()
+    calls=[]
     immutable=[canonical(p) for p in parts]
     async def pages(self,context,ingestion_id,cursor=None,batch_size=1,*,page_read=None,_page_image=None):
         await self.spool._authorize(context)
@@ -220,3 +223,41 @@ async def test_actual_page_response_counts_distinguish_repeated_images_from_frag
     assert seen[0]['native_block_count']==record['native_block_count']
     assert seen[0]['native_continuation_request']==record['native_continuation_request']
     assert 'PRIVATE' not in json.dumps(seen)
+
+
+@pytest.mark.asyncio
+async def test_partial_page_chunk_cache_is_lru_and_byte_bounded(native_intake):
+    controller=native_intake.originals
+    controller._reset_page_chunk_cache()
+    controller._page_chunk_max_pages=1
+    controller._page_chunk_max_fragments=2
+    controller._page_chunk_max_bytes=8
+
+    assert controller._store_page_chunk('book-a',0,'part-0',b'1234')
+    assert controller._store_page_chunk('book-a',0,'part-1',b'5678')
+    assert controller._page_chunk_bytes==8
+    assert controller._store_page_chunk('book-b',0,'part-0',b'abcd')
+
+    assert controller._page_chunk_bytes<=controller._page_chunk_max_bytes
+    assert len(controller._page_chunk_lru)<=controller._page_chunk_max_fragments
+    assert 'book-a' not in controller._page_chunks
+    assert controller._page_chunks['book-b'][0]['part-0']==b'abcd'
+
+
+@pytest.mark.asyncio
+async def test_pinned_page_proofs_never_exceed_aggregate_byte_cap(native_intake):
+    controller=native_intake.originals
+    controller._reset_page_proof_cache()
+    controller._page_proof_max_entries=4
+    controller._page_proof_max_bytes=8
+    pinned=(('book',0),('book',1))
+    controller._pin_page_proofs(pinned)
+    try:
+        controller._store_page_proof('book',0,b'123456')
+        with pytest.raises(OriginalIntakeError,match='original_page_proof_capacity'):
+            controller._store_page_proof('book',1,b'abcdef')
+        assert controller._page_proof_bytes==6
+        assert controller._page_proof_bytes<=controller._page_proof_max_bytes
+    finally:
+        controller._unpin_page_proofs(pinned)
+

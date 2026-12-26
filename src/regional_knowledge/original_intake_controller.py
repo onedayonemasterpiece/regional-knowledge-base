@@ -24,6 +24,9 @@ from .source_stage import MAX_BATCH_PAGES
 
 _PAGE_PROOF_CACHE_MAX_ENTRIES = 64
 _PAGE_PROOF_CACHE_MAX_BYTES = 32 * 1024 * 1024
+_PAGE_CHUNK_CACHE_MAX_PAGES = 128
+_PAGE_CHUNK_CACHE_MAX_FRAGMENTS = 4096
+_PAGE_CHUNK_CACHE_MAX_BYTES = 32 * 1024 * 1024
 
 _LOG=logging.getLogger(__name__)
 _RESTORE_LOG=logging.getLogger(__name__+'.restore')
@@ -50,7 +53,8 @@ class OriginalIntakeController:
         self.queue,self.spool,self.participants=queue,spool,participants
         self.store,self.binding_current,self.current_binding=object_store,binding_current,current_binding
         self.allowed_origins,self.max_bytes=allowed_origins,max_bytes
-        self._private={};self._lock=asyncio.Lock();self._page_chunks={}
+        self._private={};self._lock=asyncio.Lock()
+        self._reset_page_chunk_cache()
         self._reset_page_proof_cache()
         self._storage=digest(canonical([self.store.client.meta.endpoint_url,self.store.bucket]))
         with queue.connect() as db:
@@ -339,13 +343,17 @@ class OriginalIntakeController:
                 or page.get('page_receipt_sha256')!=digest(canonical({k:v for k,v in page.items() if k!='page_receipt_sha256'}))):
             raise OriginalIntakeError('original_page_provenance_changed')
         if index not in self._page_proofs.get(ingestion_id,{}):
-            chunks=self._page_chunks.setdefault(ingestion_id,{}).setdefault(index,{})
+            chunks=self._page_chunks.get(ingestion_id,{}).get(index,{})
             part_key=canonical(native_cursor).decode();raw=canonical(page)
-            if part_key in chunks and chunks[part_key]!=raw:
+            prior=chunks.get(part_key)
+            if prior is not None and prior!=raw:
+                self._drop_page_chunks(ingestion_id,index)
                 self._page_proofs.get(ingestion_id,{}).pop(index,None)
                 raise OriginalIntakeError('original_page_fragment_changed')
-            chunks[part_key]=raw
-            self._assemble_available(ingestion_id,index,chunks)
+            self._store_page_chunk(ingestion_id,index,part_key,raw)
+            chunks=self._page_chunks.get(ingestion_id,{}).get(index)
+            if chunks is not None:
+                self._assemble_available(ingestion_id,index,chunks)
         issued=self._record_issued_image(receipt,page)
         next_cursor=(encode_page_cursor(index,page['next_native']) if page['next_native'] is not None
             else str(index+1) if index+1<receipt.page_count else None)
@@ -439,6 +447,51 @@ class OriginalIntakeController:
         await self._authorize(context)
         return tuple(result)
 
+    def _reset_page_chunk_cache(self):
+        """Reset bounded transient fragments; the source remains durably archived."""
+        self._page_chunks={}
+        self._page_chunk_lru=OrderedDict()
+        self._page_chunk_bytes=0
+        self._page_chunk_max_pages=_PAGE_CHUNK_CACHE_MAX_PAGES
+        self._page_chunk_max_fragments=_PAGE_CHUNK_CACHE_MAX_FRAGMENTS
+        self._page_chunk_max_bytes=_PAGE_CHUNK_CACHE_MAX_BYTES
+
+    def _drop_page_chunks(self,ingestion_id,index):
+        chunks=self._page_chunks.get(ingestion_id,{}).pop(index,None)
+        if chunks is None:return
+        for part_key in chunks:
+            key=(ingestion_id,index,part_key)
+            size=self._page_chunk_lru.pop(key,None)
+            if size is not None:self._page_chunk_bytes-=size
+        if not self._page_chunks.get(ingestion_id):
+            self._page_chunks.pop(ingestion_id,None)
+
+    def _trim_page_chunk_cache(self):
+        while (len(self._page_chunk_lru)>self._page_chunk_max_fragments
+                or self._page_chunk_bytes>self._page_chunk_max_bytes
+                or len({key[:2] for key in self._page_chunk_lru})>self._page_chunk_max_pages):
+            key,size=self._page_chunk_lru.popitem(last=False)
+            self._page_chunk_bytes-=size
+            ingestion_id,index,part_key=key
+            chunks=self._page_chunks.get(ingestion_id,{}).get(index)
+            if chunks is not None:
+                chunks.pop(part_key,None)
+                if not chunks:self._drop_page_chunks(ingestion_id,index)
+
+    def _store_page_chunk(self,ingestion_id,index,part_key,raw):
+        if type(raw) is not bytes:raise TypeError('canonical page fragment bytes required')
+        if len(raw)>self._page_chunk_max_bytes:
+            raise OriginalIntakeError('original_page_fragment_capacity')
+        key=(ingestion_id,index,part_key)
+        old_size=self._page_chunk_lru.pop(key,None)
+        if old_size is not None:self._page_chunk_bytes-=old_size
+        self._page_chunks.setdefault(ingestion_id,{}).setdefault(index,{})[part_key]=raw
+        self._page_chunk_lru[key]=len(raw)
+        self._page_chunk_bytes+=len(raw)
+        self._trim_page_chunk_cache()
+        chunks=self._page_chunks.get(ingestion_id,{}).get(index)
+        return chunks is not None and chunks.get(part_key)==raw
+
     def _reset_page_proof_cache(self):
         """Reset the bounded RAM cache; durable image receipts remain in SQLite."""
         self._page_proofs={}
@@ -448,24 +501,41 @@ class OriginalIntakeController:
         self._page_proof_max_entries=_PAGE_PROOF_CACHE_MAX_ENTRIES
         self._page_proof_max_bytes=_PAGE_PROOF_CACHE_MAX_BYTES
 
+    def _remove_page_proof(self,key):
+        size=self._page_proof_lru.pop(key,None)
+        if size is not None:self._page_proof_bytes-=size
+        ingestion_id,index=key
+        pages=self._page_proofs.get(ingestion_id)
+        if pages is not None:
+            pages.pop(index,None)
+            if not pages:self._page_proofs.pop(ingestion_id,None)
+
     def _trim_page_proof_cache(self):
         while (len(self._page_proof_lru)>self._page_proof_max_entries
                 or self._page_proof_bytes>self._page_proof_max_bytes):
             victim=next((key for key in self._page_proof_lru if not self._page_proof_pins.get(key)),None)
             if victim is None:break
-            size=self._page_proof_lru.pop(victim)
-            self._page_proof_bytes-=size
-            ingestion_id,index=victim
-            pages=self._page_proofs.get(ingestion_id)
-            if pages is not None:
-                pages.pop(index,None)
-                if not pages:self._page_proofs.pop(ingestion_id,None)
+            self._remove_page_proof(victim)
 
     def _store_page_proof(self,ingestion_id,index,raw):
         if type(raw) is not bytes:raise TypeError('canonical page proof bytes required')
+        if len(raw)>self._page_proof_max_bytes:
+            raise OriginalIntakeError('original_page_proof_capacity')
         key=(ingestion_id,index)
-        old_size=self._page_proof_lru.pop(key,None)
-        if old_size is not None:self._page_proof_bytes-=old_size
+        old_size=self._page_proof_lru.get(key,0)
+        projected_count=len(self._page_proof_lru)+(0 if key in self._page_proof_lru else 1)
+        projected_bytes=self._page_proof_bytes-old_size+len(raw)
+        while (projected_count>self._page_proof_max_entries or projected_bytes>self._page_proof_max_bytes):
+            victim=next((candidate for candidate in self._page_proof_lru
+                         if candidate!=key and not self._page_proof_pins.get(candidate)),None)
+            if victim is None:
+                raise OriginalIntakeError('original_page_proof_capacity')
+            self._remove_page_proof(victim)
+            projected_count=len(self._page_proof_lru)+(0 if key in self._page_proof_lru else 1)
+            projected_bytes=self._page_proof_bytes-old_size+len(raw)
+        if key in self._page_proof_lru:
+            self._page_proof_lru.pop(key)
+            self._page_proof_bytes-=old_size
         self._page_proofs.setdefault(ingestion_id,{})[index]=raw
         self._page_proof_lru[key]=len(raw)
         self._page_proof_bytes+=len(raw)
@@ -477,10 +547,10 @@ class OriginalIntakeController:
         if raw is None:return None
         key=(ingestion_id,index)
         if key not in self._page_proof_lru:
-            self._page_proof_lru[key]=len(raw)
-            self._page_proof_bytes+=len(raw)
-        else:
-            self._page_proof_lru.move_to_end(key)
+            # Cache metadata is authoritative; an untracked proof is stale cache.
+            self._remove_page_proof(key)
+            return None
+        self._page_proof_lru.move_to_end(key)
         self._trim_page_proof_cache()
         return raw
 
@@ -503,9 +573,7 @@ class OriginalIntakeController:
             seen.add(key);part=json.loads(chunks[key]);parts.append(part);cursor=part['next_native']
             if cursor is None:
                 self._store_page_proof(ingestion_id,index,canonical(assemble_native_page(parts)))
-                del self._page_chunks[ingestion_id][index]
-                if not self._page_chunks[ingestion_id]:
-                    del self._page_chunks[ingestion_id]
+                self._drop_page_chunks(ingestion_id,index)
                 return
         raise OriginalIntakeError('original_page_continuation_bound')
 
