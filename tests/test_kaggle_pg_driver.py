@@ -239,33 +239,34 @@ async def pg_opencode_gold_database(database):
     # database has only immutable SQL001 plus its one base fixture row at this point.
     # Seed synthetic rows before installing the read-fence writer guard.
     async with database.transaction():
-        await database.executemany(
-            "INSERT INTO rkb_v4.sources VALUES (%s,%s,true,false)",
-            [(row["source_id"], row["bibliography"]) for row in manifest["sources"]],
-        )
-        await database.executemany(
-            "INSERT INTO rkb_v4.revisions VALUES (%s,1)",
-            [(row["source_id"],) for row in manifest["sources"]],
-        )
-        await database.executemany(
-            "INSERT INTO rkb_v4.active_revision VALUES (%s,1)",
-            [(row["source_id"],) for row in manifest["sources"]],
-        )
-        seeded = []
-        for row in manifest["passages"]:
-            vector = [0.0] * 1024
-            vector[row["embedding_axis"]] = 1.0
-            seeded.append((
-                row["passage_id"], row["source_id"], row["ordinal"],
-                row["locator"], row["body"],
-                "[" + ",".join(map(str, vector)) + "]",
-            ))
-        await database.executemany(
-            """INSERT INTO rkb_v4.passage_search
-               (passage_id,source_id,revision,ordinal,locator,body,language,config,embedding)
-               VALUES (%s,%s,1,%s,%s,%s,'simple','pg_catalog.simple',%s::vector)""",
-            seeded,
-        )
+        async with database.cursor() as cursor:
+            await cursor.executemany(
+                "INSERT INTO rkb_v4.sources VALUES (%s,%s,true,false)",
+                [(row["source_id"], row["bibliography"]) for row in manifest["sources"]],
+            )
+            await cursor.executemany(
+                "INSERT INTO rkb_v4.revisions VALUES (%s,1)",
+                [(row["source_id"],) for row in manifest["sources"]],
+            )
+            await cursor.executemany(
+                "INSERT INTO rkb_v4.active_revision VALUES (%s,1)",
+                [(row["source_id"],) for row in manifest["sources"]],
+            )
+            seeded = []
+            for row in manifest["passages"]:
+                vector = [0.0] * 1024
+                vector[row["embedding_axis"]] = 1.0
+                seeded.append((
+                    row["passage_id"], row["source_id"], row["ordinal"],
+                    row["locator"], row["body"],
+                    "[" + ",".join(map(str, vector)) + "]",
+                ))
+            await cursor.executemany(
+                """INSERT INTO rkb_v4.passage_search
+                   (passage_id,source_id,revision,ordinal,locator,body,language,config,embedding)
+                   VALUES (%s,%s,1,%s,%s,%s,'simple','pg_catalog.simple',%s::vector)""",
+                seeded,
+            )
 
     async with database.transaction():
         await database.execute((ROOT / "sql/kaggle/002_recovery.sql").read_text(), prepare=False)
