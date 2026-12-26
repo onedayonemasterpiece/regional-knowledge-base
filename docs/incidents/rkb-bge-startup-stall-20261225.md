@@ -1540,3 +1540,48 @@ This is a later append-only queue snapshot; it supersedes the replay counters in
 - PR #978 (`ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041`) remains merged and full CI green; its versioned production release is materialized/preflighted but intentionally not deployed while generation 3 is replaying.
 
 Production contains the first two reconnect fixes (#973 and #976). Product acceptance remains open: require replay through 70039, verified READY, and a new Dataset checkpoint promotion beyond base 66843; only then should the next frozen target carry the promoted pin.
+
+
+### 18.23. Checkpoint journal publication memory bound — 2026-12-26 23:35 UTC
+
+This append records the current repair candidate. It does **not** close the Dataset checkpoint incident.
+
+**Failure boundary carried forward from the last checkpoint readback (not re-observed as a new receipt in this section):**
+- Native PostgreSQL physical snapshot had completed and produced an **8,899,655,680-byte** archive receipt with `applied_sequence=70039`; the recorded PostgreSQL/runtime versions matched the expected target versions.
+- The corresponding `rkb_dataset_seed` row remained `state=pending`, `package_json=NULL`; the Dataset recovery pointer remained **v1188 / base_sequence=66843**. There was no `dataset_checkpoint_verified` receipt, no new Dataset version, and no pointer promotion.
+- The successful manually-triggered backup Dataset experiment is a separate control case. It does not prove that the RKB MCP owner completed the same publication lifecycle.
+
+**Source-level checkpoint-path finding:**
+- In the previous `SourceDatasetSeed._journal_control()`, the publisher first accumulated all S3 object keys in a Python list, then all records including base64 copies of each object's data, then produced a final canonical JSON byte string. Those representations coexisted in MCP memory.
+- `capture_once()` calls this method after the physical PG capture receipt is returned and before uploading `journal-control.json`, before writing `package_json`, and before Dataset finalization. Thus the allocation-heavy serializer is on the exact code path between the completed PG archive and the missing publication intent.
+- The observed production MCP OOM-kills are real and recurring: systemd recorded OOM-kills on 2026-12-26 at **22:55:10 UTC** and **23:11:08 UTC**, with recorded process peaks around **1.6 GiB RAM** plus swap. At **23:30:09 UTC**, the production MCP service was in `auto-restart`, `NRestarts=22`, on release `3441feba821c7fcc050d36981e1ada22ff670c1c`; its immediately preceding process had been SIGKILLed at 23:29:47 UTC.
+- These facts make the in-memory journal serializer a strong, directly located checkpoint-path memory-amplification candidate. They do **not** yet prove that this exact method caused any one recorded OOM kill; other unbounded MCP import/read state remains tracked separately in OOM incident `inc_5f4e10379e99c863e550f9d6`. Do not merge the two RCAs.
+
+**Repair candidate — PR #979:**
+- PR: https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/979
+- Branch: `chatgpt/fix-dataset-checkpoint-oom-20261227`
+- Exact head: `6a1d4fdafaf527ec46a13b1146ebef11e866cb9a`
+- `journal-control.json` is now constructed incrementally in a private disk-backed spool. Memory held by the serializer is bounded to one object/record plus a 1 MiB spool threshold; byte count and SHA-256 are calculated as chunks are written.
+- S3-compatible listing order is **not assumed**. A disk-backed SQLite index preserves the old canonical `sorted(keys)` ordering across and within pages; object data is read and serialized in that order. This avoids relying on AWS-specific ordering semantics from the configured generic S3-compatible endpoint.
+- The existing signed control-file upload now streams the prepared spool in 1 MiB chunks. Its precomputed size/SHA must match the upload grant. The spool is closed in a `finally` block around the complete control-upload sequence, before `package_json` is persisted.
+- The existing bytes compatibility path remains; hashing it is kept off the asyncio event loop. No new scheduler, queue, service, timeout, controller state, or recovery protocol has been added.
+- The regression tests feed reverse-ordered S3 keys, exercise pagination beyond 10,000 objects, and compare the resulting journal bytes to the old canonical `encode()` format.
+
+**Local verification on the exact candidate worktree:**
+- `test_kaggle_dataset_seed.py`, `test_kaggle_dataset_checkpoint.py`, `test_kaggle_dataset_publisher.py`, `test_kaggle_dataset_tickets.py`, `test_dataset_recovery_store.py`: **91 passed**.
+- `test_recovery_s3.py`, `test_kaggle_source_owners.py`, `test_kaggle_snapshot_startup.py`: **47 passed**.
+- `test_kaggle_snapshot_io.py`, `test_pg_snapshot_recovery.py`, `test_kaggle_restore_startup.py`: **57 passed**.
+- A separate local `test_kaggle_target_runtime.py` subset had three failures because this host's isolated Python 3.14 environment lacks `psycopg` and `PyMuPDF`; the failure traces are missing dependency imports, not assertions in the changed checkpoint code. This is recorded as an environment limitation, not a pass.
+- Exact-head GitHub Actions for PR #979 were still pending at the last read: CI run **52025325782** (Python 3.12 and 3.13 jobs queued) and the companion actual-metadata / launch-envelope checks were in progress. No merge or deployment is claimed.
+
+**Production state and safety:**
+- This candidate has **not** been merged or deployed. Production MCP still reports release `3441feba821c7fcc050d36981e1ada22ff670c1c`; the active service restart loop remains a separate operational risk. BGE controller was not restarted by this work.
+- No Kaggle kernel was stopped, cancelled, pushed, or restarted by this repair attempt. Keep the existing run and its durable replay state; do not cancel it to deploy this MCP-only change.
+- Last known Dataset pointer remains v1188 / base sequence 66843. A newer pointer/readback has not been demonstrated by this section.
+
+**Next discriminating steps:**
+1. Require exact-head PR #979 CI success on Python 3.12 and 3.13; resolve only failures attributable to this patch, not unrelated missing dependencies in the local Python 3.14 environment.
+2. Run the existing versioned MCP release preflight and deploy only the MCP service at a safe existing lifecycle boundary. Verify exact release SHA, PID/CWD/PYTHONPATH, owner composition, and that the current Kaggle WSS generation reattaches without restarting the notebook/controller.
+3. Observe one full checkpoint attempt on the same live target. Require all three control uploads, `package_json` persisted, Dataset READY, exact archive/control file listing and remote byte/SHA readback, pointer promotion above base_sequence 66843, and terminal `dataset_checkpoint_verified`. Require the next frozen target to carry the promoted pin.
+
+Until those readbacks exist, production checkpoint status remains **NOT FIXED / NOT ACCEPTED**.
