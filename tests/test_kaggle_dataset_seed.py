@@ -94,7 +94,7 @@ async def test_pending_prefix_cannot_be_replaced_by_empty_seed(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_existing_geo_journal_window_excludes_archive_and_fits_control_budget():
+async def test_existing_geo_journal_window_excludes_archive_and_fits_control_budget(tmp_path):
     from regional_knowledge.recovery_journal import StoredObject
     import json
     read=[]
@@ -102,17 +102,29 @@ async def test_existing_geo_journal_window_excludes_archive_and_fits_control_bud
         bucket='fixture';prefix='recovery/fixed/'
         def __init__(self):self.client=self
         def list_objects_v2(self,**kwargs):
-            return dict(Contents=[dict(Key=self.prefix+'commands/'+str(i),Size=90000) for i in range(43)]+
-                [dict(Key=self.prefix+'snapshots/blobs/pg',Size=8*1024**3)],IsTruncated=False)
+            keys=[self.prefix+'commands/'+str(i) for i in range(43)]
+            keys.append(self.prefix+'snapshots/blobs/pg')
+            return dict(Contents=[dict(Key=key,Size=(8*1024**3 if '/snapshots/' in key else 90000))
+                for key in reversed(keys)],IsTruncated=False)
         async def read(self,key,**kwargs):
             assert '/snapshots/' not in key
             read.append(key)
             return StoredObject(b'x'*90000,'native-provider-version')
+    temp_dir=tmp_path/'private';temp_dir.mkdir(mode=0o700);temp_dir.chmod(0o700)
     seed=SourceDatasetSeed.__new__(SourceDatasetSeed)
+    seed.queue=NS(path=temp_dir/'queue.sqlite')
     seed.startup=NS(config=NS(spool=NS(journal=NS(store=Store()))))
-    raw=await seed._journal_control()
-    assert 4*1024**2<len(raw)<16*1024**2
-    assert len(json.loads(raw)['objects'])==len(read)==43
+    prepared=await seed._journal_control()
+    try:
+        assert 4*1024**2<prepared.size<16*1024**2
+        prepared.file.seek(0)
+        raw=prepared.file.read()
+        objects=json.loads(raw)['objects']
+        assert len(objects)==len(read)==43
+        assert raw==encode(dict(codec='rkb.dataset-journal.v1',objects=objects))
+        assert prepared.file._rolled is True
+    finally:
+        prepared.close()
 
 
 def test_control_upload_keeps_progress_past_one_socket_timeout(monkeypatch):
@@ -149,7 +161,7 @@ def test_control_upload_keeps_progress_past_one_socket_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes(monkeypatch):
+async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes(tmp_path, monkeypatch):
     """All S3 entries and HTTPS transfer are synthetic; only source code runs."""
     import base64
     import hashlib
@@ -178,7 +190,7 @@ async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes
             end = min(start + 1000, count)
             result = dict(Contents=[
                 dict(Key=prefix + f'commands/{n:05d}', Size=len(payload(n)))
-                for n in range(start, end)], IsTruncated=end < count)
+                for n in range(end - 1, start - 1, -1)], IsTruncated=end < count)
             if end < count:
                 result['NextContinuationToken'] = str(end)
             return result
@@ -190,36 +202,44 @@ async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes
             return StoredObject(raw, f'token-{n}')
 
     store = Store()
+    temp_dir=tmp_path/'private';temp_dir.mkdir(mode=0o700);temp_dir.chmod(0o700)
     seed = SourceDatasetSeed.__new__(SourceDatasetSeed)
+    seed.queue = NS(path=temp_dir/'queue.sqlite')
     seed.startup = NS(config=NS(spool=NS(journal=NS(store=store))))
     journal = await seed._journal_control()
-    assert store.pages == 11
-    assert len(journal) > 64 * 1024**2
-    objects = json.loads(journal)['objects']
-    assert len(objects) == count
-    assert all(base64.b64decode(item['data_b64']) ==
-               payload(int(item['key'].rsplit('/', 1)[-1])) for item in objects)
+    try:
+        assert store.pages == 11
+        assert journal.size > 64 * 1024**2
+        assert journal.file._rolled is True
+        journal.file.seek(0)
+        raw=journal.file.read()
+        objects = json.loads(raw)['objects']
+        assert len(objects) == count
+        assert all(base64.b64decode(item['data_b64']) ==
+                   payload(int(item['key'].rsplit('/', 1)[-1])) for item in objects)
 
-    observed = {}
+        observed = {}
 
-    class Connection:
-        def request(self, method, path, *, body, headers):
-            assert method == 'PUT' and headers['Content-Length'] == str(len(journal))
-            digest=hashlib.sha256();size=0
-            for part in body:
-                assert 0<len(part)<=1024*1024
-                digest.update(part);size+=len(part)
-            observed.update(sha256=digest.hexdigest(),size=size)
+        class Connection:
+            def request(self, method, path, *, body, headers):
+                assert method == 'PUT' and headers['Content-Length'] == str(journal.size)
+                digest=hashlib.sha256();size=0
+                for part in body:
+                    assert 0<len(part)<=1024*1024
+                    digest.update(part);size+=len(part)
+                observed.update(sha256=digest.hexdigest(),size=size)
 
-        def getresponse(self):
-            return NS(status=201)
+            def getresponse(self):
+                return NS(status=201)
 
-        def close(self):
-            pass
+            def close(self):
+                pass
 
-    monkeypatch.setattr('regional_knowledge.kaggle_dataset_seed.http.client.HTTPSConnection',
-        lambda *a, **kw: Connection())
-    grant = NS(name='journal-control.json', size=len(journal),
-        sha256=sha(journal), url='https://storage.googleapis.com/checkpoint')
-    _put_control(grant, journal)
-    assert observed==dict(sha256=sha(journal),size=len(journal))
+        monkeypatch.setattr('regional_knowledge.kaggle_dataset_seed.http.client.HTTPSConnection',
+            lambda *a, **kw: Connection())
+        grant = NS(name='journal-control.json', size=journal.size,
+            sha256=journal.sha256, url='https://storage.googleapis.com/checkpoint')
+        _put_control(grant, journal)
+        assert observed==dict(sha256=journal.sha256,size=journal.size)
+    finally:
+        journal.close()

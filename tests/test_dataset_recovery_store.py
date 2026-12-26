@@ -307,8 +307,14 @@ async def test_native_verified_checkpoint_promotes_only_exact_captured_bytes_and
                 return dict(Contents=[dict(Key=r['key'],Size=r['size']) for r in rows],IsTruncated=False)
             async def read(self,key,**kwargs):return await store.read(key,**kwargs)
         seed=SourceDatasetSeed.__new__(SourceDatasetSeed)
+        seed.queue=p.q
         seed.startup=NS(config=NS(spool=NS(journal=NS(store=LegacyStore()))))
-        journal=await seed._journal_control()
+        control_file=await seed._journal_control()
+        try:
+            control_file.file.seek(0)
+            journal=control_file.file.read()
+        finally:
+            control_file.close()
     control=encode(dict(codec='rkb.source-base-control.v1',database_generation='db',sequence=8))
     assert await store.put_if_absent(p.prefix+'outcomes/not-yet-saved-outcome',encode(dict(sequence=8)))
     manifest=encode(dict(database_generation='db',applied_sequence=8,
