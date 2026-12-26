@@ -830,7 +830,7 @@ def test_actual_asgi_runs_maintenance_before_ready_and_persists_receipt(peer, de
                 async def resume_startup():
                     p.q._recovery_phases=None
                     async def compose():
-                        await asyncio.sleep(.05)
+                        await asyncio.sleep(10.2)
                         p.q._recovery_phases=retained['bridge']
                     retained['compose']=asyncio.create_task(compose())
                 p.client.portal.call(resume_startup)

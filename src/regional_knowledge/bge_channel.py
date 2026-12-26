@@ -49,6 +49,7 @@ MAX_BOOTSTRAP_BYTES = 1536 * 1024
 SEND_QUEUE_FRAMES = 8
 RECONCILE_SECONDS = .25
 SEND_TIMEOUT_SECONDS = 5
+RECOVERY_OWNER_RESTORE_SECONDS = 30
 logger = logging.getLogger(__name__)
 
 
@@ -628,7 +629,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                             # receipt until that owner can authenticate/settle it.
                             logger.info(json.dumps({'event':'bge_recovery_owner_wait',
                                 'run_id':run_id,'connection_generation':generation}))
-                            async with asyncio.timeout(2*SEND_TIMEOUT_SECONDS):
+                            async with asyncio.timeout(RECOVERY_OWNER_RESTORE_SECONDS):
                                 while recovery_dispatch is None:
                                     await asyncio.sleep(RECONCILE_SECONDS)
                                     recovery_dispatch=getattr(queue,'_recovery_phases',None)
