@@ -153,7 +153,8 @@ def test_control_upload_keeps_progress_past_one_socket_timeout(monkeypatch,caplo
 
 
 @pytest.mark.asyncio
-async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes(monkeypatch):
+async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes(monkeypatch,caplog):
+    caplog.set_level('INFO')
     """All S3 entries and HTTPS transfer are synthetic; only source code runs."""
     import base64
     import hashlib
@@ -227,3 +228,6 @@ async def test_seed_large_journal_paginates_beyond_10000_and_uploads_exact_bytes
         sha256=sha(journal), url='https://storage.googleapis.com/checkpoint')
     _put_control(grant, journal)
     assert observed==dict(sha256=sha(journal),size=len(journal))
+    progress=[line for line in caplog.text.splitlines() if 'dataset_control_upload_progress' in line]
+    assert progress and 'bytes_total=' in progress[0]
+    assert 'storage.googleapis.com/checkpoint' not in caplog.text
