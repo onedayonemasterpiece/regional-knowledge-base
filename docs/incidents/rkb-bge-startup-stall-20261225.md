@@ -1414,3 +1414,28 @@ This does not add a scheduler, increase timeouts, change the Saved boundary, or 
 **Separate evidence:** the owner-reported manual notebook backup `RKB PG Checkpoints Backup 2026-12-26` is a distinct successful control experiment (four original files, source hashes and independent remote readback). It supports that Kaggle Dataset persistence works in the notebook path, but it does not prove the RKB MCP checkpoint owner ran or promoted a pointer. Dataset `rkb-pg-backup-20261226` version #4 remains reported Failed and is not conflated with the successful backup experiment.
 
 **Cross-links:** checkpoint/startup discussion remains in the existing Slack thread in `#rkb-notebook-startup` (root `1798196580.003919`); OOM/restart issue remains separate under incident `inc_5f4e10379e99c863e550f9d6`.
+
+
+### 18.17. Release-base reconciliation and current production identity — 2026-12-26 19:13 UTC
+
+This section supersedes time-sensitive branch/release statements in §18.16; the causal finding and the UNKNOWN about the private live owner config are unchanged.
+
+**Exact current source identities:**
+- Production MCP service: active, MainPID **191075**, **NRestarts=1**, Started 2026-12-26 19:03:06 UTC, WorkingDirectory /home/dev/.local/share/regional-knowledge-base/releases/d7b95b14da44498efb07268217ad591ab5388f26/source.
+- Production BGE controller: active, MainPID **1403**, **NRestarts=0**, Started 2026-12-26 18:01:29 UTC, WorkingDirectory /home/dev/.local/share/regional-knowledge-base/releases/9f879963396b2f069ecbda1695d3c42351283f26/source.
+- Kaggle kernel zigomaro/rkb-bge-m3-cpu: official CLI status RUNNING at the latest observation. This is provider state only, not checkpoint acceptance.
+- The deployed MCP SHA d7b95b14da44498efb07268217ad591ab5388f26 is an ancestor of current main 6baac843d78c26001c670147131c5e77495e1aac (main is one commit ahead, zero changed files in compare). Thus this source-owner gate is still present in deployed MCP and main.
+- The older controller SHA 9f879963396b2f069ecbda1695d3c42351283f26 is an ancestor of main by 65 commits. Current main includes other recent importer/recovery-dispatch/original-intake changes; kaggle_source_owners.py remains unchanged and still has the unsafe marker gate. This checkpoint fix changes only MCP owner composition and its regression test; it does not require updating or restarting the controller.
+
+**Fix candidate moved to the current main base:**
+- PR #973 exact head is now 4442154109dff63d6d5cdb4379b76d21c6568c46, one commit ahead of current main 6baac843d78c26001c670147131c5e77495e1aac and zero commits behind.
+- The previous CI run on the older PR head 277a425a879e5da55088a284b4a86804c98fe3fc passed Python 3.12 and 3.13, but that is not used as the release gate after main advanced.
+- New exact-head CI run 51995012816 is running Python 3.12 and 3.13. Actual-metadata and first-book launch-envelope workflows have succeeded for this head. Do not merge/deploy until the exact-head CI matrix succeeds.
+
+**Release safety / acceptance:**
+- Use the existing versioned release mechanism; do not edit the checkout's existing unrelated dirty server.py or test file and do not switch/clean the checkout.
+- Only MCP service needs the new module. Keep the active BGE controller and stable Kaggle run untouched unless a separate exact-source requirement proves otherwise.
+- Before a controlled MCP release restart, preserve a receipt for the active import/control state and verify that the existing accepted-write recovery path can resume. The new release must be pinned by exact SHA, PYTHONPATH/CWD, and process environment; health alone is not source identity.
+- After startup, read back the effective configured_source_service() owner composition for the active frozen Dataset target (without exposing private config contents): verify a Dataset-backed DatasetRecoveryStore and a live SourceDatasetCheckpoints owner, not S3 fallback.
+- Then watch an actual checkpoint cycle end-to-end: native archive receipt; three control-file upload outcomes; Dataset READY plus exact file list; exact archive/control readback; pointer promotion; terminal dataset_checkpoint_verified. Require the verified base sequence to exceed 66843 and the following frozen target to carry the promoted pin.
+- Production remains **NOT FIXED** until these runtime and persistence readbacks pass. The code merge/deployment by itself is not product acceptance.
