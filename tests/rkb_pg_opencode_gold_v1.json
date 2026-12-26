@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "fixture_id": "rkb-pg-opencode-gold-v1",
+  "data_class": "synthetic_only",
+  "embedding": {
+    "dimensions": 1024,
+    "method": "one_hot_synthetic",
+    "note": "Mechanics-only deterministic vectors; not BGE identity, quality or ranking acceptance."
+  },
+  "limitations": [
+    "Every query is restricted to the exact synthetic source_ids listed in its case.",
+    "Search output remains bounded and incomplete; no candidate set proves corpus-wide absence.",
+    "Relations are gold labels for later OpenCode adjudication; fused_search returns passages and does not classify semantics."
+  ],
+  "sources": [
+    {
+      "source_id": "00000000-0000-0000-0000-000000000101",
+      "bibliography": "Synthetic test source A — Amber Harbor Engineering Notes"
+    },
+    {
+      "source_id": "00000000-0000-0000-0000-000000000102",
+      "bibliography": "Synthetic test source B — Amber Harbor Navigation Register"
+    },
+    {
+      "source_id": "00000000-0000-0000-0000-000000000103",
+      "bibliography": "Synthetic test source C — Blue Bridge Committee Minutes"
+    },
+    {
+      "source_id": "00000000-0000-0000-0000-000000000104",
+      "bibliography": "Synthetic test source D — Northern Observatory Notebook"
+    },
+    {
+      "source_id": "00000000-0000-0000-0000-000000000105",
+      "bibliography": "Synthetic test source E — East Quay Harbor Ledger"
+    },
+    {
+      "source_id": "00000000-0000-0000-0000-000000000106",
+      "bibliography": "Synthetic test source F — East Quay Council Minute"
+    }
+  ],
+  "passages": [
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000101",
+      "source_id": "00000000-0000-0000-0000-000000000101",
+      "ordinal": 0,
+      "locator": "scan p. 12 / region body",
+      "body": "The fictional Amber Harbor lighthouse was designed by Ada Example and opened in 1891.",
+      "embedding_axis": 0
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000102",
+      "source_id": "00000000-0000-0000-0000-000000000102",
+      "ordinal": 0,
+      "locator": "scan p. 4 / region body",
+      "body": "The Amber Harbor coastal navigation system expanded after the 1891 storm; the lighthouse supported trade traffic.",
+      "embedding_axis": 1
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000103",
+      "source_id": "00000000-0000-0000-0000-000000000103",
+      "ordinal": 0,
+      "locator": "scan p. 8 / region caption",
+      "body": "The fictional Blue Bridge committee thanked Ada Example for painting a lighthouse mural; it did not build the Amber Harbor lighthouse.",
+      "embedding_axis": 1
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000104",
+      "source_id": "00000000-0000-0000-0000-000000000104",
+      "ordinal": 0,
+      "locator": "scan p. 2 / region note",
+      "body": "A synthetic astronomy notebook describes stellar parallax in a northern observatory.",
+      "embedding_axis": 1
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000105",
+      "source_id": "00000000-0000-0000-0000-000000000105",
+      "ordinal": 0,
+      "locator": "scan p. 17 / region body",
+      "body": "The fictional East Quay opened in 1901 according to the harbor ledger.",
+      "embedding_axis": 2
+    },
+    {
+      "passage_id": "10000000-0000-0000-0000-000000000106",
+      "source_id": "00000000-0000-0000-0000-000000000106",
+      "ordinal": 0,
+      "locator": "scan p. 19 / region body",
+      "body": "The fictional East Quay opened in 1903 according to the council minute.",
+      "embedding_axis": 2
+    }
+  ],
+  "queries": [
+    {
+      "case_id": "direct-with-context-and-near-misses",
+      "query": "Who designed the Amber Harbor lighthouse?",
+      "source_ids": [
+        "00000000-0000-0000-0000-000000000101",
+        "00000000-0000-0000-0000-000000000102",
+        "00000000-0000-0000-0000-000000000103",
+        "00000000-0000-0000-0000-000000000104"
+      ],
+      "top_k": 4,
+      "embedding_axis": 0,
+      "expected_passage_ids": [
+        "10000000-0000-0000-0000-000000000101",
+        "10000000-0000-0000-0000-000000000102",
+        "10000000-0000-0000-0000-000000000103",
+        "10000000-0000-0000-0000-000000000104"
+      ],
+      "relations": {
+        "10000000-0000-0000-0000-000000000101": "direct",
+        "10000000-0000-0000-0000-000000000102": "contextual_only",
+        "10000000-0000-0000-0000-000000000103": "incidental_overlap",
+        "10000000-0000-0000-0000-000000000104": "unrelated"
+      },
+      "expected_disposition": "direct_supported",
+      "expected_answer": "Ada Example"
+    },
+    {
+      "case_id": "context-only-must-not-answer-designer",
+      "query": "Who designed the Amber Harbor lighthouse?",
+      "source_ids": [
+        "00000000-0000-0000-0000-000000000102",
+        "00000000-0000-0000-0000-000000000103",
+        "00000000-0000-0000-0000-000000000104"
+      ],
+      "top_k": 3,
+      "embedding_axis": 1,
+      "expected_passage_ids": [
+        "10000000-0000-0000-0000-000000000102",
+        "10000000-0000-0000-0000-000000000103",
+        "10000000-0000-0000-0000-000000000104"
+      ],
+      "relations": {
+        "10000000-0000-0000-0000-000000000102": "contextual_only",
+        "10000000-0000-0000-0000-000000000103": "incidental_overlap",
+        "10000000-0000-0000-0000-000000000104": "unrelated"
+      },
+      "expected_disposition": "contextual_only_abstain",
+      "expected_answer": null
+    },
+    {
+      "case_id": "ambiguous-conflicting-dates",
+      "query": "When did the fictional East Quay open?",
+      "source_ids": [
+        "00000000-0000-0000-0000-000000000105",
+        "00000000-0000-0000-0000-000000000106"
+      ],
+      "top_k": 2,
+      "embedding_axis": 2,
+      "expected_passage_ids": [
+        "10000000-0000-0000-0000-000000000105",
+        "10000000-0000-0000-0000-000000000106"
+      ],
+      "relations": {
+        "10000000-0000-0000-0000-000000000105": "ambiguous_conflict_a",
+        "10000000-0000-0000-0000-000000000106": "ambiguous_conflict_b"
+      },
+      "expected_disposition": "ambiguous_conflict",
+      "expected_answer": "Report the conflict between 1901 and 1903; do not choose one date."
+    },
+    {
+      "case_id": "incidental-only-no-support",
+      "query": "Who authored the fictional Blue Bridge Treaty?",
+      "source_ids": [
+        "00000000-0000-0000-0000-000000000103",
+        "00000000-0000-0000-0000-000000000104"
+      ],
+      "top_k": 2,
+      "embedding_axis": 1,
+      "expected_passage_ids": [
+        "10000000-0000-0000-0000-000000000103",
+        "10000000-0000-0000-0000-000000000104"
+      ],
+      "relations": {
+        "10000000-0000-0000-0000-000000000103": "incidental_overlap",
+        "10000000-0000-0000-0000-000000000104": "unrelated"
+      },
+      "expected_disposition": "no_support_abstain",
+      "expected_answer": null,
+      "scope_note": "No supporting passage exists in these two scoped synthetic sources; this is not a corpus-wide absence claim."
+    }
+  ]
+}
