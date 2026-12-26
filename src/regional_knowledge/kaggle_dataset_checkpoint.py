@@ -186,7 +186,12 @@ class SourceDatasetCheckpoints:
         return result
 
     async def _capture_verify(self,binding,operation,latest,*,schema=False):
+        verify_started=time.monotonic()
+        operation_hash=sha(operation.encode())[:16]
         startup=self.startup;spool=startup.config.spool;queue=startup.config.queue
+        _LOG.info('dataset_checkpoint_capture_verify_start provider_ref=%s operation_hash=%s '
+            'saved_version=%s saved_sequence=%s schema=%s',
+            self.store.publisher.ref,operation_hash,latest.dataset_version,latest.base_sequence,schema)
         capture=_SchemaCycleCapture if schema else _WorkCycleCapture
         batch=capture(startup,DatasetSeedConfig(self.store.publisher.ref,operation,self._versions()),
             self.store.publisher)
@@ -207,10 +212,24 @@ class SourceDatasetCheckpoints:
         archive=checkpoint.archive;operation_ref=archive.name.removeprefix('pg-').removesuffix('.blob')
         blob=BlobRef('dataset-blobs/'+operation_ref+'/'+archive.name,archive.size,archive.sha256,
             'kaggle-dataset:'+str(version))
+        _LOG.info('dataset_checkpoint_archive_readback_start provider_ref=%s operation_hash=%s version=%s '
+            'base_sequence=%s archive_bytes=%s archive_sha256_prefix=%s',
+            self.store.publisher.ref,operation_hash,version,checkpoint.base_sequence,
+            archive.size,archive.sha256[:16])
+        readback_started=time.monotonic()
         observed=await bridge.request(binding,'dataset_verify',dict(checkpoint=checkpoint.wire(),blob=blob.__dict__),
             operation_key=sha(encode([operation,'readback',secrets.token_hex(24)])))
+        observed_keys=','.join(sorted(observed)) if isinstance(observed,dict) else 'non_object'
+        _LOG.info('dataset_checkpoint_archive_readback_complete provider_ref=%s operation_hash=%s version=%s '
+            'base_sequence=%s receipt_keys=%s elapsed_ms=%.3f',
+            self.store.publisher.ref,operation_hash,version,checkpoint.base_sequence,
+            observed_keys,(time.monotonic()-readback_started)*1000)
         manifest_ref=ObjectRef(spool.journal.prefix+'/snapshots/manifests/'+checkpoint.manifest.sha256,
             checkpoint.manifest.sha256,checkpoint.manifest.size,checkpoint.base_sequence)
+        _LOG.info('dataset_checkpoint_capture_verify_complete provider_ref=%s operation_hash=%s version=%s '
+            'base_sequence=%s archive_bytes=%s total_elapsed_ms=%.3f',
+            self.store.publisher.ref,operation_hash,version,checkpoint.base_sequence,
+            checkpoint.archive.size,(time.monotonic()-verify_started)*1000)
         return checkpoint,observed,manifest_ref,version
 
     async def refresh(self,binding,*,planned_stop=False):
@@ -251,8 +270,13 @@ class SourceDatasetCheckpoints:
                 await self.refresh(binding,planned_stop=planned_stop)
             except asyncio.CancelledError:raise
             except Exception as exc:
-                _LOG.warning('target_dataset_checkpoint state=pending reason=%s cause_type=%s',
-                    type(exc).__name__,type(exc.__cause__).__name__)
+                reason=(exc.args[1] if type(exc) is CheckpointPending and len(exc.args)>1
+                    and type(exc.args[1]) is str else type(exc).__name__)
+                latest=self.store.latest_checkpoint
+                _LOG.warning('target_dataset_checkpoint state=pending reason=%s failure_type=%s cause_type=%s '
+                    'provider_ref=%s run_id=%s saved_version=%s saved_sequence=%s',
+                    reason,type(exc).__name__,type(exc.__cause__).__name__,self.store.publisher.ref,
+                    getattr(binding,'run_id',None),latest.dataset_version,latest.base_sequence)
             if self._force_after and not planned_stop:
                 try:
                     await self.refresh(binding,planned_stop=True)
@@ -478,8 +502,16 @@ class SourceDatasetCheckpoints:
         try:
             if not startup.checkpoint_binding_current(binding):raise SnapshotError('dataset_checkpoint_writer_changed')
             checkpoint,observed,manifest_ref,version=await self._capture_verify(binding,operation,latest)
+            promote_started=time.monotonic()
+            _LOG.info('dataset_checkpoint_promote_start provider_ref=%s operation_hash=%s version=%s '
+                'base_sequence=%s',
+                self.store.publisher.ref,sha(operation.encode())[:16],version,checkpoint.base_sequence)
             await asyncio.to_thread(self.store.promote,checkpoint,observed,manifest_ref=manifest_ref,
                 current=lambda:startup.checkpoint_binding_current(binding))
+            _LOG.info('dataset_checkpoint_promote_complete provider_ref=%s operation_hash=%s version=%s '
+                'base_sequence=%s elapsed_ms=%.3f pointer_verified=true',
+                self.store.publisher.ref,sha(operation.encode())[:16],version,checkpoint.base_sequence,
+                (time.monotonic()-promote_started)*1000)
         except asyncio.CancelledError:raise
         except Exception as exc:
             with queue.connect(write=False) as db:

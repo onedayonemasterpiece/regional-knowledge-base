@@ -10,6 +10,7 @@ import base64
 import http.client
 import json
 import logging
+import time
 from urllib.parse import urlsplit
 
 from .kaggle_dataset_publisher import KaggleDatasetPublisher, DatasetPublicationError, DatasetUpload
@@ -38,6 +39,7 @@ class DatasetSeedConfig:
 
 
 def _put_control(grant, data):
+    started=time.monotonic()
     if (len(data), sha(data)) != (grant.size, grant.sha256):
         raise DatasetPublicationError('dataset_control_upload_bytes_changed')
     parsed = urlsplit(grant.url)
@@ -50,8 +52,11 @@ def _put_control(grant, data):
             headers={'Content-Length':str(len(data)), 'Content-Type':'application/octet-stream'})
         response = connection.getresponse()
         if response.status not in (200, 201, 204):
-            _LOG.warning('dataset_control_upload state=failed bytes=%s http_status=%s',len(data),response.status)
+            _LOG.warning('dataset_control_upload state=failed name=%s bytes=%s http_status=%s',
+                getattr(grant,'name','control'),len(data),response.status)
             raise DatasetPublicationError('dataset_control_upload_pending')
+        _LOG.info('dataset_control_upload_complete name=%s bytes=%s sha256_prefix=%s http_status=%s elapsed_ms=%.3f',
+            getattr(grant,'name','control'),len(data),grant.sha256[:16],response.status,(time.monotonic()-started)*1000)
     except (OSError, http.client.HTTPException) as exc:
         _LOG.warning('dataset_control_upload state=failed bytes=%s error_type=%s',len(data),type(exc).__name__)
         raise DatasetPublicationError('dataset_control_upload_pending') from None
@@ -135,6 +140,8 @@ class SourceDatasetSeed:
         return data
 
     async def capture_once(self, binding):
+        operation_hash=sha(self.config.operation_key.encode())[:16]
+        _LOG.info('dataset_seed_start provider_ref=%s operation_hash=%s',self.config.provider_ref,operation_hash)
         with self.queue.connect(write=False) as db:
             row = db.execute('SELECT * FROM rkb_dataset_seed WHERE operation_key=?', (self.config.operation_key,)).fetchone()
         if row['state'] == 'published':
@@ -167,7 +174,14 @@ class SourceDatasetSeed:
                     if await self.startup.config.spool.journal.head()!=proof.head:
                         raise SnapshotError('dataset_seed_capture_prefix_changed')
                     control = self._control(physical,proof)
+                capture_started=time.monotonic()
+                _LOG.info('dataset_seed_native_capture_start provider_ref=%s operation_hash=%s base_sequence=%s',
+                    self.config.provider_ref,operation_hash,proof.applied_sequence)
                 descriptor = await self._capture(physical,bridge,binding,proof.applied_sequence)
+                _LOG.info('dataset_seed_native_capture_complete provider_ref=%s operation_hash=%s base_sequence=%s '
+                    'archive_bytes=%s archive_sha256_prefix=%s elapsed_ms=%.3f',
+                    self.config.provider_ref,operation_hash,proof.applied_sequence,descriptor['blob']['size'],
+                    descriptor['blob']['sha256'][:16],(time.monotonic()-capture_started)*1000)
                 if (descriptor['database_generation'] != proof.database_generation
                         or descriptor['writer_generation'] != self.startup.config.writer_generation
                         or descriptor['applied_sequence'] != proof.applied_sequence
@@ -193,8 +207,11 @@ class SourceDatasetSeed:
                     async with self.startup.config.writer_owner(self.startup.config.writer_generation):
                         if not self.binding_current(binding):
                             raise DatasetPublicationError('dataset_capture_writer_changed')
+                        reserve_started=time.monotonic()
                         grant=await asyncio.to_thread(lambda:self.publisher.reserve(
                             name=name,size=len(data),sha256=sha(data),now=self.tickets.clock()))
+                        _LOG.info('dataset_control_upload_ticket_issued name=%s bytes=%s sha256_prefix=%s elapsed_ms=%.3f',
+                            name,len(data),grant.sha256[:16],(time.monotonic()-reserve_started)*1000)
                         if not self.binding_current(binding):
                             raise DatasetPublicationError('dataset_capture_writer_changed')
                     await asyncio.to_thread(_put_control, grant, data)
@@ -207,6 +224,10 @@ class SourceDatasetSeed:
                     db.execute("UPDATE rkb_dataset_seed SET state='publishing',package_json=? WHERE operation_key=?",
                         (json.dumps(package, separators=(',', ':')), self.config.operation_key))
                 # Intent is committed before the create/version effect.
+                _LOG.info('dataset_seed_publication_intent_persisted provider_ref=%s operation_hash=%s '
+                    'previous_version=%s expected_version=%s base_sequence=%s file_count=%s total_bytes=%s',
+                    self.config.provider_ref,operation_hash,previous,1 if previous is None else previous+1,
+                    proof.applied_sequence,len(files),sum(f.size for f in files))
                 version = await asyncio.to_thread(self.publisher.finalize,
                     files=tuple(files), operation=self.config.operation_key, previous_version=previous)
                 return self._published(version, package)
@@ -225,6 +246,9 @@ class SourceDatasetSeed:
         with self.queue.connect() as db:
             db.execute("UPDATE rkb_dataset_seed SET state='published',version=? WHERE operation_key=?",
                 (version, self.config.operation_key))
-        _LOG.info('dataset_seed_published provider_ref=%s version=%s base_sequence=%s manifest_sha256=%s native_restore_pending=true',
-            self.config.provider_ref, version, package['base_sequence'], package['manifest_sha256'])
+        _LOG.info('dataset_seed_published provider_ref=%s operation_hash=%s version=%s base_sequence=%s '
+            'manifest_sha256_prefix=%s file_count=%s total_bytes=%s native_restore_pending=true',
+            self.config.provider_ref,sha(self.config.operation_key.encode())[:16],version,
+            package['base_sequence'],package['manifest_sha256'][:16],len(package['files']),
+            sum(item['size'] for item in package['files']))
         return version

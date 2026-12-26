@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import logging
+import time
 
 from .kaggle_pg_snapshot_native import BlobRef, SnapshotError, sha
 from .native_snapshot_transfer import SnapshotTicket, SnapshotTransferError
 
-LOG=logging.getLogger(__name__)
+_LOG=logging.getLogger(__name__)
+LOG=_LOG
 
 # Only exact literals from the snapshot and transfer error types are classified.
 # Never log exception text, arguments or substrings of a message.
@@ -60,6 +62,7 @@ class _Operation:
     upload: object = None
     upload_result: object = None
     upload_task: object = None
+    upload_started: float = None
     failure_logged: bool = False
 
 
@@ -140,17 +143,36 @@ class SnapshotIo:
         if operation.upload_task is not None:return dict(status='started')
         if operation.upload is None:raise SnapshotError('snapshot_io_upload_not_prepared')
         path,size,digest=operation.upload
+        ticket_started=time.monotonic()
         ticket=SnapshotTicket.from_wire(await self.tickets.upload_ticket(size=size,sha256=digest))
         if (ticket.size,ticket.sha256)!=(size,digest):raise SnapshotError('snapshot_io_upload_bytes_changed')
+        run_id=getattr(binding,'run_id','unknown')
+        generation=getattr(binding,'connection_generation','unknown')
+        _LOG.info('snapshot_io_upload_ticket_issued run_id=%s generation=%s handle=%s bytes=%s ticket_elapsed_ms=%.3f',
+            run_id,generation,handle[:16],size,(time.monotonic()-ticket_started)*1000)
         async def transfer():
+            started=time.monotonic()
             try:
                 await self._current(operation)
                 etag=await self.transfer.upload(ticket,path,operation_key=operation_key)
                 await self._current(operation)
                 operation.upload_result.set_result(BlobRef(ticket.key,size,digest,etag))
+                _LOG.info('snapshot_io_upload_complete run_id=%s generation=%s handle=%s bytes=%s '
+                    'elapsed_ms=%.3f upload_receipt_verified=true',
+                    run_id,generation,handle[:16],size,(time.monotonic()-started)*1000)
             except BaseException as error:
                 if not operation.upload_result.done():operation.upload_result.set_exception(error)
+                literal=(error.args[0] if type(error) in (SnapshotError,SnapshotTransferError)
+                    and len(error.args)==1 and type(error.args[0]) is str else None)
+                code=_SNAPSHOT_FAILURE_CODES.get(literal,'unclassified')
+                _LOG.warning('snapshot_io_upload_failed run_id=%s generation=%s handle=%s bytes=%s '
+                    'failure_code=%s error_type=%s elapsed_ms=%.3f',
+                    run_id,generation,handle[:16],size,code,type(error).__name__,
+                    (time.monotonic()-started)*1000)
+        operation.upload_started=time.monotonic()
         operation.upload_task=asyncio.create_task(transfer())
+        _LOG.info('snapshot_io_upload_started run_id=%s generation=%s handle=%s bytes=%s ticket_remaining_seconds=%.3f',
+            run_id,generation,handle[:16],size,max(0,ticket.expires_at-time.time()))
         return dict(status='started')
 
     async def aclose(self):

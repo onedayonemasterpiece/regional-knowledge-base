@@ -194,6 +194,8 @@ class RecoveryPhaseDispatch:
         if phase in ('capture','dataset_verify','original_pages') and isinstance(value,dict) and value.get('status')=='pending':
             handle=value.get('handle')
             if not isinstance(handle,str):raise SnapshotError('snapshot_io_receipt_invalid')
+            started=time.monotonic();last_status=None;polls=0
+            operation_hash=sha(operation_key.encode())[:16]
             async with asyncio.timeout(self.timeout):
                 while True:
                     if page_read is None and not self.current(binding):
@@ -202,12 +204,31 @@ class RecoveryPhaseDispatch:
                     status=(await page_read(arguments,handle) if page_read is not None else
                         self._completed_status(binding,handle) or await self.request(binding,'snapshot_status',dict(handle=handle),
                             operation_key=sha(encode([operation_key,'status',uuid.uuid4().hex]))))
-                    if status.get('status')=='complete':return status['value']
-                    if page_read is None and status.get('status')=='upload_required':
+                    polls+=1
+                    state=status.get('status') if isinstance(status,dict) else 'invalid'
+                    if state!=last_status:
+                        _LOG.info('recovery_io_status run_id=%s generation=%s phase=%s operation_hash=%s handle=%s '
+                            'status=%s polls=%s elapsed_ms=%.3f',
+                            self.identity[0],getattr(binding,'connection_generation',None),phase,
+                            operation_hash,handle[:16],state,polls,(time.monotonic()-started)*1000)
+                        last_status=state
+                    if state=='complete':
+                        _LOG.info('recovery_io_complete run_id=%s phase=%s operation_hash=%s handle=%s polls=%s elapsed_ms=%.3f',
+                            self.identity[0],phase,operation_hash,handle[:16],polls,(time.monotonic()-started)*1000)
+                        return status['value']
+                    if page_read is None and state=='upload_required':
+                        upload_started=time.monotonic()
+                        _LOG.info('recovery_io_upload_request run_id=%s phase=%s operation_hash=%s handle=%s',
+                            self.identity[0],phase,operation_hash,handle[:16])
                         upload=await self.request(binding,'capture_upload',dict(handle=handle),
                             operation_key=operation_key+':upload')
+                        _LOG.info('recovery_io_upload_ack run_id=%s phase=%s operation_hash=%s handle=%s '
+                            'status=%s elapsed_ms=%.3f',
+                            self.identity[0],phase,operation_hash,handle[:16],
+                            upload.get('status') if isinstance(upload,dict) else 'invalid',
+                            (time.monotonic()-upload_started)*1000)
                         if upload!={'status':'started'}:raise SnapshotError('snapshot_io_upload_pending')
-                    elif status.get('status')!='pending':raise SnapshotError('snapshot_io_pending_reconciliation')
+                    elif state!='pending':raise SnapshotError('snapshot_io_pending_reconciliation')
                     await asyncio.sleep(0 if page_read is not None else 2)
         return value
 

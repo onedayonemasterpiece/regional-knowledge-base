@@ -18,8 +18,12 @@ import re
 import os
 from pathlib import Path
 import shlex
+import time
 
 from .native_snapshot_transfer import origin, MAX_SNAPSHOT_BYTES
+
+
+_LOG=logging.getLogger(__name__)
 
 
 class DatasetPublicationError(RuntimeError):
@@ -244,25 +248,45 @@ class KaggleDatasetPublisher:
             if response is not None:response.close()
 
     def reconcile(self, *, files, operation, expected_version):
+        started=time.monotonic()
+        operation_hash=hashlib.sha256(operation.encode()).hexdigest()[:16]
         description = self._description(files, operation)
         current = self.observe()
         if current is None:
+            _LOG.info('dataset_publication_reconcile provider_ref=%s operation_hash=%s expected_version=%s '
+                'result=not_published stage=observe elapsed_ms=%.3f',
+                self.ref,operation_hash,expected_version,(time.monotonic()-started)*1000)
             return False
         historical = current != expected_version
         if historical:
             if self.published_version(operation=operation) != expected_version:
+                _LOG.info('dataset_publication_reconcile provider_ref=%s operation_hash=%s expected_version=%s '
+                    'current_version=%s result=not_in_ready_history elapsed_ms=%.3f',
+                    self.ref,operation_hash,expected_version,current,(time.monotonic()-started)*1000)
                 return False
+            ready_status='history_ready'
         else:
             from kagglesdk.datasets.types.dataset_api_service import ApiGetDatasetMetadataRequest
             request = ApiGetDatasetMetadataRequest()
             request.owner_slug, request.dataset_slug = self.owner, self.slug
             with self._provider_boundary(), self.api.build_kaggle_client() as client:
                 response = client.datasets.dataset_api_client.get_dataset_metadata(request)
-            if _field(_field(response, 'info'), 'description') != description:return False
+            if _field(_field(response, 'info'), 'description') != description:
+                _LOG.info('dataset_publication_reconcile provider_ref=%s operation_hash=%s expected_version=%s '
+                    'result=description_mismatch elapsed_ms=%.3f',
+                    self.ref,operation_hash,expected_version,(time.monotonic()-started)*1000)
+                return False
             with self._provider_boundary():
-                if self.api.dataset_status(self.ref) != 'ready':return False
+                ready_status=self.api.dataset_status(self.ref)
+            if ready_status != 'ready':
+                _LOG.info('dataset_publication_reconcile provider_ref=%s operation_hash=%s expected_version=%s '
+                    'provider_status=%s result=not_ready elapsed_ms=%.3f',
+                    self.ref,operation_hash,expected_version,ready_status,(time.monotonic()-started)*1000)
+                return False
         observed, cursor, seen = [], None, set()
+        pages=0
         for _ in range(10):
+            pages+=1
             with self._provider_boundary():
                 response = self.api.dataset_list_files(f'{self.ref}/{expected_version}', page_token=cursor, page_size=100)
             if _field(response, 'error_message'):
@@ -278,10 +302,19 @@ class KaggleDatasetPublisher:
             seen.add(cursor)
         else:
             raise DatasetPublicationError('dataset_file_listing_unbounded')
-        return (sorted(observed) == sorted((f.name, f.size, f.description if historical else None) for f in files)
-                and (historical or self.observe() == expected_version))
+        files_match=sorted(observed) == sorted((f.name, f.size, f.description if historical else None) for f in files)
+        version_current=historical or self.observe() == expected_version
+        result=files_match and version_current
+        _LOG.info('dataset_publication_reconcile provider_ref=%s operation_hash=%s expected_version=%s '
+            'current_version=%s provider_status=%s pages=%s observed_files=%s expected_files=%s '
+            'file_metadata_match=%s version_current=%s result=%s elapsed_ms=%.3f',
+            self.ref,operation_hash,expected_version,current,ready_status,pages,len(observed),len(files),
+            files_match,version_current,result,(time.monotonic()-started)*1000)
+        return result
 
     def finalize(self, *, files, operation, previous_version, delete_old_versions=False):
+        started=time.monotonic()
+        operation_hash=hashlib.sha256(operation.encode()).hexdigest()[:16]
         from kagglesdk.datasets.types.dataset_api_service import (
             ApiCreateDatasetRequest, ApiCreateDatasetVersionRequest,
             ApiCreateDatasetVersionRequestBody, ApiDatasetNewFile)
@@ -293,18 +326,33 @@ class KaggleDatasetPublisher:
         if previous_version is not None and (type(previous_version) is not int or previous_version < 1):
             raise DatasetPublicationError('dataset_previous_version_invalid')
         expected = 1 if previous_version is None else previous_version + 1
+        _LOG.info('dataset_publication_start provider_ref=%s operation_hash=%s previous_version=%s '
+            'expected_version=%s file_count=%s total_bytes=%s',
+            self.ref,operation_hash,previous_version,expected,len(files),sum(f.size for f in files))
         if self.reconcile(files=files, operation=operation, expected_version=expected):
+            _LOG.info('dataset_publication_complete provider_ref=%s operation_hash=%s version=%s '
+                'source=existing_verified_version elapsed_ms=%.3f',
+                self.ref,operation_hash,expected,(time.monotonic()-started)*1000)
             return expected
         if self.observe() != previous_version:
             known = self.published_version(operation=operation)
             if known is not None and self.reconcile(files=files, operation=operation, expected_version=known):
+                _LOG.info('dataset_publication_complete provider_ref=%s operation_hash=%s version=%s '
+                    'source=ready_history elapsed_ms=%.3f',
+                    self.ref,operation_hash,known,(time.monotonic()-started)*1000)
                 return known
+            _LOG.warning('dataset_publication_blocked provider_ref=%s operation_hash=%s stage=predecessor '
+                'expected_previous=%s elapsed_ms=%.3f',
+                self.ref,operation_hash,previous_version,(time.monotonic()-started)*1000)
             raise DatasetPublicationError('dataset_publication_predecessor_changed')
         uploaded = []
         for file in files:
             item = ApiDatasetNewFile()
             item.token, item.description = file.token, file.description
             uploaded.append(item)
+        _LOG.info('dataset_publication_submit provider_ref=%s operation_hash=%s version=%s '
+            'file_count=%s total_bytes=%s delete_old_versions=%s',
+            self.ref,operation_hash,expected,len(files),sum(f.size for f in files),delete_old_versions)
         try:
             with self._provider_boundary(), self.api.build_kaggle_client() as client:
                 if previous_version is None:
@@ -320,13 +368,24 @@ class KaggleDatasetPublisher:
                     request = ApiCreateDatasetVersionRequest()
                     request.owner_slug, request.dataset_slug, request.body = self.owner, self.slug, body
                     client.datasets.dataset_api_client.create_dataset_version(request)
+            _LOG.info('dataset_publication_request_ack provider_ref=%s operation_hash=%s version=%s elapsed_ms=%.3f',
+                self.ref,operation_hash,expected,(time.monotonic()-started)*1000)
         except Exception as error:
             # Read back even after a lost provider response; never resubmit here.
-            logging.getLogger(__name__).warning('dataset_publication_response state=unknown error_type=%s',
-                type(error).__name__)
+            _LOG.warning('dataset_publication_response state=unknown provider_ref=%s operation_hash=%s '
+                'expected_version=%s error_type=%s elapsed_ms=%.3f',
+                self.ref,operation_hash,expected,type(error).__name__,(time.monotonic()-started)*1000)
         if self.reconcile(files=files, operation=operation, expected_version=expected):
+            _LOG.info('dataset_publication_complete provider_ref=%s operation_hash=%s version=%s '
+                'source=provider_ready_exact_files elapsed_ms=%.3f',
+                self.ref,operation_hash,expected,(time.monotonic()-started)*1000)
             return expected
         known = self.published_version(operation=operation)
         if known is not None and self.reconcile(files=files, operation=operation, expected_version=known):
+            _LOG.info('dataset_publication_complete provider_ref=%s operation_hash=%s version=%s '
+                'source=ready_history elapsed_ms=%.3f',
+                self.ref,operation_hash,known,(time.monotonic()-started)*1000)
             return known
+        _LOG.warning('dataset_publication_pending provider_ref=%s operation_hash=%s expected_version=%s elapsed_ms=%.3f',
+            self.ref,operation_hash,expected,(time.monotonic()-started)*1000)
         raise DatasetPublicationError('dataset_publication_pending_readback')
