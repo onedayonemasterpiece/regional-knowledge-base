@@ -43,8 +43,9 @@ def _put_control(grant, data):
     if (len(data), sha(data)) != (grant.size, grant.sha256):
         raise DatasetPublicationError('dataset_control_upload_bytes_changed')
     digest_prefix=grant.sha256[:16]
+    name=getattr(grant,'name','control')
     _LOG.info('dataset_control_upload_start name=%s bytes=%s sha256_prefix=%s',
-        grant.name,len(data),digest_prefix)
+        name,len(data),digest_prefix)
     parsed = urlsplit(grant.url)
     connection = http.client.HTTPSConnection(parsed.hostname, timeout=30)
     status=None
@@ -59,15 +60,15 @@ def _put_control(grant, data):
         if status not in (200, 201, 204):
             _LOG.warning('dataset_control_upload_failed name=%s bytes=%s sha256_prefix=%s '
                 'http_status=%s elapsed_ms=%.3f',
-                grant.name,len(data),digest_prefix,status,(time.monotonic()-started)*1000)
+                name,len(data),digest_prefix,status,(time.monotonic()-started)*1000)
             raise DatasetPublicationError('dataset_control_upload_pending')
         _LOG.info('dataset_control_upload_complete name=%s bytes=%s sha256_prefix=%s '
             'http_status=%s elapsed_ms=%.3f',
-            grant.name,len(data),digest_prefix,status,(time.monotonic()-started)*1000)
+            name,len(data),digest_prefix,status,(time.monotonic()-started)*1000)
     except (OSError, http.client.HTTPException) as exc:
         _LOG.warning('dataset_control_upload_failed name=%s bytes=%s sha256_prefix=%s '
             'error_type=%s http_status=%s elapsed_ms=%.3f',
-            grant.name,len(data),digest_prefix,type(exc).__name__,status,
+            name,len(data),digest_prefix,type(exc).__name__,status,
             (time.monotonic()-started)*1000)
         raise DatasetPublicationError('dataset_control_upload_pending') from None
     finally:
