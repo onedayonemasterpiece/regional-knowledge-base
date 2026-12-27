@@ -1,0 +1,385 @@
+# Incident: PG Dataset checkpoint coupled to the oversized recovery journal
+
+**Date opened:** 2026-12-27  
+**Status:** OPEN — production data durability at risk until a new PG checkpoint is verified.  
+**Severity:** SEV2 working classification; revisit against actual recovery-point exposure.  
+**Canonical incident timeline:** `inc_03be1a0ac1836f94e28e6aac` (RKB PG checkpoint / native restore incident).  
+**Related, not the owner:** `inc_1f6a2a96d6532556259f36a1` (Launcher mass-import outage).  
+**Do not confuse with:** `inc_5f4e10379e99c863e550f9d6` (MCP OOM) or `inc_459f4e2ee5f46335428fb9dd` (old writer-generation incident).
+
+## 1. Owner objective and incident impact
+
+Preserve the currently recovered live PostgreSQL state in the existing Kaggle checkpoint Dataset without making that PG snapshot depend on re-exporting and uploading the entire historical recovery journal. The immediate concern is not a theoretical scale limit: the current Dataset contains a 1,769,038,278-byte `journal-control.json` (~1.65 GiB), while the PG archive is 8,666,624,000 bytes (~8.07 GiB). The working target is 1,000+ books, so historical recovery state must not grow into a monolithic JSON that blocks the ordinary PG checkpoint path.
+
+The user's design proposal is the working direction:
+- retain the full append-only recovery history in the existing DevCoveer SQLite as the local journal;
+- optionally archive that SQLite periodically to a separate Kaggle Dataset, independently of PG checkpoints;
+- make the operational PG checkpoint Dataset self-contained for its PG snapshot and include only a compact recovery anchor/tail not already represented by that exact PG snapshot;
+- a failure to archive the full journal must not block saving a valid PG snapshot.
+
+No new service, queue, database server or infrastructure is intended.
+
+## 2. Confirmed production observations (read-only, 2026-12-27 09:42–09:43 UTC)
+
+- `regional-knowledge-base.service` active/running, MainPID 3663, started 09:02:26 UTC.
+- `regional-knowledge-bge-controller.service` active/running, MainPID 1391, started 09:00:52 UTC.
+- Official Kaggle CLI: `zigomaro/rkb-bge-m3-cpu` reports `KernelWorkerStatus.RUNNING`.
+- API logs show recovery run `6243deb7-a0d0-4940-86cf-e15f5ef0f347`, connection generation 1, with `recovery_phase=apply` dispatch/receipt/settled events through at least 09:43:17 UTC. Individual phase receipts with `status=accepted` are NOT proof by themselves of a PostgreSQL commit, completed `finish`, verified initialized database, or Dataset Saved.
+- Official Kaggle CLI lists current `zigomaro/rkb-pg-checkpoints` files:
+  - `base-manifest.json`: 2,769 bytes;
+  - `journal-control.json`: 1,769,038,278 bytes (file date 2026-12-25 04:27:48 UTC);
+  - PG archive `pg-f804c16bc7bf6e73e969117f6a64d00fc5e342f502ad704af49d1a3cf20ff3dd.blob`: 8,666,624,000 bytes (file date 2026-12-25 04:29:23 UTC);
+  - `source-control.json`: 17,798 bytes.
+- This proves the visible Dataset still has the large journal artifact; the listing does not prove a new Dataset checkpoint or Saved pointer since then.
+- No service was restarted/stopped; no notebook was started/cancelled; no Dataset was mutated; no PostgreSQL data or recovery rows were changed during this inspection.
+
+## 3. Confirmed implementation coupling
+
+Read the incident/runbook first, then inspected the exact worktree source.
+
+1. `_WorkCycleCapture._journal_control()` calls `DatasetRecoveryStore.prepare_control()` (the current working tree's uncommitted streaming change) to export the local recovery store.
+2. `SourceDatasetSeed.capture_once()` creates and uploads the PG archive, then creates all three control files: `base-manifest.json`, `source-control.json`, and `journal-control.json`. The control files are uploaded from DevCoveer directly to Kaggle storage using scoped grants. The PG archive is uploaded directly by the native Kaggle worker. The journal is NOT relayed through the notebook; it is an independent DevCoveer → Kaggle storage upload, but the version publication is coupled to it.
+3. `_capture_verify()` builds `DatasetCheckpoint` from the exact published package and currently requires `files['journal-control.json']`.
+4. `DatasetCheckpoint` has a mandatory `journal: DatasetFile` field.
+5. `DatasetRecoveryStore.__init__()` on a fresh control host downloads and imports the complete journal. Its current v1 reader calls `json.loads(journal_bytes)`, decodes every base64 object, and builds an in-memory object map before inserting into local SQLite.
+6. `KaggleDatasetPublisher.read_control()` materializes the full downloaded control file in `BytesIO`; `DatasetRecoveryStore.promote()` also reads the full journal again.
+7. Current `prepare_control()` writes the full v1 JSON to a disk-backed temporary stream, so it bounds the export writer's RAM but does NOT bound historical journal size, remove the upload, or fix full-file reads/import/promotion.
+
+This is why the PG checkpoint currently requires the large journal. It is not a notebook transport requirement; it is an application-level Dataset package / restore-contract requirement.
+
+## 4. Exact PG boundary already available
+
+The current checkpoint capture requires an exact drained prefix before native capture:
+- `accepted_sequence == applied_sequence == _source_covered_sequence`;
+- `proof.current()` and no pending/unknown operations for the captured prefix;
+- the actual RecoveryJournal head must still equal the proof's head inside the short prefix guard.
+
+The physical PG archive records the database generation, writer generation, `applied_sequence`, immutable applied-prefix fingerprint, and a `journal_head` reference in its base manifest. PostgreSQL `rkb_v4.applied_ops` stores immutable command bytes/hash, sequence, accepted-manifest SHA, database/writer generation, status, outcome bytes/hash and handler hash. The insert is in the same PG transaction as the domain mutation and applied cursor update. The table is protected against UPDATE/DELETE. Do NOT delete or weaken this PG ledger.
+
+The safe rule remains: `APPLIED` in the live PG is not `SAVED`. The recoverable boundary advances only after the exact PG archive and its metadata are published, read back and verified, and the local checkpoint pointer is promoted. Do not prune/reclaim the tail on APPLIED alone.
+
+## 5. Working architecture decision (not yet implemented)
+
+Separate three responsibilities:
+
+### A. Canonical PG checkpoint Dataset — operational recovery
+Publish the PG archive, base manifest, compact source-control state, and a bounded recovery delta/anchor only. The delta must contain accepted commands beyond the archived PG prefix, pending/unknown outcomes, and any authority/control metadata that cannot be reconstructed from the PG snapshot. It must not repeat all historical commands/outcomes already represented in that exact PG archive.
+
+The checkpoint anchor is exact, not time-based: database generation, writer generation, `applied_seq=N`, applied-prefix hash, and the manifest's accepted journal-head reference. A candidate restore must verify that the PG archive's `applied_ops` reaches the same N and fingerprint before using the tail.
+
+### B. Full history — independent local journal
+Keep the full append-only history in the existing DevCoveer SQLite. It is not a prerequisite for publishing a PG checkpoint. If an independent cold copy is required, periodically create a transaction-consistent SQLite backup (or immutable segments + manifest) and publish it to a separate Kaggle Dataset. That archive has its own identity, hash, version and retention; failure to publish it must not block a PG checkpoint. Do not add a new service or data store.
+
+### C. Restore semantics
+A fresh control host must be able to reconstruct the recovery authority from the verified PG base plus compact tail. The current RecoveryJournal verifies accepted membership using immutable manifest/segment objects and accepted sequence/manifest indexes; these are not automatically identical to `applied_ops`. Therefore it is NOT safe simply to omit `journal-control.json` or to export only `covered_version IS NULL` records without a new, explicit base-anchor protocol. The new protocol must either:
+- prove and bootstrap a new accepted-history anchor from the immutable PG prefix plus the manifest's exact journal-head reference, then resume the tail after N; or
+- retain the minimum exact acceptance evidence needed for that base, while storing historical segments in the independent cold archive.
+
+Preserve a v1 reader for old Dataset versions. New candidate versions use a versioned v2 manifest + compact SQLite/binary tail or bounded framed segments. The full journal archive remains independent.
+
+## 6. Immediate emergency strategy
+
+1. Preserve the current live run `6243deb7-...` and its writer ownership. Do not restart, cancel, rotate, or spawn another notebook while exact phase state and unknown outcomes remain unreconciled.
+2. Reconcile the current run's phase ledger until explicit `finish` and fresh `verify_initialized` evidence; record the exact PG database generation, writer generation, `applied_seq`, accepted sequence, prefix hash, and pending/unknown counts. Do not infer this from API ACKs or Kaggle `RUNNING`.
+3. Secure a candidate PG checkpoint using the existing ownership/tickets and an explicit, reviewed path that omits the full historical journal while preserving the exact required anchor/tail. No manual delete/overwrite of the current Dataset and no bypass of writer fencing/readback.
+4. Publish as a candidate/new version, then independently read back and hash the exact PG archive + manifest + source-control + tail. Restore it in an isolated fresh control context and verify the PG identity, exact cursor/prefix, journal anchor/tail continuity, and no duplicate application.
+5. Promote the recovery pointer only after that restore/readback proof. Keep the prior v1 Dataset version and original local SQLite untouched for rollback.
+6. Only after the PG checkpoint is safely Saved, implement independent periodic cold journal archival and v2 compaction. Run a scale drill with thousands of books and test publication/read/import/promote memory bounds.
+
+## 7. Unknowns / blockers to resolve before a production mutation
+
+- Current exact recovery run state and completion receipts beyond the last observed apply phase.
+- Current live PostgreSQL `database_generation`, `writer_generation`, `applied_seq`, accepted head, and counts of accepted-but-not-applied / pending / unknown operations.
+- Exact reconstruction protocol for RecoveryJournal acceptance manifests, segments, accepted-sequence locators and operation outcomes from a PG base anchor.
+- Kaggle versioning semantics for retaining unchanged old files without re-upload, and whether such retention can safely support a candidate checkpoint (must be tested/verified; never assumed).
+- A verified route to build a PG Dataset version without a full historical journal upload, while keeping existing Dataset pointer and v1 restore path unchanged until candidate validation.
+
+## 8. Worktree preservation and iteration rule
+
+Current investigation worktree: `/home/dev/projects/rkb-native-cause-stack-safe-wt`  
+Branch: `chatgpt/fix-dataset-checkpoint-oom-20261227`  
+HEAD: `648e0cc4e32b6cb20606b6a13aa144fad338c9e3`  
+Tracked workspace digest at inspection: `981c45835165513e5bfa83cd49c6ffb9b683bcd96c655bdc78dd596a1eec9f6f`  
+Pre-existing uncommitted edits: `dataset_recovery_store.py`, `kaggle_dataset_checkpoint.py`, `tests/test_kaggle_dataset_checkpoint.py`; pre-existing untracked probes: `tmp_recovery_job_probe.py`, `tmp_recovery_job_results.py`, `tmp_snapshot_phase_probe.py`. Preserve them; do not reset, clean, stash or overwrite blindly.
+
+For every further incident-work iteration:
+1. Read this file and compare it with current production receipts before doing work.
+2. Make one bounded read-only or explicitly scoped action.
+3. Append the new evidence / decision / UNKNOWN to the canonical incident timeline `inc_03be1a0ac1836f94e28e6aac` and update this file before moving to the next step.
+4. Never claim an operation is durable from a lost reply, `accepted` ACK, provider `RUNNING`, or a local test alone.
+5. No production data cleanup/compaction or checkpoint pointer promotion without exact readback and restore proof.
+
+## 9. Follow-up findings — 2026-12-27 09:48 UTC
+
+- `ControlSpool` is backed by the existing DevCoveer BgeQueue SQLite and retains exact operation intent, predecessor bytes, accepted seal, PG apply receipt/outcome, remote outcome receipt, and compact derived per-source heads. Its state is not all reconstructible from the PG domain tables alone.
+- `DatasetRecoveryStore` is the current ConditionalRecoveryStore adapter over `rkb_dataset_recovery_objects` in that same local SQLite. `put_if_absent` and `compare_and_swap` write locally. `remote_durable(key,data)` returns true only for the exact object bytes with non-NULL `covered_version`, which is set after verified Kaggle Dataset readback/promotion. This is the current external-durability boundary.
+- Therefore the user's independent journal Dataset idea should become a first-class, independently published recovery checkpoint, not merely an occasional best-effort copy if the application still claims remote durability. It needs its own `journal_version`, stream identity, head/sequence, hashes, exact readback and promoted pointer. It must not be a prerequisite for publishing the PG archive.
+- PG Dataset may reach `DB_SAVED` while the overall control plane is `RECOVERY_NOT_READY`; `RECOVERY_READY` requires a compatible Journal checkpoint at/after the PG manifest's exact journal anchor, or a separately implemented and verified PG applied-prefix bootstrap. Do not equate PG Saved with full system restore readiness.
+- Proposed join keys: PG manifest `{database_generation, writer_generation, applied_sequence=N, applied_prefix_sha256, journal_head}` and Journal manifest `{stream, head, last_sequence, segment/manifest chain hashes, covered PG anchor}`. On restore, verify both directions, then replay/attach only the post-anchor tail. If journal checkpoint is older than PG anchor, stop recovery unless the PG applied_ops-to-journal anchor bootstrap is implemented and proved.
+- Do not require the 1.77GB JSON to be regenerated on every PG checkpoint. The full journal can be archived independently from a transaction-consistent SQLite backup or immutable journal segments with manifest. Initially a full snapshot can seed a separate Journal Dataset; subsequent versions should use bounded immutable segments/tail so the same full file is not recopied on every interval.
+- No production changes were made in this follow-up. The recovery apply run remains unresolved; API `phase=apply` was still active through ~09:47:20 UTC, with Kaggle CLI `RUNNING` and controller terminal polling `QUEUED/UNKNOWN` in the observed log slice. Exact PG `applied_seq`, `finish`, and `verify_initialized` remain UNKNOWN.
+
+## 10. Existing streaming work recovered — 2026-12-27 09:52 UTC
+
+- Recovery snapshot found an existing active work binding `work_e0d805d30ecdd868dfabce68` (original goal: stream the checkpoint journal export; no incident id). Continue this same work; do not create a duplicate. Its current next step is focused tests/CI and handoff update.
+- Existing uncommitted changes are in `dataset_recovery_store.py`, `kaggle_dataset_checkpoint.py`, and `tests/test_kaggle_dataset_checkpoint.py`. Exact worktree diffs were read; preserve them, do not replay writes.
+- The change converts `export_control()` to a compatibility wrapper around disk-spooled `prepare_control()` returning `PreparedControlFile`; `_WorkCycleCapture._journal_control()` now returns the prepared stream; test upload doubles stream `.chunks()`. New test creates ~8 MiB synthetic data, checks spool rolled to disk, exact bytes/SHA and traced peak <4 MiB.
+- `job_03dcae82492f0b34128eb7ea` succeeded with 71 tests and exit 0. `job_cfdc4bd6dc069fd197de9691` failed during collection under `/usr/bin/python3.14` because `regional_knowledge` was not on the import path. Exact first job argv was not returned by status; don't infer which suite it covered. Rerun the failed collection with configured project environment before claiming test acceptance.
+- This patch solves only export-writer memory. It still emits/uploads the entire historical v1 JSON and does not address `read_control()`/`_import()`/`promote()` materialization or PG checkpoint coupling. It is not the incident resolution and is not approved for production deployment on this evidence.
+- Recovery snapshot exposed `op_a8905b3237e55dcdc7c718e2` as started/no finish and `op_e02b5af8d3932922dd9ec9c4` as timeout/outcome_unknown. `operation_get` did not reconcile either; resolve from their native jobs/services/Git state before retrying. Do not replay them.
+- No production service, notebook, Dataset version, PG state or recovery rows were changed.
+
+## 11. Live recovery recheck — 2026-12-27 09:57 UTC
+
+- API `regional-knowledge-base.service` continues to process run `6243deb7-a0d0-4940-86cf-e15f5ef0f347`, provider v486, connection_generation=1. New `recovery_phase=apply` jobs were dispatched/settled as `accepted` at 09:57:35–09:57:48 UTC; source-vector/heartbeat activity continued through 09:57:50 UTC.
+- No explicit `finish`, `verify_initialized`, verified PG cursor/prefix, Dataset `Saved`, or promoted pointer was present in the inspected tail. Do not equate phase `accepted` receipts with final checkpoint completion.
+- Official Kaggle CLI still reports `KernelWorkerStatus.RUNNING`. Controller journal still shows provider terminal probe `QUEUED`/`bge_provider_session_unknown` for v486 from its 09:01–09:05 polling; this conflicts with CLI status and remains UNKNOWN, not evidence of termination.
+- Kaggle checkpoint Dataset visible files/sizes/dates remain unchanged from 2026-12-25 (base-manifest 2,769 B; journal-control 1,769,038,278 B; PG archive 8,666,624,000 B; source-control 17,798 B). No new Dataset Saved version is evidenced.
+- Both production services remain active. Keep current run/owner untouched; no second kernel and no checkpoint capture during active apply.
+
+## 12. Checkpoint seed/job reconciliation — 2026-12-27 10:01–10:02 UTC
+
+- Read-only local BgeQueue probe confirms `rkb_control_spool_meta.sequence=70040`, `accepted_sequence=70039`; free disk on the BGE queue root is ~18.94 GB.
+- Previous provider run `32010d9c-f2d6-4bfd-a715-bebda34aa430` has `snapshot_status=complete` for PG `database_generation=rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`, `writer_generation=32010...`, `applied_sequence=70039`; result also carries applied-prefix/backup-manifest hashes, blob, inventory, file-count and system-id metadata. Its capture phase result is still `pending` with a handle; source_history is done. This is native snapshot completion only, not Dataset version finalization/readback/promotion.
+- Current run `6243deb7-a0d0-4940-86cf-e15f5ef0f347` sampled apply job results show actual PG `status=applied` with sequences 68319–68393 and one `rejected_precondition` at sequence 68386, same database generation. They are below the prior 70039 snapshot sequence, so reconcile run/writer/database generation and exact runtime cursor before any further snapshot; do not infer regression or common PG state yet.
+- At least 12 recent `rkb_dataset_seed` entries with operation key `dataset-checkpoint:*` are `state='pending'`. The table schema has `operation_key, provider_ref, state, package_json, version`; exact package metadata has not yet been read safely. This is the next diagnostic target.
+- The first allowlisted package-inspection script failed with exit_code=1 because its jobs SELECT referenced nonexistent `jobs.error`; actual jobs schema does not contain that column. The DB was opened `mode=ro` with `PRAGMA query_only=ON`; no data changed. Recovery snapshot confirmed the failed operation as completed/failed, not unknown. The earlier broad `tmp_snapshot_phase_probe.py` operation remains outcome_unknown after timeout and must not be replayed.
+- No production service, notebook, Dataset version, PG state or recovery rows were changed in this iteration. This iteration made no production mutation.
+
+## 13. Seed rows are pre-capture intents, not failed uploads — 2026-12-27 10:03 UTC
+
+- The allowlisted read-only seed probe returned the latest 20 `dataset-checkpoint:*` rows for `zigomaro/rkb-pg-checkpoints`; all are `state='pending'`, `version=NULL`, `package_json=NULL`.
+- Source code shows `SourceDatasetSeed.__init__` initially inserts a blank pending row with `package_json=NULL, version=NULL`. `capture_once` only builds the package after a verified physical restore exists, and transitions to `publishing` while persisting `package_json`; `published` records the resulting Dataset version. Therefore NULL package rows show the flow had not persisted a package; they are not proof that a large file upload failed.
+- Do not retry or remove these pending operations until their operation keys are correlated with native recovery phase jobs and writer/run ownership. An exact job-scoped probe is required; broad `json_extract(identity,...)` scans timed out earlier.
+- The corrected seed inspection query succeeded read-only; it excludes untrusted/token-bearing package fields and uses only allowlisted metadata. No production or database mutation occurred.
+
+## 14. Phase summary: v485 snapshot stage vs v486 apply — 2026-12-27 10:05 UTC
+
+- An indexed, read-only BgeQueue query selected up to the 1,000 most recent `recovery_phase` jobs by `run_id`; SQLite was opened `mode=ro` and `PRAGMA query_only=ON`.
+- Run v486 `6243deb7-a0d0-4940-86cf-e15f5ef0f347`: all 1,000 latest sampled jobs are `apply`; 910 result statuses `applied`, 89 `rejected_precondition`, 1 not classified by the current parser. Their sequence range is 67598–68596. All sampled identities share database_generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50` and writer_generation `6243...`. Kaggle CLI still reports RUNNING, and the target Dataset listing is unchanged. This establishes ongoing apply phase, not its final PG cursor or successful finish.
+- Run v485 `32010d9c-f2d6-4bfd-a715-bebda34aa430`: among the 1,000 latest rows, phases include source_history 348, original_acquire 22, original_caption 47, snapshot_status 90, capture_upload 1, capture 1, verify 3, finish 1, apply 487. Snapshot statuses include one `complete`, 88 `pending`, one `upload_required`; one `capture` result is `pending`; one `capture_upload` result is `started`. Finish and verify receipts still need exact nested payload inspection. The complete native snapshot is at `applied_sequence=70039`.
+- Last 200 checkpoint seed rows for the target Dataset are all `pending` with NULL `package_json` and `version`; this is an observed lower bound, not the table total. These are pre-capture attempt rows, not upload receipts.
+- This points to a likely stall after native snapshot generation in capture/upload/finalization, but exact `capture_upload`, `finish`, and `verify` receipts are required before assigning the failure cause. No production mutation.
+
+## 15. Seed inventory and v485 blob receipt — 2026-12-27 ~10:06 UTC
+
+- Full grouped `rkb_dataset_seed` inventory for `zigomaro/rkb-pg-checkpoints` (read-only): `pending=1242` (all `package_json=NULL`, no version); `publishing=35` (all package JSON present, no version); `verified=1153` (all have version); `published=1` (legacy seed version 1). Prefix totals: `dataset-checkpoint` pending 1242, `dataset-checkpoint` publishing 35, `dataset-checkpoint` verified 917, `dataset-prune` verified 227, `schema-migrate` verified 9. Thus 35 real package-bearing attempts are stuck in publishing; they are distinct from the 1242 blank pre-capture intents.
+- Last verified target checkpoint is Dataset version 1188, operation `dataset-checkpoint:432fdaac...`, base_sequence=66843, database_generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`, manifest SHA `f86aef0c...`. It contains PG archive `pg-f804c16...blob`, size 8,666,624,000 bytes, SHA `1e450aa2...`; source-control 17,798 bytes; journal-control 1,769,038,278 bytes, SHA `44aca966...`. These hashes/sizes match the current official Kaggle Dataset listing, establishing v1188/66843 as the last verified PG Dataset baseline.
+- The v485 candidate native snapshot at applied_sequence=70039 has archive metadata size 8,899,655,680 bytes, SHA `db652014...`, but its matching `rkb_dataset_blob_upload` row remains `state='reserved'`; `grant_json` is present (731 bytes; values were not read). The single `capture_upload` receipt remains `status='started'`. Thus upload completion is NOT confirmed and the archive is not proved to be in a Dataset version.
+- The 35 `publishing` package-bearing attempts are historical and predate the current verified baseline; the newest examined package has base_sequence=51652 (and a 1.434GB journal-control). They do not prove v485/70039 reached publishing. The exact v485 operation-key seed row still needs correlation.
+- Query used BgeQueue `mode=ro` + `PRAGMA query_only=ON`; no production state changed.
+
+## 16. Exact v485 finish/verify/upload receipts — 2026-12-27 ~10:07 UTC
+
+- Exact primary-key read of eight known v485 `recovery_phase` jobs: all eight have local `jobs.state='done'`.
+- Three `verify` receipts (jobs `63975a51...`, `d5bf1246...`, `d7273697...`) each explicitly returned `database.mode=VERIFIED_INITIALIZED`, `applied_sequence=70039`, schema_version=49, for database generation `rkb-v4-587309...` and writer generation v485. The `finish` receipt (`c1a4af7a...`) returned a completed finish reference; its `final_head` ObjectRef is `recovery/v1/.../manifests/da187...`, `last_sequence=70039`.
+- Native `capture` returned `status=pending` with a handle. `snapshot_status` first returned `upload_required`, then `complete` with archive metadata as recorded in section 15.
+- The crucial `capture_upload` phase (`df8bf9ee...`) has local `jobs.state='done'`, but its actual result payload is only `{status:'started'}`. This means the request was accepted and an asynchronous upload was started; it does NOT mean the blob has finished uploading. The local `rkb_dataset_blob_upload` row remains `state='reserved'`. Actual blob upload completion/readback is therefore unconfirmed.
+- No v485 package was persisted as `publishing`, and no Dataset version has been linked to this candidate. The last confirmed version remains 1188 / base_sequence 66843.
+- Next: inspect the native uploader/status-poll code and use the exact existing v485 capture handle/operation only if the existing protocol explicitly permits a safe status poll; do not create a replacement upload, capture or kernel.
+
+## 17. Native capture/upload reached `complete`; remaining boundary is Dataset seed/publication — 2026-12-27 ~10:08 UTC
+
+- `RecoveryPhaseDispatch._resolve_io()` proves the native state machine: for a `capture` result `pending`, it polls `snapshot_status`; on `upload_required` it starts `capture_upload` and requires exactly `{status: started}`; then it continues polling until `snapshot_status=complete` and returns the completed descriptor. This is the exact v485 receipt sequence. Therefore the native PG snapshot/capture-upload flow reached its final `complete` state and returned blob SHA/size/key.
+- `rkb_dataset_blob_upload.state='reserved'` is not an upload completion marker. `DatasetSnapshotTicketIssuer.reserve()` sets it at grant creation; `uploaded_file()` validates only operation ref + expected name/size/SHA metadata and does not change it to `uploaded`. Do not infer failed blob transfer from this field.
+- The snapshot is still not proven to be in a versioned Dataset. The next steps in `SourceDatasetSeed.capture_once()` are: resolve archive metadata with `uploaded_file()`, write `source-control.json`, build/PUT the entire `journal-control.json`, persist `package_json` with state `publishing`, call `publisher.finalize()`, then perform reconcile/readback/promote. For the v485 exact sequence, no matching seed package has yet been found and the currently visible Kaggle Dataset remains version 1188/base_sequence 66843.
+- The likely failure boundary is now post-capture: control-file generation/PUT, package persistence, or Dataset finalize. The 1.77GB journal-control path is the leading hypothesis, not a proven exception yet. Next inspect API logs / operation key and exact seed state to locate the specific failing call. No production mutation.
+
+## 18. Bounded seed-key lookup timeout — 2026-12-27 ~10:12 UTC
+
+- A diagnostic script attempted to compute the deterministic v485 checkpoint operation key from `(provider_ref, previous_version=1188, database_generation, applied_sequence=70039)` and inspect its seed row, but also queried the huge `jobs` table by `idempotency`. The tool timed out at 30 seconds; operation `op_bb434ff4a0f091bd6cc2a614` is explicitly `outcome_unknown` according to both `recovery_snapshot` and `operation_get`. Do not replay this request key or operation.
+- The script only opened BgeQueue SQLite with `mode=ro` and `PRAGMA query_only=ON`; no production mutation occurred. Its output is UNKNOWN and must not be treated as absence of the seed row.
+- The deterministic key was then computed locally from the code expression without querying SQLite again. The exact v485 tuple `['zigomaro/rkb-pg-checkpoints', 1188, 'rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50', 70039]` hashes to `dataset-checkpoint:972d9a1951906af9fe8dda4b06e3724e09e59cc0e6764baf32944fbbba09800d`, exactly matching the first pending seed row in the earlier successful inventory. That row has `state='pending'`, `package_json=NULL`, `version=NULL`. Thus v485 definitely never persisted a publication package; the failure was after native snapshot capture/complete and before the transition to `publishing`. Candidate failure points: descriptor resolution, manifest/source-control generation, full journal-control preparation, or direct PUT of one of the three control files. Dataset finalize/reconcile was not reached for this operation.
+- No retry of the unknown script occurred. No production mutation.
+
+## 19. API restart and historical log availability — 2026-12-27 10:13 UTC
+
+- `regional-knowledge-base.service` is active, MainPID 3663, NRestarts=1, ExecMainStartTimestamp 09:02:26Z, WorkingDirectory `/home/dev/.local/share/regional-knowledge-base/releases/b2fad8dc0ae90043463631a7a281c2c9ddb9a73e/source`.
+- `regional-knowledge-bge-controller.service` is active, MainPID 1391, NRestarts=0, started 09:00:52Z, release `9f879963...`.
+- Host inventory registers only `bge_controller` as a file log; there is no registered API log target. The API user journal returns 251 lines, beginning after the 09:02 process start; system-scope journal has only two lines. No v485-era exception/OOM-kill evidence is available in this retained journal.
+- Therefore the exact exception that stopped v485 is UNKNOWN. `NRestarts=1` proves a process restart count, not the cause; do not state OOM as fact. The likely post-capture control serialization/upload path remains a hypothesis based on the exact pending seed row, not a proven exception.
+- No service/runtime/PG/Dataset action performed.
+
+## 20. v485 terminal event and v486 dispatch — 2026-12-27 10:14 UTC
+
+- BGE controller journal records v485 run `32010d9c-f2d6-4bfd-a715-bebda34aa430` as `bge_run_expired` at 09:01:22Z: state=ready, age_s=47498.544 (~13h11m), runtime_age_s=41130.928 (~11h25m), heartbeat_age_s=31832.298 (~8h50m), useful_age_s=31825.675 (~8h50m). It is then marked provider phase ERROR/terminal.
+- Controller dispatched v486 `6243deb7-a0d0-4940-86cf-e15f5ef0f347` at 09:01:44Z with preflight ready (2 datasets / 4 files). Its early provider terminal polling returned QUEUED/unknown even though the official Kaggle CLI and subsequent PG apply receipts showed active work.
+- v485's native snapshot-complete receipt was at ~21:45Z the previous evening. It then ceased useful work for ~8h50m before controller expiration; no new Dataset version appeared. This timeline is consistent with a post-capture stall in the API/control-file/package path, but it does not prove which call failed or prove OOM. API historical logs were unavailable; `NRestarts=1` alone is not a cause code.
+- Controller also logged `main_rotation state=deferred error_type=RuntimeError` near 09:01:38Z; exact source/cause unknown.
+- Keep v486's live run and ownership intact; do not infer v485's native snapshot became a published Dataset. No production mutation.
+
+## 21. v486 live recheck — 2026-12-27 10:17:43 UTC
+
+- Official Kaggle CLI still reports `zigomaro/rkb-bge-m3-cpu` as `KernelWorkerStatus.RUNNING`.
+- API journal shows the same run `6243deb7-a0d0-4940-86cf-e15f5ef0f347`, connection_generation=1, with `recovery_phase=apply` dispatch/receipt/settled accepted plus SOURCE_VECTOR_RESULT and HEARTBEAT_ACK through 10:17:43Z. This is active recovery traffic, not proof of PG commit.
+- `zigomaro/rkb-pg-checkpoints` files remain unchanged: base-manifest 2,769 B; journal-control 1,769,038,278 B; PG archive 8,666,624,000 B; source-control 17,798 B. No newer Dataset version evidenced.
+- No `finish`, `verify_initialized`, DB Saved or new Dataset version observed. No production mutation; keep live run untouched.
+
+## 22. Recovery store schema inspection — 2026-12-27 10:18 UTC
+
+- Read-only BgeQueue schema inspection confirms `rkb_dataset_recovery_objects(storage,key,data,token,covered_version)` with primary key `(storage,key)` and partial index `rkb_dataset_recovery_pending`. `covered_version IS NULL` identifies entries not yet represented by a verified Dataset promotion; non-NULL rows have an exact covered Dataset version.
+- `rkb_control_spool_meta` contains `stream`, `sequence`, and `accepted_sequence`.
+- This schema permits aggregate counts and `SUM(length(data))` by `storage` and covered/uncovered class without reading BLOB bodies into Python. Next measure exact hot-tail vs covered-history size, read-only. No rows were changed or BLOB payloads inspected.
+
+## 23. Full recovery-store aggregate timeout — 2026-12-27 10:21 UTC
+
+- A read-only aggregate over all `rkb_dataset_recovery_objects`, grouped by `storage` and covered/uncovered state, timed out after 30 seconds. It used `mode=ro`, `PRAGMA query_only=ON`, and only COUNT/SUM(length(data))/MIN/MAX metadata (no BLOB extraction). No mutation occurred.
+- Recovery snapshot marks operation `op_853446951784c0be0bebfefd` outcome_unknown; it MUST NOT be replayed. Its lack of result is not evidence that the store is empty or that the query partially succeeded.
+- Next measurement is narrowed to the existing partial index `rkb_dataset_recovery_pending` and `covered_version IS NULL`: first inspect `EXPLAIN QUERY PLAN`, then count/sum only the uncovered hot tail. Do not retry the full-table aggregate.
+- Recovery snapshot confirms existing `work_e0d805d30ecdd868dfabce68` remains active and `safe_to_start_new_side_effect=false`; keep using the existing work and do not spawn competing work.
+
+## 24. Indexed uncovered-tail count — 2026-12-27 10:22 UTC
+
+- `EXPLAIN QUERY PLAN` for `covered_version IS NULL` confirms use of partial index `rkb_dataset_recovery_pending`; the query does not scan covered historical records.
+- There are exactly 19,394 uncovered objects in storage hash `bd56fbcdf877a3ef75df7fd72d9b26ce24fb4a8ccfd489b7b84d44bca3bb0ba2`; individual data lengths range 389–93,125 bytes and average 3,844.45 bytes.
+- Exact `SUM(length(data))` remains to be measured; the count/average suggest a hot tail on the order of 75 MB, but this estimate is not a measured total. This is materially smaller than the 1.77GB JSON that currently contains historical covered entries.
+- Query was SQLite mode=ro + query_only; no BLOB values or rows were changed.
+
+## 25. Exact hot recovery delta payload — 2026-12-27 10:23 UTC
+
+- Using the partial index `rkb_dataset_recovery_pending` and predicate `covered_version IS NULL`, exact aggregate result for storage `bd56fbcdf877a3ef75df7fd72d9b26ce24fb4a8ccfd489b7b84d44bca3bb0ba2`: 19,394 uncovered objects; `SUM(length(data))=74,559,239` bytes (71.1 MiB); min 389/max 93,125 bytes. All uncovered object keys share first path segment `recovery`.
+- This is an exact measure of the local hot/uncovered object payload, not a proof that every row is sufficient/necessary for the eventual v2 recovery contract. Acceptance-chain anchor semantics still need to be proven.
+- The current published v1188 `journal-control.json` is 1,769,038,278 bytes. The hot/uncovered payload is only ~4.2% of that byte size; the rest of the exported file is historical/covered material and serialization overhead. This strongly validates separating PG checkpoint publication from full historical recovery serialization.
+- Aggregate was SQLite mode=ro + `PRAGMA query_only=ON`; no BLOB bodies were loaded into Python, no data changed.
+
+## 26. v486 progress and recovery-tail stream — 2026-12-27 10:24 UTC
+
+- Last 300 v486 `recovery_phase` job rows are all `apply`: 250 `applied`, 49 `rejected_precondition`, 1 still `claimed` with no result. Latest confirmed result sequence is 69182; sampled completed result sequences range 68884–69182.
+- `rkb_control_spool_meta` still reports stream `rkb-kaggle-v4-rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`, `sequence=70040`, `accepted_sequence=70039`. v486 has not reached accepted head 70039, so no checkpoint capture yet. Exact live PG cursor and outstanding count remain UNKNOWN until run completion + finish/verify receipts.
+- All 19,394 uncovered recovery objects (74,559,239 bytes) are within one namespace: `recovery/v1/8109159ca03ab8f57d1fb263b08ccf0a7fe16a4fc37d93813725fa8c24829283`. The query selected only key and length(data), never BLOB bodies. No production mutation.
+
+## 27. Uncovered tail contents — 2026-12-27 10:25 UTC
+
+- Exact category breakdown (all `covered_version IS NULL`, indexed read-only query): segments 3,174 / 31,294,071 B; commands 3,174 / 29,872,119 B; outcomes 3,174 / 7,846,021 B; manifests 3,174 / 2,105,363 B; accepted/sequences 3,174 / 1,840,920 B; accepted/manifests 3,174 / 1,234,686 B; recovery-intent snapshots 349 / 365,582 B; head pointer 1 / 477 B.
+- Counts sum exactly to 19,394 objects and bytes to 74,559,239. This is 3,174 operation bundles (command, segment, outcome, manifest, two accepted indexes), plus 349 recovery-intent snapshots and one head pointer. The tail has clear structure, not an arbitrary untyped set.
+- This supports a bounded hot append-only delta after the PG checkpoint, but before use as a v2 contract we still need the exact accepted-sequence range and proof linking it to v1188 base_sequence 66843 and current accepted_sequence 70039. No BLOB body was read and no mutation occurred.
+
+## 28. Initial sequence-range query corrected — 2026-12-27 10:26 UTC
+
+- A covering-PK query by storage + accepted/sequences key prefix returned 70,039 sequence keys, range 1–70,039. Its plan used the PK index and it did not filter `covered_version IS NULL`; therefore this is the full retained history, not the uncovered tail.
+- Do not use 1–70,039 as the hot-tail sequence range. Next query must include `covered_version IS NULL` and verify the partial-index query plan before interpreting the result. No rows were changed.
+
+## 29. Exact uncovered accepted sequence range — 2026-12-27 10:27 UTC
+
+- Corrected query includes `covered_version IS NULL` and selects sequence suffixes from the indexed `(storage,key)` range. It returns 3,174 keys, all numeric and contiguous: min=66866, max=70039. This exactly matches the 3,174 uncovered operation bundles and current `accepted_sequence=70039`.
+- Last verified PG Dataset v1188 has `base_sequence=66843`; therefore IDs 66844–66865 (22 numbers) lie between PG base and uncovered-tail start. These are marked covered or have no key; exact covered_version values and corresponding Dataset base must be checked before accepting the v2 anchor boundary.
+- Query was SQLite mode=ro/query_only and read only key suffixes. No mutation.
+
+## 30. Coverage/base-sequence discrepancy — 2026-12-27 10:28 UTC
+
+- Exact primary-key lookup of numeric accepted-sequence IDs 66844–66865 found all 22 rows and each had `covered_version=1188`. The SQL text range also returned two extra lexical matches `6685` and `6686` (covered_version=276); these are excluded from the numeric range.
+- Dataset v1188 seed metadata reports PG `base_sequence=66843`, while its local `covered_version=1188` markers also cover accepted-sequence objects through 66865. This is not yet a proven data-loss defect: `base_sequence` and accepted-journal sequence may have distinct semantics, or the coverage marking may be broader than the PG applied prefix. Do not equate `covered_version` with PG applied-prefix inclusion until clarified.
+- The apparent discrepancy is now explained by source code: the PG prefix proof at N is captured under `prefix_guard`, then the guard is released before native physical PG capture; after that capture completes, `_journal_control()` is generated at the then-current recovery head M, which may have advanced beyond N. The base manifest records the proof's `journal_head` at N. `promote()` marks `covered_version` for every exact object included in the subsequently published journal-control file, including the journal tail N+1..M. Thus `covered_version` means “present in that Dataset's recovery journal snapshot”, NOT “inside the PG archive”.
+- For v1188 this is consistent: PG base N=66843; journal snapshot additionally covered accepted sequence pointers 66844–66865; its journal head M=66865. The new uncovered tail begins at 66866 and continues through accepted_sequence 70039. This is not a gap or data-loss signal.
+- New PG checkpoint should record exact PG base N and base journal head; the concurrently advanced recovery journal snapshot records its own tail head M2. Only the delta after the base head needs to be packaged, while operations <=N are reconstructed/verified through the PG `applied_ops` prefix. Do not equate Dataset `covered_version` with PG prefix membership.
+
+## 31. Meaning of `covered_version` and the two-cut checkpoint — 2026-12-27 10:29 UTC
+
+- `SourceDatasetSeed.capture_once()` obtains drained `proof` under `prefix_guard` at PG applied prefix N and records `proof.head` in the base manifest, then releases the prefix guard before slow physical PG backup/upload. This deliberately allows new accepted commands to arrive during native capture.
+- After native archive capture completes, it calls `_journal_control()` and serializes the recovery store at the then-current journal head M (M may exceed N), then uploads control files and publishes the version.
+- `DatasetRecoveryStore.promote()` reads back the exact journal-control file and marks every included object with matching key/data/token as `covered_version=dataset_version`. This field means “exact bytes included in this Dataset's recovery-journal snapshot and promoted”, not “operation is physically inside that Dataset's PG archive”.
+- Therefore v1188 is consistent: its PG archive base is N=66843, while its journal snapshot includes accepted pointers 66844–66865 (tail N+1..M). Its journal head is effectively M=66865. The new uncovered tail starts at 66866 and continues through accepted_sequence 70039. This is not a gap/loss signal.
+- For v2, preserve two exact cuts: PG base `{N, database_generation, writer_generation, applied_prefix_sha256, base_journal_head}` and recovery tail snapshot `{M, tail_head, hashes}`. The PG archive's `applied_ops` verifies history through N; the journal tail contains only accepted/control records after the base head through M. A subsequent snapshot may have N=M=70039, leaving an empty or tiny post-base tail. Never infer PG inclusion from `covered_version` alone.
+- Finding was cross-checked against source order in `kaggle_dataset_seed.py` and exact marking logic in `dataset_recovery_store.py`; no production mutation.
+
+## 32. Exact acceptance pointer chain samples — 2026-12-27 10:30 UTC
+
+- Read-only samples of accepted pointers 66844, 66865, 66866, 70039 all report stream `rkb-kaggle-v4-rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`, codec `rkb.accepted-sequence.v1`; all equal `rkb_control_spool_meta.stream`.
+- Pointer 66844 references manifest `5236...` with `last_sequence=66844`; pointer 66865 references manifest `645d...` with `last_sequence=66865`; pointer 66866 references manifest `f253...` with `last_sequence=66866`; pointer 70039 references manifest `da187...` with `last_sequence=70039`.
+- Coverage: 66844 and 66865 have `covered_version=1188`; 66866 and 70039 are uncovered. Therefore v1188 contains PG base N=66843 plus a contiguous accepted-journal tail N+1..M=66865. The new uncovered tail starts at M+1=66866 and ends at accepted head 70039. No gap exists in the recovery acceptance chain.
+- An earlier diagnostic's `stream_matches=false` was a probe bug: it compared the actual stream string with the hashed storage namespace. Corrected probe compared it to the spool meta stream and all four matched. No data mutation.
+
+## 33. v486 still active; operational boundary confirmed — 2026-12-27 10:32 UTC
+
+- Kaggle CLI still reports `zigomaro/rkb-bge-m3-cpu` as RUNNING. API service journal shows the same v486 run `6243deb7-a0d0-4940-86cf-e15f5ef0f347` dispatching/settling `apply` jobs through 10:32:54Z. Target PG Dataset remains unchanged at v1188. No `finish`, `verify_initialized`, or new Dataset version observed. Do not stop or rotate v486.
+- The two-cut semantics are now source-proven: the PG archive cut N is taken under a short prefix guard; native backup/upload runs without holding that guard; the recovery journal snapshot is then cut at current head M. Existing v1 Dataset thus stores PG base N plus a bounded tail N+1..M in the same journal file, but also redundantly includes all history <=N.
+- Correct v2 should retain this temporal safety while removing only the redundancy: manifest anchors PG base N and base journal head; a compact tail file contains exactly the journal entries after that anchor up to M, plus its own head/hash. A restore validates the PG applied_ops prefix through N and then the tail chain from the exact base ObjectRef through M. Operations accepted after M remain local/uncovered and are not silently discarded.
+- Full local SQLite remains append-only; an optional cold Kaggle Dataset snapshot of that SQLite is independent and can lag without blocking PG Dataset publication. This does not require new infrastructure.
+
+## 34. Tail-only v2 requires a coordinated anchored restore protocol — 2026-12-27 10:34 UTC
+
+- Current v1 `RecoveryJournal.head()` always calls `read_segment(ref)`. `verify_chain()` can stop at an ObjectRef but no caller currently binds that stop to a verified PG prefix. `_published()` checks accepted indexes or walks manifests; `verify_accepted()` delegates to `_published`; `locate_accepted()` resolves accepted-sequence pointer to exact segment; `_occupied_command()` requires accepted-manifest proof and exact segment; `bootstrap_indexes()` walks to genesis.
+- `NativeSourceHistoryVerifier._verify()` reads the live head, walks every manifest/segment to genesis, requires contiguous sequence 1..head, and compares each exact command and accepted manifest SHA to PG `applied_ops` through `applied_seq`, then classifies the un-applied tail. Fresh-host restore therefore cannot use a tail-only journal under current code.
+- V2 needs one explicit base-anchor `{stream, base_ref, base_sequence=N, database_generation, writer_generation, applied_prefix_sha256}`. Validate it against the immutable PG `applied_ops` prefix restored from the same physical archive; then verify only the journal suffix after `base_ref`.
+- For accepted operations <=N, `verify_accepted`/`locate_accepted` must consult the immutable PG ledger (sequence, operation key, exact command bytes/hash, accepted manifest SHA, status/outcome) instead of requiring old remote accepted indexes. For operations >N, normal tail objects/indexes remain authoritative.
+- `head()` must treat the exact base ref as the effective head when the tail is empty and allow the first post-base segment to chain from it. `_published()` and `bootstrap_indexes()` must stop at that verified base and never crawl beyond it. `NativeSourceHistoryVerifier` validates the PG prefix/fingerprint once, then verifies and classifies only tail >N.
+- Preserve the v1 restore path for all old Dataset versions. This is a coordinated restore/authority protocol, not a one-file format conversion. No production mutation.
+
+## 35. Skill install and writer test verification — 2026-12-27 10:36 UTC
+
+- Read and installed the full local `kaggle-warm-debugging` skill catalog (SKILL.md plus five references) into `/home/dev/.codex/skills/kaggle-warm-debugging`. Source pin is `2102f08478e532b44f2b0e0dfcba8fb11565ac63`; SKILL.md and five references match pin. The current RKB profile contains two later owner-approved runtime notes; only this profile was updated in the installed copy to current SHA256 `0f6df8f2...`. Previous pinned profile preserved at `references/rkb-profile.md.bak-2102f084` SHA256 `29969f56...`.
+- Re-ran focused writer test with explicit Python environment: `PYTHONPATH=src pytest tests/test_kaggle_dataset_checkpoint.py -q` under `/usr/bin/python3`; PASS, 40 tests, exit_code=0, 9.84s. The earlier invocation failed only because Python import path was missing.
+- This confirms only the current bounded-memory writer unit suite. Anchored v2, fresh-host restore, whole capture→publish→readback→promote lifecycle and production Dataset remain unverified. No production service/PG/Dataset change.
+
+## 36. Live v486 recheck — 2026-12-27 10:40 UTC
+
+- Re-read this incident before production inspection. Official Kaggle CLI still reports `zigomaro/rkb-bge-m3-cpu` as `KernelWorkerStatus.RUNNING`.
+- API logs show the same run `6243deb7-a0d0-4940-86cf-e15f5ef0f347`, connection_generation=1, still dispatching and settling `recovery_phase=apply` with `RESULT_ACK` through 10:40:17 UTC. No `finish` or `verify_initialized` appeared in the inspected tail.
+- Controller's last terminal poll still says QUEUED/unknown for v486; it is stale and conflicts with both official Kaggle RUNNING and live API traffic. Treat terminal provider state as UNKNOWN, not ended.
+- Target Dataset file list and sizes remain unchanged from 2026-12-25 (base-manifest 2,769 B; journal-control 1,769,038,278 B; PG archive 8,666,624,000 B; source-control 17,798 B). No new Dataset Saved version or pointer advancement.
+- Last confirmed checkpoint remains Dataset v1188/base_sequence 66843. Do not stop or rotate v486 or start a competing kernel. No production/service/kernel/Dataset/PG/recovery-row mutation in this inspection.
+
+## 37. v486 exact apply tail — 2026-12-27 ~10:42 UTC
+
+- Read this file before the next operation. A bounded read-only query of the last 1,500 `recovery_phase` jobs for v486 (`6243deb7-a0d0-4940-86cf-e15f5ef0f347`) found all rows in `apply`: 1,322 `applied`, 177 `rejected_precondition`, one UNKNOWN/empty result. Sequence range 68150–69648; latest classified result was `applied` at sequence 69648 (10:42:01Z).
+- The UNKNOWN row is job `d86068cf-2b5c-43ef-a20e-b8aeded8a176`; it has an empty result payload and must be reconciled by its original operation/receipt. Do not replay it.
+- Local control spool meta remains `sequence=70040`, `accepted_sequence=70039`. This is a separate high-water marker, not proof the live PG cursor is 70039 or 69648; reconcile exact pending/unknown operations and native database cursor before capture.
+- Kernel RUNNING and Dataset v1188 remain as in §36. No production mutation; BgeQueue opened mode=ro/query_only.
+
+## 38. v1 restore regression baseline — 2026-12-27 10:37 UTC
+
+- Before prototyping the v2 base-anchor path, ran `PYTHONPATH=src pytest tests/test_recovery_journal.py tests/test_source_history_verifier.py -q` under `/usr/bin/python3` in the same dirty worktree. PASS: 79 tests, exit_code=0, 7.804s.
+- This confirms current v1 chain, acceptance, native source-history restore and renewal tests pass before new code. No source was changed by this test; no production mutation.
+
+## 39. Latest v486 progress — 2026-12-27 10:46 UTC
+
+- Official Kaggle CLI still reports `zigomaro/rkb-bge-m3-cpu` as RUNNING. Target Dataset file list remains unchanged from v1188: base-manifest 2,769 B; journal-control 1,769,038,278 B; PG archive 8,666,624,000 B; source-control 17,798 B. No newer Dataset version evidenced.
+- API logs show the same run `6243deb7-a0d0-4940-86cf-e15f5ef0f347` dispatching/settling apply through 10:46:43Z.
+- A fresh indexed read-only BgeQueue sample of the latest 300 recovery_phase jobs: 266 applied, 33 rejected_precondition, 1 claimed without result; sequence range 69485–69783, latest completed applied sequence 69783. `rkb_control_spool_meta` still sequence=70040, accepted_sequence=70039.
+- Run is approaching the accepted head but completion is not yet proved. Do not start checkpoint capture mid-apply, and do not stop/rotate this kernel. No production mutation.
+
+## 41. Compatible delta publication strategy — 2026-12-27 ~10:48 UTC
+
+- Selected the lower-risk transition: retain the v1 `journal-control.json` from last verified Dataset v1188 as an immutable baseline object. For the next PG Dataset versions, reuse the exact already-published Kaggle upload token/url from the verified package and add a new `journal-delta.json` containing only recovery objects whose `covered_version IS NULL OR covered_version > journal_base_version` (currently base v1188). The delta is cumulative relative to this stable base, so all post-v1188 writes remain available after fresh-host restore.
+- Why this instead of immediate RecoveryJournal PG-anchor rewrite: this keeps the entire existing v1 segment/manifest chain and current genesis-to-head restore verification intact. It does not change `verify_accepted`, WSS/native worker acceptance or PG ledger semantics. Code already reuses old upload tokens in `_prune_verified()` by reconstructing `DatasetUpload` from a prior verified package and passing it to `publisher.finalize()`; reuse semantics still require an isolated test.
+- Next checkpoint package should contain PG archive + base-manifest + source-control + retained original journal baseline token + a fresh cumulative delta upload. Thus 1.77GB remains present as a prior immutable Dataset file but is not retransferred on each PG checkpoint. The actual newly transferred recovery data is the bounded delta, initially estimated ~74.6MB from local object sizes; exact prepared-file bytes/SHA must be measured before publication.
+- `DatasetCheckpoint`, fresh-host `_import`, `promote`, publisher read allowlist, and mounted-journal verification must be extended to understand baseline + delta. Old v1 versions remain readable unchanged. Import must apply baseline first and then delta; promote may mark only exact delta objects as covered by the new version. Never reinterpret `covered_version` as PG-applied coverage.
+- Keep the stable base at v1188 initially; re-exporting cumulative delta avoids a growing number of file tokens. Later, if its size warrants, compact/rebase the journal baseline via a separately tested cold-archive or SQLite-backup path. A separate Journal Dataset remains an optional later hardening, not a prerequisite for saving PG.
+- This is an implementation proposal pending local tests and an isolated fresh-host candidate restore. No production Dataset, PG, services, or live v486 run changed by this decision.
+
+## 40. v486 nearing accepted head — 2026-12-27 10:48 UTC
+
+- Kaggle CLI still reports `zigomaro/rkb-bge-m3-cpu` as RUNNING; target Dataset still matches version 1188.
+- API logs show v486 `6243deb7-a0d0-4940-86cf-e15f5ef0f347` dispatching/settling apply through 10:48:14Z.
+- Latest 300 BgeQueue phase jobs (read-only): 274 applied, 25 rejected_precondition, 1 claimed/empty; sequence range 69600–69898, latest completed applied sequence 69898. The control spool accepted head remains 70039.
+- Approximately 141 accepted sequence positions remain after the latest completed apply sample, plus one claimed phase job. No `finish` / `verify_initialized` observed. Do not start capture or rotate during apply. No production mutation.
+
+## 42. Latest Dataset artifact publication — 2026-12-27 11:12–11:35 UTC
+
+- Fresh official Kaggle CLI read after the owner reported `dataset-checkpoint:972d9a1951906af9fe8dda4b06e3724e09e59cc0e6764baf32944fbbba09800d` as Successful: `datasets files zigomaro/rkb-pg-checkpoints` returned current artifacts with creation times 11:12:14–11:14:33 UTC: `base-manifest.json` 2,769 B; `source-control.json` 19,238 B; `journal-control.json` 1,871,842,809 B; `pg-d12b17167dba8abe1c9c65a2de2ec7e4a74f55149c7b6edda1257455db39754e.blob` 8,899,655,680 B.
+- `datasets status` returned `ready`; `kernels status zigomaro/rkb-bge-m3-cpu` still returned RUNNING. The API journal at 11:34 UTC still showed run `6243deb7-a0d0-4940-86cf-e15f5ef0f347` issuing live control/read traffic.
+- The current file set still contains one 1.87GB `journal-control.json` and no `journal-delta.json`. This strongly indicates a new artifact set was published, but the CLI file listing alone does not establish exact Dataset version number, seed row state, recovery-pointer promotion, exact PG `applied_sequence`, readback hashes, or successful fresh-host restore.
+- The latest observation therefore separates two outcomes: a new PG archive artifact now exists in the visible Dataset, while the architectural dependency on the full oversized journal remains uncorrected. Kaggle CLI 2.2.4 emitted an outdated-version warning. Controller journal showed a transient `SQLITE_BUSY` at 11:29:37 UTC and a recovered tick at 11:29:42 UTC; this is not assigned as the checkpoint cause. No Dataset, PG, kernel, or service mutation was performed.
+
+## 43. Exact v1189 checkpoint verification and remaining publication coupling — 2026-12-27 11:37–11:39 UTC
+
+- Read-only local BgeQueue metadata lookup found the exact owner-reported seed operation `dataset-checkpoint:972d9a1951906af9fe8dda4b06e3724e09e59cc0e6764baf32944fbbba09800d` in state `verified`, Dataset version **1189**, previous_version 1188, database_generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`, base_sequence **70039**, manifest SHA256 `acc012dcbec9549e4495b6240622b3ed7a5d5e73c4117d5cec958bb8d3b74152`.
+- Exact package: PG archive `pg-d12b17167dba8abe1c9c65a2de2ec7e4a74f55149c7b6edda1257455db39754e.blob`, 8,899,655,680 B, SHA256 `192bdafe621901b56f13cffb26fb49bc279b5b567b33286662c0de1172a0f5a5`; base-manifest 2,769 B; source-control 19,238 B, SHA256 `6bf38f862c5ce923aeda5b50131adc12aefe4af07f871fbf462b5a8142deaa5`; journal-control **1,871,842,809 B**, SHA256 `6a40cda2b71e021c25e5e0c71122e01353ffe5d6ca43db8d2d90880a0855411b`. There is no `journal-delta.json` in this verified package.
+- The local `verified` state is written only after `_capture_verify()` and `DatasetRecoveryStore.promote()` in the current `_refresh` flow; it is strong local evidence of readback/pointer promotion, but fresh-host restore has not yet been proven in this iteration. Do not equate Dataset seed state alone with successful full recovery.
+- A separate `dataset-prune:6341257...` row is currently `publishing` with `previous_version=1189`, `base_sequence=70039`, and no version. Its provider effect remains to be reconciled; do not retry it or infer success. This is post-checkpoint retention/prune and must not be allowed to obscure v1189 evidence.
+- A read-only script invocation was denied at the workspace guard due to tracked digest drift before it launched. `recovery_snapshot` confirmed the operation failed precondition, no uncertain operation, and a concurrent edit to `tests/test_kaggle_dataset_checkpoint.py`; HEAD remains `648e0cc4e32b6cb20606b6a13aa144fad338c9e3`, current tracked workspace digest `a007b5f86bdea43e6d3ce5f04f9ad953e0e32a68ad7fbe0505e82fab66d830a6`. No production effect occurred.
+
+## 44. Focused compatibility and checkpoint retry tests — 2026-12-27 11:41–11:43 UTC
+
+- Reconciled the already-running `tmp_run_checkpoint_focus.py` job `job_f038297d92b71871de63559d`; it completed with Python `/usr/bin/python3`, `PYTHONPATH=src`, exit_code=0: **11 passed in 4.04s**.
+- Cases include canonical unknown handling, bounded control grouping, retry after upload-ticket expiry, lost finalize/verify ACK recovery, late control CAS retention, writer retirement guards, and reuse of the verified v1 baseline grant with delta/rebase behavior on a clean host.
+- This is focused unit evidence for the compatible v1-baseline + cumulative-delta implementation only. It does NOT prove full suite/CI, real Kaggle provider token reuse, complete fresh-host v1→delta restore, or production rollout. No production Dataset/PG/kernel/service mutation occurred.
+- Since the test edits were already present and the test job completed, the tracked workspace digest at the prior probe remained `cd36f4373fb52d30c287909c54fa40966d5cce333d03815e15b0522a33c8d73c`; no concurrent tracked modification was observed during that job.
+
+## 45. Continuity and ownership correction — 2026-12-27 11:54 UTC
+
+- Owner explicitly rejects attributing Dataset v1189 to the work performed in this investigation. Treat v1189 only as an observed checkpoint produced by the pre-existing runtime/resources; do not claim it as an implementation, deployment or delivery result by this work.
+- The incident remains unresolved. v1189 still packaged the 1,871,842,809-byte full journal-control.json; this does not implement the required decoupling. No verified production rollout of the candidate baseline+delta code or fresh-host restore is recorded.
+- The owner requires one persistent incident file plus one persistent working-memory file, and every new session must read both before any diagnosis/action. The canonical pair is this incident file and docs/restore-context/rkb-pg-checkpoint-journal-20261227.md.
+- Registry readback for inc_03be1a0ac1836f94e28e6aac still returns a top-level title/summary about the older Herrmann/SEM/BGE startup episode, although its timeline contains the 2026-12-27 PG checkpoint observations recorded here. Treat the checkpoint document and its explicit scope as authoritative; do not switch to the Launcher, MCP OOM or old writer-generation sibling incidents. Registry metadata/scope mismatch remains an item to reconcile, not grounds to invent a new incident.
+- The documentation branch is chatgpt/fix-dataset-checkpoint-oom-20261227. At this read, remote HEAD is 692a832142a2151d4368635d102e74ed2c9206ac, three commits ahead of local worktree HEAD 648e0cc4e32b6cb20606b6a13aa144fad338c9e3. The current local worktree has pre-existing uncommitted implementation edits; preserve them and reconcile the branch before any Git write. No production service, Kaggle kernel, Dataset, PG data, or recovery pointer was mutated by this documentation action.
