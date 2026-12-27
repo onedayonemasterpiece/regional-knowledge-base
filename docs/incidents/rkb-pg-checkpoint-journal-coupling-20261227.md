@@ -487,3 +487,70 @@ Total: **190 passing tests** across the four suites. The 64 MiB / 10,001-object 
 - Latest local git_state at 13:00 UTC: tracked workspace digest 75f50816f71402514c52574375a7af8797da87689ce79b5e30a429f6fdc122a2; staged empty; same eight tracked source/test files remain modified; probes remain untracked. No commit/push/reconcile has yet occurred.
 - Remote feature branch remains at 2ac0b4cda7ec176b8f0a1198118075521f3ba8a8; local branch has not advanced. Local dirty candidate still contains baseline+delta, streaming import/promote, parser fix and tests not present on remote; preserve it.
 - Incident remains OPEN / NOT RESOLVED. Next work: resolve provider-backed token reuse in an isolated/controlled candidate without modifying the live v1189 Dataset until safe; then read back exact version files and restore in a fresh control context. Also safely reconcile/commit/push local candidate without reset/clean/stash. No deployment claim until actual live runtime uses the tested code.
+
+
+## 52. Delta coverage index, green CI, and current production boundary — 2026-12-27 13:56–15:35 UTC
+
+### Code delivery
+
+- The streaming baseline+delta implementation (v1 baseline file reused as immutable DatasetUpload plus cumulative journal-delta.json, streaming baseline/delta import/readback/promote, legacy v1 compatibility, and bounded 64 KiB parser fallback) was merged through PR #983 into this incident branch.
+  - Candidate commit: a3a48045fd74f664af12594d10d576aa05886969.
+  - PR #983 was merged after its Python 3.12/3.13 matrix and required metadata/launch-envelope checks succeeded.
+- A second production-scale regression was found and fixed: baseline-relative export queried covered_version directly over the existing 4.28 GB queue SQLite object table. SQLite selected the main (storage,key) index rather than the partial pending index and the query timed out, so the first actual read-only prepare_control(base_version=1190) probe was killed at 60 s.
+- Added rkb_dataset_recovery_delta_coverage(storage,key,covered_version) to the same existing SQLite. Only keys actually published in cumulative deltas are recorded there. Import registers delta rows; promotion records them only after the exact bytes/readback are validated. Rewritten CAS rows are filtered by their current covered_version, so stale coverage entries cannot resurrect old bytes.
+- Baseline-relative export is now split into:
+  - pending rows from the existing partial index rkb_dataset_recovery_pending, forced explicitly with INDEXED BY;
+  - previously published delta rows from the compact coverage table, using CROSS JOIN from that table and exact recovery-object PK lookup by (storage,key);
+  - the v1 full export branch remains unchanged.
+- Query-plan receipt job_9a8bee47c21dbb6b05dab698 shows SEARCH command USING INDEX rkb_dataset_recovery_pending, then compact delta coverage index and exact (storage,key) object lookup. No scan through the old multi-GB history is selected.
+- New tests cover 10,000 saved baseline rows, delta promotion/import, and a post-publication CAS mutation. Focused four-case run job_70e24744504ffd8883613719: **4 passed in 6.37 s**.
+
+### Production-sized read-only evidence
+
+- Actual existing DevCoveer queue SQLite file size: **4,284,284,928 bytes**; it was opened read-only for probes.
+- Read-only prepare_control(base_version=1190) after the forced-index query fix completed in **3.8 s** (job_8574587eba94a7a1dbfea92e):
+  - stream rkb-kaggle-v4-rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50;
+  - spool sequence=70040, accepted_sequence=70039;
+  - 349 objects / 365,582 B are uncovered, but every one belongs to snapshots/..., which the existing v1 journal-control export intentionally excludes;
+  - uncovered non-snapshot objects: 0;
+  - actual prepared delta: **0 objects, 47 bytes**, SHA256 933d129d80942031972e22c13ce55d398c680db9d808277b644f5bd595060c54.
+- Thus a repeatable checkpoint at the same PG/journal head would not need to upload a large recovery delta. This is a calculation against the current local queue, not yet a new Dataset publication.
+
+### CI and merge of coverage-index fix
+
+- Local full affected regression after the coverage-index change: job_1b69d15c817719c6c50df2c8, **196 passed in 85.99 s**, exit 0. Suites: recovery store, Dataset base, checkpoint lifecycle, seed, publisher, RecoveryJournal, SourceHistoryVerifier and queued checkpoint retention.
+- PR #984 head cf0ff1804e77edb6e98854ebc1117fc334483f9c; GitHub Actions:
+  - Python 3.12: success, completed 2026-12-27 14:18:36 UTC;
+  - Python 3.13: success, completed 2026-12-27 14:18:11 UTC;
+  - actual-metadata: success;
+  - rkb-first-book-launch-envelope: success.
+- PR #984 merged into this incident branch at **2026-12-27 15:28:44 UTC**, merge commit 7a4405462aca109b393b3fc89c5aaf6259fef4d6. The two relevant PRs are merged into the incident branch, but not yet into main.
+
+### Reconciled v486 production receipts (read-only)
+
+- Run 6243deb7-a0d0-4940-86cf-e15f5ef0f347, database generation rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50, writer generation v486, remains the current observed runtime owner. Kaggle kernel zigomaro/rkb-bge-m3-cpu is still KernelWorkerStatus.RUNNING; API logs continue to show SOURCE_READ frames at 15:28 UTC. Do not restart or rotate it while it is serving current work.
+- Exact apply/finish/verify receipts, selected from the last 2,000 recovery-phase records:
+  - 729 apply rows: 664 applied, 65 rejected_precondition; last applied sequence **70039**.
+  - finish job 352b302c-896a-4c58-9e3e-30d1558bec05: final head sequence 70039, manifest SHA256 da187ad57aca0ded3130e15aaa18655668dab4a626accc165840b7e8d26ae08b.
+  - verify jobs 07b27021-c40e-4904-a780-a5c2012f6728, 6fdc29bc-add4-4c8c-91e1-962b40274215, de811c62-317d-4ede-b179-cc7962e78e46: each reports VERIFIED_INITIALIZED, applied_sequence 70039, schema 49, exact same DB/writer generations.
+  - native snapshot status job 13bd6f74-4551-4e09-8ad5-b12e393083d1: complete, Dataset version 1190, base_sequence 70039.
+  - the prior capture_upload job 0b72f9d4-0913-42e3-82aa-2dd1bfd3d41a itself says only started; associated dataset_verify rows for v1189/v1190 remain pending. Do not infer this older full-journal capture as the new delta path.
+- Current Kaggle CLI read (official DevCoveer profile zigomaro): Dataset ready, kernel RUNNING; visible files still exactly:
+  - base-manifest.json 2,769 B;
+  - journal-control.json **1,871,842,809 B**;
+  - PG archive 8,899,655,680 B;
+  - source-control.json 19,238 B;
+  - no journal-delta.json.
+- Existing v1190 provider reconcile proved same Dataset old upload grant reuse when the exact old file pins are re-finalized by the existing prune path. This was an unchanged-pin prune/version operation, not a new PG checkpoint with delta. It does NOT prove candidate delta publication or a fresh real control-host restore.
+- No production Dataset, PG state, recovery row, kernel, service or pointer was mutated in this iteration. Incident remains **OPEN / NOT RESOLVED**.
+
+### Delivery to main — explicit divergence to preserve
+
+- Incident branch after PR #984: 7a4405462aca109b393b3fc89c5aaf6259fef4d6.
+- Main at the read: 75c338875eedc31f844425a76420b99258a37ca5; compare is diverged (merge base ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041).
+- Main has two extra commits that must not be discarded:
+  - b2fad8dc0ae90043463631a7a281c2c9ddb9a73e: valuable streaming journal publication writer in kaggle_dataset_seed.py, disk-backed sorted listing index, exact streaming upload verification and associated tests;
+  - 75c338875eedc31f844425a76420b99258a37ca5: AGENTS.md instruction to use the exact RKB Kaggle CLI route/project/profile.
+- Do not open a broad incident-branch PR to main or overwrite main's streaming writer. Next Git work: create an isolated branch from current origin/main, transplant only the baseline+delta/checkpoint/parser/coverage changes and merge them with main's streaming uploader. Keep the incident docs on the incident branch only. Run affected suites and full CI on that mainline candidate before opening a narrow PR to main.
+- Main's required Kaggle route is mcp__Codex_DevCoveer__kaggle_cli with project="regional-knowledge-base", profile zigomaro; do not use events-bot* project routing.
+
