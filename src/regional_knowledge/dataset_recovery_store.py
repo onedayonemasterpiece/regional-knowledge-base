@@ -36,6 +36,12 @@ class DatasetRecoveryStore:
                 covered_version INTEGER,PRIMARY KEY(storage,key))''')
             db.execute('CREATE INDEX IF NOT EXISTS rkb_dataset_recovery_pending '
                 'ON rkb_dataset_recovery_objects(storage) WHERE covered_version IS NULL')
+            # Keep the cumulative post-baseline object set in a small side index.
+            # Querying covered_version across the multi-GB history table is not
+            # viable; this table contains only objects actually published in deltas.
+            db.execute('''CREATE TABLE IF NOT EXISTS rkb_dataset_recovery_delta_coverage(
+                storage TEXT NOT NULL,key TEXT NOT NULL,covered_version INTEGER NOT NULL,
+                PRIMARY KEY(storage,key))''')
             db.execute('''CREATE TABLE IF NOT EXISTS rkb_dataset_recovery_store(
                 storage TEXT PRIMARY KEY,origin_storage TEXT NOT NULL,checkpoint_json TEXT NOT NULL,latest_json TEXT)''')
             columns={r[1] for r in db.execute('PRAGMA table_info(rkb_dataset_recovery_store)')}
@@ -191,7 +197,7 @@ class DatasetRecoveryStore:
         control_key=manifest.get('source_control',{}).get('key')
         self._key(manifest_ref.key);self._key(control_key)
         with self.queue.connect() as db:
-            def insert_envelope(source,covered_version):
+            def insert_envelope(source,covered_version,*,cumulative_delta=False):
                 if source is None:return
                 if type(covered_version) is not int or covered_version < 1:
                     raise JournalConflict('dataset_journal_coverage_version_invalid')
@@ -208,12 +214,15 @@ class DatasetRecoveryStore:
                     try:
                         db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
                             (self.storage_identity,key,raw,token,covered_version))
+                        if cumulative_delta:
+                            db.execute('INSERT INTO rkb_dataset_recovery_delta_coverage VALUES(?,?,?)',
+                                (self.storage_identity,key,covered_version))
                     except sqlite3.IntegrityError:
                         raise JournalConflict('dataset_control_object_duplicated') from None
             # The baseline is the immutable v1 genesis source; append the
             # cumulative delta only after its complete object stream validates.
             insert_envelope(journal_source,checkpoint.journal_baseline_version)
-            insert_envelope(delta_source,checkpoint.dataset_version)
+            insert_envelope(delta_source,checkpoint.dataset_version,cumulative_delta=True)
             for key,raw,tag in ((manifest_ref.key,manifest_bytes,'manifest'),
                     (control_key,control_bytes,'control')):
                 try:
@@ -306,13 +315,28 @@ class DatasetRecoveryStore:
             with self.queue.connect(write=False) as db:
                 # Exact commands remain in sealed segments, without duplicate bindings.
                 covered,params=self._covered_command_bindings()
-                query=('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
-                    'AND key NOT LIKE ? ')
-                query_params=(self.storage_identity,self.prefix+'snapshots/%')
-                if base_version is not None:
-                    query+='AND (covered_version IS NULL OR covered_version>?) '
-                    query_params+=(base_version,)
-                rows=db.execute(query+'AND NOT ('+covered+') ORDER BY key',query_params+params)
+                if base_version is None:
+                    query=('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
+                        'AND key NOT LIKE ? AND NOT ('+covered+') ORDER BY key')
+                    query_params=(self.storage_identity,self.prefix+'snapshots/%')+params
+                else:
+                    # Pending rows use the existing partial index. Previously
+                    # published post-baseline rows come from the compact delta
+                    # coverage table, not a scan of all 4GB+ of saved history.
+                    pending=('SELECT command.key,command.data,command.token '
+                        'FROM rkb_dataset_recovery_objects AS command INDEXED BY rkb_dataset_recovery_pending '
+                        'WHERE command.storage=? AND command.key NOT LIKE ? '
+                        'AND command.covered_version IS NULL AND NOT ('+covered+')')
+                    cumulative=('SELECT object.key,object.data,object.token '
+                        'FROM rkb_dataset_recovery_delta_coverage AS delta '
+                        'CROSS JOIN rkb_dataset_recovery_objects AS object '
+                        'WHERE delta.storage=? AND delta.covered_version>? '
+                        'AND object.storage=delta.storage AND object.key=delta.key '
+                        'AND object.covered_version>? AND object.key NOT LIKE ?')
+                    query='SELECT key,data,token FROM ('+pending+' UNION ALL '+cumulative+') ORDER BY key'
+                    query_params=(self.storage_identity,self.prefix+'snapshots/%')+params+(
+                        self.storage_identity,base_version,base_version,self.prefix+'snapshots/%')
+                rows=db.execute(query,query_params)
                 # A single row per fetch bounds per-record base64/JSON temporaries.
                 while page:=rows.fetchmany(1):
                     row=page[0]
@@ -406,6 +430,14 @@ class DatasetRecoveryStore:
                 db.execute('UPDATE rkb_dataset_recovery_objects SET covered_version=? '
                     'WHERE storage=? AND key=? AND data=? AND token=? AND covered_version IS NULL',
                     (checkpoint.dataset_version,self.storage_identity,item['key'],raw,item['token']))
+                if checkpoint.journal_delta is not None:
+                    covered_row=db.execute('SELECT covered_version FROM rkb_dataset_recovery_objects '
+                        'WHERE storage=? AND key=?',(self.storage_identity,item['key'])).fetchone()
+                    if (covered_row is not None and covered_row[0] is not None
+                            and covered_row[0]>checkpoint.journal_base_version):
+                        db.execute('INSERT INTO rkb_dataset_recovery_delta_coverage VALUES(?,?,?) '
+                            'ON CONFLICT(storage,key) DO UPDATE SET covered_version=excluded.covered_version',
+                            (self.storage_identity,item['key'],covered_row[0]))
             for key,data,tag in ((manifest_ref.key,manifest,'manifest'),(m['source_control']['key'],control,'control')):
                 self._key(key)
                 db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?) '

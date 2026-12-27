@@ -532,9 +532,16 @@ def test_prepare_control_can_export_only_objects_outside_saved_baseline(tmp_path
     baseline_key=p.prefix+'commands/one'
     later_key=p.prefix+'accepted/sequences/8'
     pending_key=p.prefix+'outcomes/pending'
+    history_keys=[p.prefix+f'commands/saved-baseline-{i:05d}' for i in range(10000)]
     with p.q.connect() as db:
+        # Large already-saved history must not be scanned for each cumulative delta.
+        db.executemany('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
+            [(p.store.storage_identity,key,b'old saved baseline object',f'history-token-{i}',1)
+             for i,key in enumerate(history_keys)])
         db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
             (p.store.storage_identity,later_key,b'later accepted sequence','later-token',2))
+        db.execute('INSERT INTO rkb_dataset_recovery_delta_coverage VALUES(?,?,?)',
+            (p.store.storage_identity,later_key,2))
         db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,NULL)',
             (p.store.storage_identity,pending_key,b'pending outcome','pending-token'))
     delta=p.store.prepare_control(base_version=1)
@@ -549,7 +556,7 @@ def test_prepare_control_can_export_only_objects_outside_saved_baseline(tmp_path
     # v1 remains the default and still contains the complete object set.
     legacy=json.loads(p.store.export_control())
     legacy_keys={item['key'] for item in legacy['objects']}
-    assert {baseline_key,later_key,pending_key}<=legacy_keys
+    assert {baseline_key,later_key,pending_key,*history_keys}<=legacy_keys
     assert any(key.startswith(p.prefix+'source-base-control/') for key in legacy_keys)
 
 
@@ -593,9 +600,12 @@ def test_v2_promotion_reuses_baseline_and_covers_only_cumulative_delta(tmp_path)
             'WHERE storage=? AND key=?',(store.storage_identity,delta_key)).fetchone()
         baseline_row=db.execute('SELECT covered_version FROM rkb_dataset_recovery_objects '
             'WHERE storage=? AND key=?',(store.storage_identity,p.prefix+'commands/one')).fetchone()
+        coverage_row=db.execute('SELECT covered_version FROM rkb_dataset_recovery_delta_coverage '
+            'WHERE storage=? AND key=?',(store.storage_identity,delta_key)).fetchone()
     assert bytes(delta_row['data'])==delta_data and delta_row['token']==(asyncio.run(store.read(delta_key,max_bytes=1024))).token
     assert delta_row['covered_version']==2
     assert baseline_row['covered_version']==1
+    assert coverage_row['covered_version']==2
     cumulative_file=store.prepare_control(base_version=1)
     try:
         cumulative=json.loads(b''.join(cumulative_file.chunks()))
@@ -603,6 +613,20 @@ def test_v2_promotion_reuses_baseline_and_covers_only_cumulative_delta(tmp_path)
         cumulative_file.close()
     assert delta_key in {item['key'] for item in cumulative['objects']}
     assert p.prefix+'commands/one' not in {item['key'] for item in cumulative['objects']}
+
+    # A later CAS resets covered_version; the stale coverage key must not
+    # resurrect the old bytes or duplicate the changed object in the delta.
+    previous=asyncio.run(store.read(delta_key,max_bytes=1024))
+    assert asyncio.run(store.compare_and_swap(delta_key,b'rewritten delta',
+        expected_token=previous.token,writer_generation='writer'))
+    revised=store.prepare_control(base_version=1)
+    try:
+        objects=json.loads(b''.join(revised.chunks()))['objects']
+        matches=[item for item in objects if item['key']==delta_key]
+        assert len(matches)==1
+        assert base64.b64decode(matches[0]['data_b64'])==b'rewritten delta'
+    finally:
+        revised.close()
 
 
 def awaitable_read(store,key):
@@ -683,6 +707,11 @@ def test_fresh_dataset_restore_imports_v1_baseline_then_streamed_delta(tmp_path,
     covered={row['key']:row['covered_version'] for row in rows}
     assert all(covered[key]==1 for key in baseline_keys)
     assert covered[later_key]==covered[pending_key]==2
+    with restored_queue.connect(write=False) as db:
+        delta_coverage={row['key']:row['covered_version'] for row in db.execute(
+            'SELECT key,covered_version FROM rkb_dataset_recovery_delta_coverage WHERE storage=?',
+            (restored.storage_identity,)).fetchall()}
+    assert delta_coverage=={later_key:2,pending_key:2}
     delta_again=restored.prepare_control(base_version=1)
     try:
         cumulative=json.loads(b''.join(delta_again.chunks()))
