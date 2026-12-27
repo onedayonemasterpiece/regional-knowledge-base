@@ -355,9 +355,11 @@ def configuration_plan(source, sha, *, with_indexer=False, with_graph_worker=Fal
         if late.exists():
             add(late, lambda old: retarget_override(old, source, late=True), 0o644)
         active_pin = latest_release_working_directory_pin(unit)
+        active_environment = latest_release_environment_file(unit)
+        if controller and (active_pin is None or active_environment is None):
+            raise RuntimeError("BGE controller effective release pin or EnvironmentFile missing")
         if active_pin is not None and active_pin not in plan:
             add(active_pin, lambda old: retarget_override(old, source, controller=controller), 0o644)
-        active_environment = latest_release_environment_file(unit)
         if active_environment is not None and active_environment not in plan:
             add(active_environment, lambda old: release_environment(old, source, sha), 0o600)
     if with_indexer and ARCHIVE_ENV.exists():
@@ -534,6 +536,10 @@ def run(sha, apply, *, with_indexer=False, with_graph_worker=False, with_bge_con
             configured = cmd("systemctl", "--user", "show", unit, "--value", "-p", "WorkingDirectory")
             if configured != str(source):
                 raise RuntimeError(unit + " effective working directory still pinned elsewhere")
+        if with_bge_controller:
+            exec_start = cmd("systemctl", "--user", "show", BGE_CONTROLLER_SERVICE, "--value", "-p", "ExecStart")
+            if str(source / "scripts/production/bge_kaggle_controller.py") not in exec_start:
+                raise RuntimeError("BGE controller ExecStart still pinned elsewhere")
         for unit in units:
             restart_started = True
             systemctl("restart", unit)
