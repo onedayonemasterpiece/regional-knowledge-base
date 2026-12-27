@@ -880,3 +880,47 @@ The source/test implementation is now available in the mainline PR, but producti
 - The seed-state aggregate has 1,241 `pending` rows, all with `package_json=NULL` and `version=NULL`; these are not provider Dataset versions or completed uploads.
 - Exact indexed seed lookups for baseline v1190 and sequences 70039, 70040 and 70041 returned no row. The corresponding candidate operation keys were respectively `dataset-checkpoint:b6b057a6c8f190d4a4f471d37f31b68729bafd4c7653da52ef4f1519da1047d4`, `dataset-checkpoint:2e38d78ad6c209e8c468852a3c4e861131d32445bc05eeb2b5be255b371b1ea7` and `dataset-checkpoint:676ec55dbf30a0b88281b2856ef7f0ca53b063107d1a133786d03f5ddd06cade`.
 - A broad job-idempotency crosswalk scan timed out; individual provenance of all 1,241 placeholders remains UNKNOWN. Do not repeat the broad scan or classify every row as stale. Exact candidate keys are clear, so these rows are not currently blocking the next eligible checkpoint.
+
+
+## 63. First post-fix PG checkpoint v1191 published; control readback verified; Saved pointer still v1190 — 2026-12-27 21:08–21:31 UTC
+
+### Unblocked real PG write
+
+- Found one orphaned source-intake command: `source-stage:ce108ad0-ba50-460c-ab7d-ce092daa0105:10:0`, batch 10, four already-reviewed physical pages 15–18. It existed locally as `NOT_SENT/NOT_SENT/NOT_SENT` after spool reservation, while the compact intake state still showed only ten batches. `book_ingest(status)` returned `next_cursor=15` and did not recover the orphan by itself.
+- Replayed the exact frozen payload through `book_ingest(stage)` with the same operation key; no page text, chunk, image receipt, or operation key was regenerated. The public schema rejects internal `frontier_id`; that internal field was omitted from the public `source_import.research` object as expected by the existing comparison contract.
+- The command moved to `ACCEPTED/APPLIED` on sequence 70040. Further ingestion traffic advanced accepted/applied control sequence; read-only production probe later observed 70244/70244. This produced actual post-v1190 PG changes and triggered checkpoint work.
+
+### Kaggle Dataset version 1191
+
+- Official Kaggle CLI `datasets files zigomaro/rkb-pg-checkpoints` now shows the first new PG checkpoint version, v1191. File list:
+  - `base-manifest.json`: 2,769 B, creation 2026-12-27 21:08:16 UTC.
+  - `source-control.json`: 19,358 B, creation 21:08:16 UTC.
+  - `journal-delta.json`: 4,899,679 B, creation 21:08:16 UTC.
+  - PG archive `pg-0842d831f9d1c5e0d9b4e8f65e0c3f13cfe...` (provider filename recorded in local seed package): 8,903,096,320 B, creation 21:10:43 UTC.
+  - `journal-control.json`: baseline v1190 reused unchanged, 1,871,842,809 B, SHA256 `6a40cda2b71e021c25e5e0c71122e01353ffe5d6ca43db8d2d90880a0855411b`.
+- Local immutable seed row for v1191 is `state='published'`, not yet `verified`; `base_sequence=70086`, `journal_base_version=1190`, same database generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`.
+- Published PG archive SHA256: `abfa72e844ef3abb90430163b86c3c0a26bdbb2b71b3861e3cda5377dfbe33a7`.
+- Published journal delta SHA256: `2651755260220a284dbdbb93224dc3b2d0704281221878a80366a6d9b08b8e58`; 779 objects, 4,899,679 bytes. It references immutable baseline v1190; it does not retransmit the 1.87-GB journal baseline.
+
+### Provider control-file readback
+
+- Official Kaggle CLI downloaded `journal-delta.json`, `base-manifest.json` and `source-control.json` from exact Dataset version 1191 into the existing root `.devcoveer/runtime-tmp/pg-checkpoint-v1191-*` directories.
+- Read-only hash checker `.devcoveer/runtime-tmp/pg_checkpoint_v1191_control_readback_hashes_20261227.py` compares each downloaded file against the immutable v1191 package (name, byte count and SHA256). Delta independently decoded as `rkb.dataset-journal.v1`, 779 objects, and matched package SHA/size.
+- The 8.9-GB PG archive is not downloaded to the DevCoveer host. Its provider download/check is delegated to the current native `dataset_verify` phase; do not claim that phase complete while it reports pending.
+
+### Current verification and pointer state
+
+- Capture jobs observed for expected sequences 70046 and 70086. The 70046 attempt produced an archive blob/temporary reservation but no Dataset version; its outcome remains an unverified/unused capture attempt. The 70086 attempt produced Dataset v1191.
+- The v1191 `dataset_verify` native phase is still returning `pending`; Kaggle kernel v488 remains RUNNING. Do not infer completion from the provider file list.
+- At the last exact local pointer audit, `rkb_dataset_recovery_store.latest_json` still pointed to Dataset v1190 / base_sequence 70039, while seed v1191 was `published`. No pointer promotion receipt was observed.
+- Code review: the checkpoint manager promotes only after its `_capture_verify()` returns from `dataset_verify` and native readback matches expected Dataset ref/version/base sequence/archive SHA/size. Full fresh-runtime restore of the v1191 base plus delta remains a separate acceptance requirement; do not mark the incident resolved on `published` or file-list evidence alone.
+- Multiple expired/unused blob upload reservations remain in `rkb_dataset_blob_upload`. Do not bulk-delete or replay them; two recent capture attempts had different expected sequences and need to remain separately reconciled.
+
+### Next exact gate
+
+1. Poll the existing v1191 `dataset_verify` operation/status for the exact checkpoint (version1191, base_sequence70086, archive SHA above) until a terminal success/failure receipt. Do not start another capture while its status is pending.
+2. On success, require local seed state `verified` and exact Saved pointer readback at v1191/base_sequence70086. If it fails, reconcile the exact capture/verify operation and upload grant before retrying.
+3. Separately prove a fresh runtime can mount v1191, restore the PG archive, import baseline v1190 + delta, and match database/writer generation, applied sequence, prefix SHA and journal head. This remains open; the present code path's `dataset_verify` alone is not yet a recorded fresh-host restore receipt.
+4. Only then close the incident. v488 remains RUNNING; no forced drain/duplicate kernel launch was performed.
+
+Status: **first post-fix Dataset checkpoint v1191 published and control artifacts read back; not yet verified/promoted; incident OPEN**.
