@@ -370,3 +370,17 @@ covered_version означает, что точные байты объекта 
 - Не создавать PR всей incident ветки в main: она включает 25 unrelated commits/docs and main has 2 unique commits. Подготовить отдельную branch from current main, graft/cherry-pick only baseline+delta/parser/coverage code + tests, carefully reconcile source seed to preserve main streaming writer. Run all affected suites and CI, then narrow PR to main.
 - Следующие официальные Kaggle CLI reads/actions выполнять через project="regional-knowledge-base"; не использовать events-bot* route.
 
+
+
+## 16. Mainline PR and latest production readback — 2026-12-27 15:38–15:49 UTC
+
+- Created clean mainline branch from exact current main 75c338875eedc31f844425a76420b99258a37ca5. Transplanted only the direct file diff (nine intended source/test files) from tested integration branch; retained main's disk-backed sorted listing / streamed upload writer and AGENTS.md route instructions. No incident docs were carried into this PR.
+- Guarded git apply --3way --index: 66,601-byte patch, preflight and apply both exit 0, no unmerged paths, git diff --cached --check exit 0.
+- Local full affected regression on mainline candidate: job_b6da6996bd6fe238f02ebb20, **196 passed in 75.80 s**, exit 0.
+- Commit b95cc9d2c6747acdf6d2c6c31ccc657d43303987, branch chatgpt/pg-checkpoint-baseline-delta-main-20261227. PR #986 opened to main: https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/986. Exactly 9 source/test files changed.
+- PR #986 CI as of 15:49 UTC: actual-metadata success; first-book launch-envelope success; Python 3.12 and Python 3.13 full pytest still in_progress. Do not merge before both succeed.
+- Read AGENTS.md and applicable Kaggle warm-debugging skill/references. Guarded installer job_23c5bacdb903aad830740fec verified already_installed_exact for skill pin 2102f08478e532b44f2b0e0dfcba8fb11565ac63 at /home/dev/.codex/skills/kaggle-warm-debugging; all six files match current repository sources. Current RKB profile is a project-specific updated version from the immutable pin, not a missing file.
+- Official Kaggle CLI route is project=regional-knowledge-base, profile/user zigomaro, cwd /home/dev/projects/regional-knowledge-base. Dataset ready, kernel RUNNING; file listing unchanged, full journal-control 1,871,842,809 B, PG archive 8,899,655,680 B, no journal-delta.json.
+- API journal at 15:43 UTC still shows SOURCE_READ traffic from run v486 6243deb7-a0d0-4940-86cf-e15f5ef0f347, incarnation CE6CNN9KPdgY6XbJksa-oW-pe5mofAab, connection generation 1. Phase summary through 15:45:16 UTC continues source_history work, last applied seq=70039, capture_upload only started, dataset_verify pending, prior v1190 snapshot_status complete but still full journal pins. No terminal handoff/Stop proof.
+- No production mutation. Next required gate: wait for safe owner drain/handoff, then real delta Dataset publication/readback and a fresh control-host baseline+delta restore; pointer promotion only after exact verification.
+
