@@ -825,3 +825,52 @@ The source/test implementation is now available in the mainline PR, but producti
 3. Capture/verify SQLite online backup receipt; apply exact eight-file CAS, systemd daemon-reload, restart both services, prove health/PIDs/effective release paths/controller ExecStart. Rollback automatically on any failure.
 4. Only after service deployment verify notebook source revision; trigger actual PG baseline+delta publication, exact Kaggle readback/hash, fresh-host restore and pointer promotion.
 5. Incident remains **OPEN / NOT RESOLVED**.
+
+
+## 62. Production baseline/delta release deployed; current PG ledger clean; no redundant save required — 2026-12-27 19:50–20:05 UTC
+
+### Guarded production deployment
+
+- Applied exact immutable main release `f9376803ded112e9537c9c6dc399b53a2255d2d4` using the existing `deploy_story_registry.py` `run(sha, True, with_bge_controller=True)` path. Durable Direct Ops job: `job_6d87d340188e105d57576799`; exit code 0.
+- Exact pre-apply `apply=False` plan had passed against the eight effective API/BGE systemd/EnvironmentFile pins; backup preflight passed. No dirty root checkout reset/clean/pull and no worktree was created.
+- Backup created: `pre-story-20261227T195031Z-1435741.sqlite3`, 114,794,496 bytes; SQLite `integrity_check=ok`, `foreign_keys=ok`. Disk preflight: 18,290,106,368 bytes free against 249,012,224 bytes required.
+- Post-deploy direct `systemctl --user show` + `/proc/<pid>/cwd` + release marker and process-environment audit:
+  - API PID 1436890, working directory and `.rkb-release-sha` exactly `f9376803ded112e9537c9c6dc399b53a2255d2d4`.
+  - BGE controller PID 1436897, same exact release SHA.
+  - `RKB_RELEASE_SHA` in both process environments matches; `public_health=ok`.
+- Controller attachment survived API/BGE restart: same existing run `40de845b-5c7b-47cb-9e3c-6139ef68d6f4`, provider version 488, same runtime incarnation, `connection_generation=2`, `channel_active=1`, `attachment_conflict=0`. Kaggle CLI remained RUNNING; post-restart WELCOME, RESOURCE_PROBE, READY_ACK and SOURCE_READ were observed. No duplicate provider run was created.
+- Note: the older scratch `pg_checkpoint_live_release_audit_20261227.py` is hard-coded to the prior b2/9f release paths and is stale after deployment. Use `pg_checkpoint_postdeploy_audit_v2_20261227.py` for direct systemd/proc verification.
+
+### Deployed code and production delta preparation
+
+- Exact release code audit confirms:
+  - `dataset_recovery_store.py`: cumulative delta-coverage side table and forced pending partial index are present.
+  - `kaggle_dataset_checkpoint.py` and `kaggle_dataset_base.py`: journal delta and baseline-version fields are present.
+  - `kaggle_dataset_seed.py`: control file uses disk-backed chunk iteration (1 MiB chunks); `_put_control` rechecks byte count and SHA while streaming.
+- Ran `tmp_prepare_v1190_delta_from_deployed_release.py` in the existing safe worktree, explicitly importing `DatasetRecoveryStore` from the deployed f937 release and opening the production BGE SQLite in read-only mode. Job `op_b9690db29691635fe0027e0f`, exit 0, 1.985 s:
+  - baseline Dataset version 1190;
+  - spool sequence 70040, accepted_sequence 70039;
+  - 351 uncovered recovery objects / 367,678 B, all under `snapshots/`;
+  - uncovered non-snapshot objects: 0;
+  - prepared cumulative delta: 0 objects, 47 B, SHA256 `933d129d80942031972e22c13ce55d398c680db9d808277b644f5bd595060c54`;
+  - read-only; no publication or pointer mutation.
+- Independent read-only dirty-tail probe `tmp_checkpoint_dirty_tail_probe.py`, job `op_d1106075190d746c00aa0922`:
+  - uncovered outcomes=0; uncovered control=0; uncovered snapshots=351;
+  - accepted operations through base 70039: 65,410 APPLIED + 4,629 REJECTED_PRECONDITION, all `outcome_state=DURABLE`;
+  - unsettled accepted/applied operations at or below base sequence: 0;
+  - after base sequence 70039: one sequence row, 70040, but `seal_state=NOT_SENT` and `apply_state=NOT_SENT`;
+  - current writer control is active on run 40de845b..., database generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`.
+- Latest verified Dataset seed is v1190 (`dataset-prune`) over the same base as v1189 (`dataset-checkpoint`), base_sequence 70039. v1190 still contains the legacy 1,871,842,809-byte `journal-control.json` and the 8,899,655,680-byte PG blob; no `journal-delta.json` has yet been published.
+
+### Why there is no newer Dataset version yet
+
+- The deployed `DatasetCheckpointManager._refresh()` deliberately returns without capturing when the provider proof's applied sequence equals the latest verified base sequence and there are no pending outcomes/control. This is the current state: accepted sequence is still 70039, all accepted outcomes are durable, and there is no post-base accepted mutation.
+- This is not a stuck or failed upload: v1189 is the last actual PG checkpoint and v1190 is a verified prune of that checkpoint. The last PG data state remains covered; creating a fresh 8.9-GB PG archive with no new database data would be a redundant snapshot. The 47-byte empty delta is a read-only preparation result, not a published file.
+- Do not force a no-op checkpoint or drain v488 merely to increment the Dataset version. Keep v488 available for read traffic. On the next real accepted PG write, the deployed checkpoint path should publish a new version referencing baseline 1190 and a cumulative `journal-delta.json`, then exact provider readback/verification and fresh-host restore must pass before pointer promotion.
+
+### Status
+
+- Production baseline/delta and effective-pin rotation code is deployed and live.
+- Current PG ledger is clean against verified base sequence 70039.
+- No new Dataset/delta was published in this phase because there was no new accepted PG write.
+- Incident remains OPEN until an actual post-base PG write causes publication of the delta version and the new artifact passes exact Kaggle readback, fresh-host restore and pointer promotion.
