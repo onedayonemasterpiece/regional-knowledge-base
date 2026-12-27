@@ -168,6 +168,29 @@ class SharedReadAdmission:
             self._event.set()
         # _work deliberately retains only the compute descriptor after this.
 
+    def _expire_original_page(self, key):
+        """Return a typed page-read timeout without cancelling the MCP task."""
+        read=self._reads.get(key)
+        if read is None or type(read.query) is not SourceReadRequest or read.query.operation!='original_page_io':
+            self._cancel(key)
+            return
+        self._reads.pop(key,None)
+        read.timer.cancel() if read.timer is not None else None
+        if not read.ticket.result.done():
+            read.ticket.result.set_result(SourceReadResult(
+                request_id=read.query.request_id,
+                connection_generation=read.query.connection_generation,
+                turn_generation=read.query.turn_generation,
+                operation=read.query.operation,
+                status='unavailable',
+                records=(),
+                observed_data_seq=None,
+                observed_projection_seq=None,
+                reason='deadline_exceeded'))
+        # The consumer is done, but _read_work keeps the actual compute claim
+        # until the worker sends its exact terminal resource release.
+        self._event.set()
+
     def cancel_read(self, ticket):
         self._active()
         self._cancel_ticket(ticket)
@@ -189,7 +212,10 @@ class SharedReadAdmission:
         if on_dispatch is not None and not callable(on_dispatch):
             raise TypeError('internal dispatch observer must be callable')
         encode_envelope(query)
-        deadline=math.inf if deadline is None else min(deadline,now+query.deadline_ms/1000)
+        # A book page's two-second budget is worker execution time, not queue wait.
+        # Its consumer remains a fair-admission waiter until the worker is ready.
+        deferred_deadline = type(query) is SourceReadRequest and query.operation == 'original_page_io'
+        deadline=math.inf if deadline is None or deferred_deadline else min(deadline,now+query.deadline_ms/1000)
         # Parsing a TrustedActorContext never authenticates it. Bind every
         # projection back to the identical resolver-owned context instead.
         actor=query.actor
@@ -437,7 +463,13 @@ class SharedReadAdmission:
             maintenance=getattr(self.queue,'_recovery_phases',None)
             now=self.clock()
             for key,read in tuple(self._reads.items()):
-                if read.deadline<=now or read.ticket.result.done() or (not ready and math.isinf(read.deadline)):self._cancel(key)
+                # Preserve queued book pages over transient readiness gaps; generation
+                # changes and caller cancellation still remove the waiter.
+                deferred_original = (type(read.query) is SourceReadRequest
+                    and read.query.operation == 'original_page_io' and math.isinf(read.deadline))
+                if (read.deadline<=now or read.ticket.result.done()
+                        or (not ready and math.isinf(read.deadline) and not deferred_original)):
+                    self._cancel(key)
             waiting_result=False
             if self._document_result is not None:
                 waiting_result=await asyncio.to_thread(self.queue._document_claim_waiting,*self._document_result)
@@ -551,6 +583,12 @@ class SharedReadAdmission:
             if read is None or read.deadline<=self.clock():
                 raise StaleAttachment('read consumer no longer active')
             read.dispatched=work.resource
+            if (math.isinf(read.deadline) and type(read.query) is SourceReadRequest
+                    and read.query.operation == 'original_page_io'):
+                # Start the bounded execution timer only at actual worker dispatch.
+                budget=read.query.deadline_ms/1000
+                read.deadline=self.clock()+budget
+                read.timer=asyncio.get_running_loop().call_later(budget,self._expire_original_page,key)
         if work.query is not None:self._read_work[work.compute_claim]=(work,True)
         else:self._sent=True
         self._state='busy'

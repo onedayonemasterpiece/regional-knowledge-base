@@ -46,3 +46,39 @@ Focused local coverage is in `tests/test_query_telemetry.py`: concurrent
 identical queries, retry/reconnect isolation, early refusal/cancel, adapter
 serialization/deadline outcomes, blocked/full/failed sinks, and a held SQLite
 writer. These checks do not establish real WSS/PG latency or deployment.
+
+## Original-page queueing and execution deadline
+
+`original_page_io` is a private owner-book read on this same fair shared admission
+path. Its `deadline_ms=2000` is an execution budget for the worker operation, not
+a maximum queue wait. The absolute caller deadline therefore does not start an
+expiry timer while the request is waiting for one of the eight shared read
+execution slots. At `mark_work_sent`, the controller starts the two-second
+execution timer. If that execution budget expires, the consumer receives a
+`SourceReadResult(status=unavailable, reason=deadline_exceeded)` rather than an
+unhandled `CancelledError`. The actual worker claim remains held until its exact
+terminal resource release. The importer distinguishes an internally cancelled
+read-Future from cancellation of the outer MCP task: the former becomes
+`OriginalIntakeError` and the public `book_pages` path reports
+`native_original_page_unavailable`; the latter propagates as cancellation. An
+attachment or runtime-generation change still fences and cancels the waiter.
+
+A transient worker `ready=false` observation in the same generation does not
+discard a queued original-page waiter. It remains pending until readiness returns
+or the caller/attachment is genuinely withdrawn. The admission controller still
+bounds the waiter set in RAM (`max_reads=256`); that is a safety bound, not the
+number of productive import streams. In particular, the expected 22 book
+streams fit in this queue while no more than eight read operations are executing
+on the worker at once. The existing per-person/dialog fairness and document
+progress policy continue to select the next read.
+
+`tests/test_bge_admission.py::test_twenty_two_original_page_streams_wait_and_drain_through_eight_read_slots`
+holds all eight execution slots, queues 22 unique original-page requests, waits
+longer than the old two-second queue-inclusive deadline, toggles worker readiness
+off and back on in the same generation, then proves all 22 dispatch and receive
+their full execution budget in waves of 8, 8 and 6. This is a local synthetic
+admission regression; it does not claim production throughput or deployment.
+
+`tests/test_original_page_read_adapter.py` verifies that internal Future
+cancellation becomes an import-domain error while actual MCP task cancellation
+remains cancellation.
