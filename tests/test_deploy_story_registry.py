@@ -154,8 +154,8 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertIn("WorkingDirectory=" + str(self.source), controller_pin.read_text())
         self.assertIn("ExecStart=/usr/bin/python3 " + str(self.source / "scripts/production/bge_kaggle_controller.py"),
                       controller_pin.read_text())
-        self.assertIn("PYTHONPATH=" + str(self.source / "src"), controller_env.read_text())
-        self.assertIn("RKB_RELEASE_SHA=" + self.sha, controller_env.read_text())
+        self.assertIn('PYTHONPATH="' + str(self.source / "src") + '"', controller_env.read_text())
+        self.assertIn('RKB_RELEASE_SHA="' + self.sha + '"', controller_env.read_text())
         self.assertIn("RKB_BGE_RUNTIME_KEEP=preserved", controller_env.read_text())
         self.assertIn("OTHER=keep", deploy.OVERRIDE_ENV.read_text())
         self.assertEqual(deploy.OVERRIDE_ENV.stat().st_mode & 0o777, 0o600)
