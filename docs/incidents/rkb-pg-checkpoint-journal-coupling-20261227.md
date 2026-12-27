@@ -710,3 +710,19 @@ The source/test implementation is now available in the mainline PR, but producti
 2. Keep v487 RUNNING/ready until the deploy code is merged and full production dry-run is validated. It is idle in the local queue snapshot but not terminal; do not stop merely from the word `ready`.
 3. After merge, fetch main object refs without changing dirty root worktree; materialize candidate; run exact merged helper `run(sha, False, with_bge_controller=True)`, inspect all eight planned config files and disk/backup preconditions. Only once a guarded safe boundary is confirmed use existing transaction to restart API+BGE and verify.
 4. Then run the real immutable-v1-plus-cumulative-delta PG publication/readback and fresh-host restore; no pointer promotion before proof. Incident remains OPEN.
+
+
+## 58. Old-head CI failure diagnosed; current head has local regression pass — 2026-12-27 17:12–17:14 UTC
+
+- Exact old-head workflow `52141822156` ran Python 3.12 and finished with `1 failed, 4616 passed, 42 skipped`; Python 3.13 matrix job was cancelled by fail-fast. The only test failure was `tests/test_deploy_story_registry.py::ReleaseConfigurationTests::test_rotation_updates_effective_api_and_bge_pins_before_exec_without_stopping_runtime`.
+- Exact assertion at old head `4e01932d...` compared unquoted `PYTHONPATH=<path>`, while the existing `release_environment()` deliberately writes canonical `PYTHONPATH="<path>"` and `RKB_RELEASE_SHA="<sha>"`. The implementation produced the correct environment file; only the new test expected the wrong serialization. No product behavior change was required.
+- Fixed both assertions to require the canonical quoted values. Current PR head became `34e331c1788cb5956364f1ae10b09c585b1ce256`; source file remains unchanged, only test assertions changed in this commit.
+- Re-materialized exact current PR head into untracked `.devcoveer/runtime-tmp/rotation-pr987-localtest/` and ran its isolated deploy tests using project `.venv`: **15 passed in 2.83 seconds**, exit code 0. Source blob `727005d0b2fa0504aad366a12c93e5eb62fd9af7`; test blob `0368d559c064f8709da5deb6284791207d263480`.
+- Current-head CI run `52143194817` (run 3541) is in progress on exact SHA `34e331c...`; both Python 3.12 and 3.13 jobs are inside pytest, no failure at last read. Do not equate old failure with current head; require both fresh jobs to succeed.
+- Production state remains unchanged: kernel v487 RUNNING, queue snapshot from §57 ready/136 done/no unfinished rows, services are old API PID 1068818 and controller PID 1391. No drain or deployment performed.
+
+### Next
+
+1. Poll run `52143194817` both jobs; capture exact success/failure conclusion.
+2. On current head green, merge PR #987; then fetch merged main objects, dry-run exact effective eight-file plan, validate local SQLite online-backup/free-space, and deploy at safe v487 terminal boundary only.
+3. Continue to require actual `journal-delta.json` Dataset readback and fresh-host restore before pointer promotion. Incident remains OPEN.
