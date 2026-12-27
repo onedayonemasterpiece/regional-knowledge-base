@@ -27,7 +27,8 @@ class ReleaseConfigurationTests(unittest.TestCase):
             ARCHIVE_ENV=self.root / "state/archive-s2s-pythonpath.env",
             OVERRIDE=self.root / "units/api/90-story-registry.conf",
             INDEXER_OVERRIDE=self.root / "units/indexer/90-story-ingestion.conf",
-            GRAPH_OVERRIDE=self.root / "units/graph/90-model-led-locations.conf")
+            GRAPH_OVERRIDE=self.root / "units/graph/90-model-led-locations.conf",
+            BGE_CONTROLLER_OVERRIDE=self.root / "units/bge-controller/90-kaggle-bootstrap.conf")
         self.patch.start()
         self.addCleanup(self.patch.stop)
         self.write(deploy.ENV, "SECRET_BINDING=unchanged-fixture\n", 0o600)
@@ -163,7 +164,6 @@ class ReleaseConfigurationTests(unittest.TestCase):
             self.assertIn(("git", "-C", deploy.ROOT, "merge-base", "--is-ancestor", sha, self.sha), commands)
         self.assertEqual([c for c in commands if c[:3] == ("systemctl", "--user", "daemon-reload")],
                          [("systemctl", "--user", "daemon-reload")] * 2)
- 
 
     def test_run_releases_api_and_bge_controller_from_one_effective_pin_plan(self):
         current = self.root / "installed/source"
