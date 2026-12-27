@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from io import BytesIO
 import json
 import logging
 import secrets
+import shutil
 import sqlite3
+import stat
+import tempfile
 
 from .kaggle_dataset_base import DatasetCheckpoint
 from .recovery_journal import StoredObject, ObjectRef, JournalConflict, JournalLimit
@@ -145,25 +147,80 @@ class DatasetRecoveryStore:
                  self.prefix+'accepted/manifests/',self.prefix+'outcomes/',len(self.prefix+'commands/')+1))
 
     def export_control(self):
-        # One SQLite read snapshot, read in bounded pages and key order.
-        raw=BytesIO()
-        raw.write(b'{"codec":"rkb.dataset-journal.v1","objects":[')
-        count=0
-        with self.queue.connect(write=False) as db:
-            # Exact commands remain in sealed segments, without duplicate bindings.
-            covered,params=self._covered_command_bindings()
-            rows=db.execute('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
-                'AND key NOT LIKE ? AND NOT ('+covered+') ORDER BY key',
-                (self.storage_identity,self.prefix+'snapshots/%')+params)
-            while page:=rows.fetchmany(CONTROL_PAGE_SIZE):
-                for row in page:
-                    if len(row['data'])>1024*1024:raise JournalLimit('dataset_control_object_budget')
+        """Compatibility bytes API; checkpoint publication uses prepare_control()."""
+        prepared=self.prepare_control()
+        try:
+            prepared.file.seek(0)
+            return prepared.file.read()
+        finally:
+            prepared.close()
+
+    def prepare_control(self):
+        """Prepare canonical recovery control bytes without retaining the journal in RAM."""
+        # Import lazily to keep the Dataset store independent during module initialization.
+        from .kaggle_dataset_seed import PreparedControlFile
+
+        temp_dir=self.queue.path.parent
+        try:
+            directory=temp_dir.stat()
+            free_bytes=shutil.disk_usage(temp_dir).free
+        except OSError as exc:
+            raise JournalConflict('dataset_control_spool_unavailable') from exc
+        if (temp_dir.is_symlink() or not stat.S_ISDIR(directory.st_mode)
+                or stat.S_IMODE(directory.st_mode)&0o077):
+            raise JournalConflict('dataset_control_spool_not_private')
+        disk_budget=free_bytes-free_bytes//8
+        if disk_budget<1024*1024:
+            raise JournalLimit('dataset_control_spool_budget')
+        try:
+            spool=tempfile.SpooledTemporaryFile(max_size=1024*1024,mode='w+b',dir=str(temp_dir))
+        except OSError as exc:
+            raise JournalConflict('dataset_control_spool_unavailable') from exc
+        digest=hashlib.sha256()
+        size=0
+
+        def write(chunk):
+            nonlocal size
+            if size+len(chunk)>disk_budget:
+                raise JournalLimit('dataset_control_spool_budget')
+            try:
+                written=spool.write(chunk)
+            except OSError as exc:
+                raise JournalConflict('dataset_control_spool_unavailable') from exc
+            if written!=len(chunk):
+                raise JournalConflict('dataset_control_spool_short_write')
+            digest.update(chunk)
+            size+=len(chunk)
+
+        try:
+            write(b'{"codec":"rkb.dataset-journal.v1","objects":[')
+            count=0
+            with self.queue.connect(write=False) as db:
+                # Exact commands remain in sealed segments, without duplicate bindings.
+                covered,params=self._covered_command_bindings()
+                rows=db.execute('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
+                    'AND key NOT LIKE ? AND NOT ('+covered+') ORDER BY key',
+                    (self.storage_identity,self.prefix+'snapshots/%')+params)
+                # A single row per fetch bounds per-record base64/JSON temporaries.
+                while page:=rows.fetchmany(1):
+                    row=page[0]
+                    if len(row['data'])>1024*1024:
+                        raise JournalLimit('dataset_control_object_budget')
                     record=json.dumps(dict(key=row['key'],token=row['token'],
-                        data_b64=base64.b64encode(row['data']).decode()),sort_keys=True,separators=(',',':')).encode()
-                    if count:raw.write(b',')
-                    raw.write(record);count+=1
-        raw.write(b']}')
-        return raw.getvalue()
+                        data_b64=base64.b64encode(row['data']).decode()),sort_keys=True,
+                        separators=(',',':')).encode()
+                    if count:
+                        write(b',')
+                    write(record)
+                    count+=1
+                    del record
+            write(b']}')
+            spool.flush()
+            spool.seek(0)
+            return PreparedControlFile(spool,size,digest.hexdigest())
+        except BaseException:
+            spool.close()
+            raise
 
     def pending_control(self):
         """Exact pending control revision for the existing grouped owner.
