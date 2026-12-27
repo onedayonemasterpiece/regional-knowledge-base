@@ -384,3 +384,12 @@ covered_version означает, что точные байты объекта 
 - API journal at 15:43 UTC still shows SOURCE_READ traffic from run v486 6243deb7-a0d0-4940-86cf-e15f5ef0f347, incarnation CE6CNN9KPdgY6XbJksa-oW-pe5mofAab, connection generation 1. Phase summary through 15:45:16 UTC continues source_history work, last applied seq=70039, capture_upload only started, dataset_verify pending, prior v1190 snapshot_status complete but still full journal pins. No terminal handoff/Stop proof.
 - No production mutation. Next required gate: wait for safe owner drain/handoff, then real delta Dataset publication/readback and a fresh control-host baseline+delta restore; pointer promotion only after exact verification.
 
+
+
+## 17. Mainline merge receipt — 2026-12-27 15:58 UTC
+
+- PR #986 merged to main, merge commit 4028e800efa54b36790b2199f4767a9d9160b6b9; candidate head b95cc9d2c6747acdf6d2c6c31ccc657d43303987.
+- CI green: Python 3.12 161200381997, Python 3.13 161200381577, actual-metadata 161200381482, first-book launch-envelope workflow 52131866381, CI workflow 52131866412.
+- Main now contains the baseline+delta contract, streaming reader/import/verify/promote, 64KiB parser fallback, delta coverage side table/indexed query and tests, while retaining the mainline streaming upload writer and current Kaggle route instructions.
+- This is code merged, not deployed. Production Dataset still contains full journal-control 1,871,842,809 B, no journal-delta; v486 run 6243deb7-a0d0-4940-86cf-e15f5ef0f347 continues SOURCE_READ connection_generation=1; Dataset ready and kernel RUNNING. No production mutation occurred.
+- Next operational work: inspect exact Dev API loaded build hash and notebook source/version hash via existing guarded DevCoveer process. Apply only safe stateless Dev API patch in place if exact generation and rollback remain available. Stateful restore/promotion logic must not be changed under active v486. Notebook update must retain stable slug and warm runtime identity; do not push/start a competing run. Wait for old runtime's safe drain/handoff before first real baseline+delta checkpoint, then exact provider readback, clean-control-host restore and pointer promotion.
