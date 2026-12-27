@@ -203,5 +203,20 @@ export default Plugin.define({
         },
       });
     });
+
+    return async () => {
+      if (closed) return;
+      closed = true;
+      const error = new Error("RKB local search plugin unloaded");
+      readyReject(error);
+      failPending(error);
+      child.stdin.end();
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise<void>((resolveClose) => {
+          child.once("close", () => resolveClose());
+          child.kill("SIGTERM");
+        });
+      }
+    };
   },
 });

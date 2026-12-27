@@ -39,3 +39,21 @@ def test_stage_c_tool_uses_one_persistent_v2_worker_and_direct_local_search():
     assert 'name: "rkb_search"' in execute_body or 'name: "rkb_search"' in source
 
     assert not legacy_tool.exists()
+
+
+def test_stage_c_plugin_cleanup_rejects_pending_and_closes_worker():
+    plugin = ROOT / ".opencode/plugins/rkb-search/index.ts"
+    source = plugin.read_text(encoding="utf-8")
+
+    assert source.count("return async () => {") == 1
+    cleanup = source.split("return async () => {", 1)[1].split("\n    };", 1)[0]
+    assert "if (closed) return;" in cleanup
+    assert "closed = true;" in cleanup
+    assert 'new Error("RKB local search plugin unloaded")' in cleanup
+    assert "readyReject(error);" in cleanup
+    assert "failPending(error);" in cleanup
+    assert "child.stdin.end();" in cleanup
+    assert 'child.once("close", () => resolveClose())' in cleanup
+    assert 'child.kill("SIGTERM")' in cleanup
+    assert cleanup.index("failPending(error);") < cleanup.index("child.stdin.end();")
+    assert cleanup.index("child.stdin.end();") < cleanup.index('child.once("close"') < cleanup.index('child.kill("SIGTERM")')
