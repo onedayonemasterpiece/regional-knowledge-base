@@ -1666,3 +1666,19 @@ Until those readbacks exist, production checkpoint status remains **NOT FIXED / 
 - PR #980 remains draft and unmerged. No production deployment or Kaggle kernel mutation has been made by this repair.
 - Last production service observation remains the one in §18.26: MCP was in `auto-restart` with `MainPID=0`, `NRestarts=2`, last process `status=9/KILL`; BGE controller was active. Cause of that SIGKILL is still not established by a kernel/cgroup OOM receipt.
 - Next action: wait for terminal exact-head CI, resolve any test regression, review the three-file diff, and only then proceed to the existing safe rollout procedure after the live MCP/Kaggle boundary is stable. Keep the saved Dataset acceptance gates unchanged.
+
+
+### 18.28. PR #980 is canonical; duplicate candidate closed — 2026-12-27 00:23 UTC
+
+This append records delivery bookkeeping after §18.27. It does not change production acceptance.
+
+- The periodic WorkCycle fix is tracked by **PR #980**, branch `chatgpt/fix-workcycle-dataset-checkpoint-20261227`, exact head `e523b14c9a826a81ea3f91c0a114eb95801ccb3e`, base `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`.
+- A second branch/PR #981 was created during parallel continuation with the same three-file functional fix plus an additional spool log marker. The diff was equivalent in the core behaviour; to avoid competing implementations and duplicate CI, **PR #981 was closed as duplicate**. PR #980 remains the sole candidate.
+- Exact-head CI for PR #980: run **52030571335**. Python 3.12 job **160875783880** and Python 3.13 job **160875783550** are still `in_progress`; `actual-metadata` run **52030571371** is `success`; `rkb-first-book-launch-envelope` is `success`. No full-matrix pass is claimed yet.
+- Production release remains the merged PR #979 SHA `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`, which still has the periodic `_WorkCycleCapture → export_control() → BytesIO` bypass. No deploy of the WorkCycle fix has occurred.
+- The DevCoveer tunnel client stopped polling and then reported not seen for 300 seconds. This prevents a fresh production host/service probe and any safe versioned MCP rollout from this continuation. It is an operations connectivity blocker, not evidence that the Kaggle notebook stopped or that a deployment succeeded.
+- Keep the existing Kaggle worker and controller untouched. Do not retry a host action without first restoring the tunnel and reconciling operation state.
+
+**Next gates:** exact-head Python 3.12/3.13 CI success on PR #980 → merge → restore and verify DevCoveer host/tunnel operations → versioned MCP-only preflight/deploy and exact PID/CWD/PYTHONPATH/release-marker readback → same Kaggle run WSS reconnect → observe `dataset_recovery_control_spooled` → all three control uploads and `package_json` → Dataset READY and exact archive/control file/hash readback → pointer promotion above base_sequence 66843 → `dataset_checkpoint_verified` → next frozen target carries the promoted pin.
+
+Until those readbacks exist, production checkpoint remains **NOT FIXED / NOT ACCEPTED**.
