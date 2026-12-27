@@ -437,3 +437,10 @@ For every further incident-work iteration:
 - Section 48 и расширенный memory context опубликованы последовательными изменениями GitHub Contents API в этой же feature branch; exact readback подтвердил incident blob 85831a8944ce055358584927b4a7a202b36ebd52 (70,770 chars / 433 lines) и memory blob b57795951e75527370f48cc62abd4f0291e1a4da (28,053 chars / 283 lines).
 - Последующий Direct Ops remote_head показал branch HEAD 13be9e9b83e57263a09d48f07e5c2abb8dcecaf5, а локальная tracking ref пока ca43c489d2cf1a427be8f04208b60112d390d37d. Локальный checkout всё ещё 648e0cc4e32b6cb20606b6a13aa144fad338c9e3. Для продолжения сначала снова выполнить git_fetch и затем сравнить состояние; не считать tracking ref свежей.
 - Никаких source/production данных это обновление не меняло.
+
+
+## 50. Уточнение moving branch tip для следующего окна — 2026-12-27 12:25 UTC
+
+- После §49 канонические файлы ещё раз последовательно обновлялись; следовательно SHA 13be9e9... из §49 является промежуточным наблюдением, а не гарантированным текущим tip после всех записей.
+- Remote branch следует считать движущимся; локальная tracking ref в worktree отставала. Следующее окно обязано начать с Direct Ops git_fetch точной feature branch и нового remote_head/git_state, а не использовать SHA из старых заметок для checkout/push.
+- Зафиксированные рабочие receipts и failing test из §48 сохраняют силу; эта коррекция касается только указателя на состояние Git. Production не изменялся.
