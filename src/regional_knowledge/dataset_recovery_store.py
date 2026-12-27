@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from io import BytesIO
 import json
 import logging
 import secrets
+import shutil
 import sqlite3
+import stat
+import tempfile
 
 from .kaggle_dataset_base import DatasetCheckpoint
 from .recovery_journal import StoredObject, ObjectRef, JournalConflict, JournalLimit
@@ -34,6 +36,12 @@ class DatasetRecoveryStore:
                 covered_version INTEGER,PRIMARY KEY(storage,key))''')
             db.execute('CREATE INDEX IF NOT EXISTS rkb_dataset_recovery_pending '
                 'ON rkb_dataset_recovery_objects(storage) WHERE covered_version IS NULL')
+            # Keep the cumulative post-baseline object set in a small side index.
+            # Querying covered_version across the multi-GB history table is not
+            # viable; this table contains only objects actually published in deltas.
+            db.execute('''CREATE TABLE IF NOT EXISTS rkb_dataset_recovery_delta_coverage(
+                storage TEXT NOT NULL,key TEXT NOT NULL,covered_version INTEGER NOT NULL,
+                PRIMARY KEY(storage,key))''')
             db.execute('''CREATE TABLE IF NOT EXISTS rkb_dataset_recovery_store(
                 storage TEXT PRIMARY KEY,origin_storage TEXT NOT NULL,checkpoint_json TEXT NOT NULL,latest_json TEXT)''')
             columns={r[1] for r in db.execute('PRAGMA table_info(rkb_dataset_recovery_store)')}
@@ -85,10 +93,18 @@ class DatasetRecoveryStore:
                         db.execute('UPDATE rkb_dataset_recovery_store SET checkpoint_json=? WHERE storage=?',
                             (json.dumps(checkpoint.wire(),sort_keys=True,separators=(',',':')),self.storage_identity))
         else:
-            journal_bytes=publisher.read_control(checkpoint.journal,version=checkpoint.dataset_version)
+            stream_read=getattr(publisher,'iter_control_chunks',None)
+            if callable(stream_read):
+                journal_source=stream_read(checkpoint.journal,version=checkpoint.dataset_version)
+                delta_source=(stream_read(checkpoint.journal_delta,version=checkpoint.dataset_version)
+                    if checkpoint.journal_delta is not None else None)
+            else:
+                journal_source=publisher.read_control(checkpoint.journal,version=checkpoint.dataset_version)
+                delta_source=(publisher.read_control(checkpoint.journal_delta,version=checkpoint.dataset_version)
+                    if checkpoint.journal_delta is not None else None)
             control_bytes=publisher.read_control(checkpoint.control,version=checkpoint.dataset_version)
             manifest_bytes=publisher.read_control(checkpoint.manifest,version=checkpoint.dataset_version)
-            self._import(checkpoint,manifest_ref,journal_bytes,control_bytes,manifest_bytes)
+            self._import(checkpoint,manifest_ref,journal_source,delta_source,control_bytes,manifest_bytes)
         writer_guard.bind_store(self)
 
     def _key(self,key):
@@ -96,29 +112,127 @@ class DatasetRecoveryStore:
                 or any(part in ('','.','..') for part in key.split('/'))):
             raise ValueError('Dataset journal object outside fixed stream')
 
-    def _import(self,checkpoint,manifest_ref,journal_bytes,control_bytes,manifest_bytes):
-        manifest=json.loads(manifest_bytes);journal=json.loads(journal_bytes)
-        if (journal.get('codec')!='rkb.dataset-journal.v1' or type(journal.get('objects')) is not list
-                or manifest_ref.sha256!=checkpoint.manifest.sha256
+    def _journal_objects(self,source):
+        """Decode one canonical v1 envelope object at a time from bytes or chunks."""
+        prefix='{"codec":"rkb.dataset-journal.v1","objects":['
+        if type(source) is bytes:
+            # Keep the compatibility bytes API on the same bounded parser path
+            # as the native provider stream; a single giant chunk makes each
+            # buffer slice quadratic in the total journal size.
+            chunks=(source[offset:offset+65536] for offset in range(0,len(source),65536))
+        else:
+            chunks=iter(source)
+        decoder=json.JSONDecoder(object_pairs_hook=self._unique_json_object,
+            parse_constant=lambda _:(_ for _ in ()).throw(ValueError('nonfinite')))
+        buffer='';eof=False
+
+        def fill():
+            nonlocal buffer,eof
+            if eof:return
+            try:chunk=next(chunks)
+            except StopIteration:
+                eof=True;return
+            if type(chunk) is not bytes:
+                raise JournalConflict('dataset_control_stream_chunk_invalid')
+            try:buffer+=chunk.decode('ascii')
+            except UnicodeDecodeError:
+                raise JournalConflict('dataset_control_stream_encoding_invalid') from None
+
+        def finish():
+            nonlocal buffer
+            while not eof:fill()
+            if buffer:
+                raise JournalConflict('dataset_control_envelope_trailing_bytes')
+
+        while len(buffer)<len(prefix) and not eof:fill()
+        if not buffer.startswith(prefix):
+            raise JournalConflict('dataset_control_journal_codec')
+        buffer=buffer[len(prefix):]
+        while True:
+            while not buffer and not eof:fill()
+            if buffer.startswith(']}'):
+                buffer=buffer[2:];finish();return
+            while True:
+                try:
+                    value,end=decoder.raw_decode(buffer)
+                    break
+                except json.JSONDecodeError:
+                    if eof or len(buffer)>2*1024*1024:
+                        raise JournalConflict('dataset_control_object_invalid') from None
+                    fill()
+            raw=buffer[:end]
+            canonical=json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False)
+            if type(value) is not dict or raw!=canonical or set(value)!={'key','data_b64','token'}:
+                raise JournalConflict('dataset_control_object_invalid')
+            buffer=buffer[end:]
+            while (not buffer or buffer in (',',']')) and not eof:
+                fill()
+            if buffer.startswith(','):
+                buffer=buffer[1:]
+                more=True
+            elif buffer.startswith(']}'):
+                buffer=buffer[2:]
+                more=False
+            else:
+                raise JournalConflict('dataset_control_object_separator_invalid')
+            yield value
+            if not more:
+                finish();return
+
+    @staticmethod
+    def _unique_json_object(pairs):
+        value={}
+        for key,item in pairs:
+            if key in value:raise ValueError('duplicate JSON object key')
+            value[key]=item
+        return value
+
+    def _import(self,checkpoint,manifest_ref,journal_source,delta_source,control_bytes,manifest_bytes):
+        manifest=json.loads(manifest_bytes)
+        if (manifest_ref.sha256!=checkpoint.manifest.sha256
                 or manifest_ref.length!=len(manifest_bytes) or manifest_ref.last_sequence!=checkpoint.base_sequence
-                or manifest['source_control']['sha256']!=hashlib.sha256(control_bytes).hexdigest()):
+                or manifest.get('source_control',{}).get('sha256')!=hashlib.sha256(control_bytes).hexdigest()
+                or manifest.get('source_control',{}).get('length')!=len(control_bytes)):
             raise JournalConflict('dataset_control_metadata_binding_changed')
-        objects={}
-        for item in journal['objects']:
-            self._key(item['key'])
-            if item['key'] in objects or set(item)!={'key','data_b64','token'}:
-                raise JournalConflict('dataset_control_object_duplicated')
-            raw=base64.b64decode(item['data_b64'],validate=True)
-            if len(raw)>1024*1024 or type(item['token']) is not str or not item['token']:
-                raise JournalLimit('dataset_control_object_budget')
-            objects[item['key']]=(raw,item['token'])
-        objects[manifest_ref.key]=(manifest_bytes,'dataset:'+str(checkpoint.dataset_version)+':manifest')
-        objects[manifest['source_control']['key']]=(control_bytes,'dataset:'+str(checkpoint.dataset_version)+':control')
-        for key in objects:self._key(key)
+        control_key=manifest.get('source_control',{}).get('key')
+        self._key(manifest_ref.key);self._key(control_key)
         with self.queue.connect() as db:
-            for key,(raw,token) in objects.items():
-                db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
-                    (self.storage_identity,key,raw,token,checkpoint.dataset_version))
+            def insert_envelope(source,covered_version,*,cumulative_delta=False):
+                if source is None:return
+                if type(covered_version) is not int or covered_version < 1:
+                    raise JournalConflict('dataset_journal_coverage_version_invalid')
+                for item in self._journal_objects(source):
+                    key=item['key'];self._key(key)
+                    token=item['token']
+                    if type(token) is not str or not token or len(token)>1024:
+                        raise JournalConflict('dataset_control_object_token_invalid')
+                    try:raw=base64.b64decode(item['data_b64'],validate=True)
+                    except (ValueError,TypeError):
+                        raise JournalConflict('dataset_control_object_base64_invalid') from None
+                    if len(raw)>1024*1024:
+                        raise JournalLimit('dataset_control_object_budget')
+                    try:
+                        db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
+                            (self.storage_identity,key,raw,token,covered_version))
+                        if cumulative_delta:
+                            db.execute('INSERT INTO rkb_dataset_recovery_delta_coverage VALUES(?,?,?)',
+                                (self.storage_identity,key,covered_version))
+                    except sqlite3.IntegrityError:
+                        raise JournalConflict('dataset_control_object_duplicated') from None
+            # The baseline is the immutable v1 genesis source; append the
+            # cumulative delta only after its complete object stream validates.
+            insert_envelope(journal_source,checkpoint.journal_baseline_version)
+            insert_envelope(delta_source,checkpoint.dataset_version,cumulative_delta=True)
+            for key,raw,tag in ((manifest_ref.key,manifest_bytes,'manifest'),
+                    (control_key,control_bytes,'control')):
+                try:
+                    db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?) '
+                        'ON CONFLICT(storage,key) DO UPDATE SET data=excluded.data,token=excluded.token, '
+                        'covered_version=excluded.covered_version',
+                        (self.storage_identity,key,raw,
+                         'dataset:'+str(checkpoint.dataset_version)+':'+tag,checkpoint.dataset_version))
+                except sqlite3.IntegrityError:
+                    raise JournalConflict('dataset_control_object_duplicated') from None
             db.execute('INSERT INTO rkb_dataset_recovery_store(storage,origin_storage,checkpoint_json) VALUES(?,?,?)',
                 (self.storage_identity,self.origin_storage_identity,json.dumps(checkpoint.wire(),sort_keys=True,separators=(',',':'))))
 
@@ -145,25 +259,104 @@ class DatasetRecoveryStore:
                  self.prefix+'accepted/manifests/',self.prefix+'outcomes/',len(self.prefix+'commands/')+1))
 
     def export_control(self):
-        # One SQLite read snapshot, read in bounded pages and key order.
-        raw=BytesIO()
-        raw.write(b'{"codec":"rkb.dataset-journal.v1","objects":[')
-        count=0
-        with self.queue.connect(write=False) as db:
-            # Exact commands remain in sealed segments, without duplicate bindings.
-            covered,params=self._covered_command_bindings()
-            rows=db.execute('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
-                'AND key NOT LIKE ? AND NOT ('+covered+') ORDER BY key',
-                (self.storage_identity,self.prefix+'snapshots/%')+params)
-            while page:=rows.fetchmany(CONTROL_PAGE_SIZE):
-                for row in page:
-                    if len(row['data'])>1024*1024:raise JournalLimit('dataset_control_object_budget')
+        """Compatibility bytes API; checkpoint publication uses prepare_control()."""
+        prepared=self.prepare_control()
+        try:
+            prepared.file.seek(0)
+            return prepared.file.read()
+        finally:
+            prepared.close()
+
+    def prepare_control(self, *, base_version=None):
+        """Prepare recovery objects, optionally relative to a saved Dataset baseline.
+
+        ``base_version`` is a journal Dataset coverage watermark, not a PG cursor.
+        """
+        if base_version is not None and (type(base_version) is not int or base_version < 1):
+            raise ValueError('verified journal baseline version required')
+        # Import lazily to keep the Dataset store independent during module initialization.
+        from .kaggle_dataset_seed import PreparedControlFile
+
+        temp_dir=self.queue.path.parent
+        try:
+            directory=temp_dir.stat()
+            free_bytes=shutil.disk_usage(temp_dir).free
+        except OSError as exc:
+            raise JournalConflict('dataset_control_spool_unavailable') from exc
+        if (temp_dir.is_symlink() or not stat.S_ISDIR(directory.st_mode)
+                or stat.S_IMODE(directory.st_mode)&0o077):
+            raise JournalConflict('dataset_control_spool_not_private')
+        disk_budget=free_bytes-free_bytes//8
+        if disk_budget<1024*1024:
+            raise JournalLimit('dataset_control_spool_budget')
+        try:
+            spool=tempfile.SpooledTemporaryFile(max_size=1024*1024,mode='w+b',dir=str(temp_dir))
+        except OSError as exc:
+            raise JournalConflict('dataset_control_spool_unavailable') from exc
+        digest=hashlib.sha256()
+        size=0
+
+        def write(chunk):
+            nonlocal size
+            if size+len(chunk)>disk_budget:
+                raise JournalLimit('dataset_control_spool_budget')
+            try:
+                written=spool.write(chunk)
+            except OSError as exc:
+                raise JournalConflict('dataset_control_spool_unavailable') from exc
+            if written!=len(chunk):
+                raise JournalConflict('dataset_control_spool_short_write')
+            digest.update(chunk)
+            size+=len(chunk)
+
+        try:
+            write(b'{"codec":"rkb.dataset-journal.v1","objects":[')
+            count=0
+            with self.queue.connect(write=False) as db:
+                # Exact commands remain in sealed segments, without duplicate bindings.
+                covered,params=self._covered_command_bindings()
+                if base_version is None:
+                    query=('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
+                        'AND key NOT LIKE ? AND NOT ('+covered+') ORDER BY key')
+                    query_params=(self.storage_identity,self.prefix+'snapshots/%')+params
+                else:
+                    # Pending rows use the existing partial index. Previously
+                    # published post-baseline rows come from the compact delta
+                    # coverage table, not a scan of all 4GB+ of saved history.
+                    pending=('SELECT command.key,command.data,command.token '
+                        'FROM rkb_dataset_recovery_objects AS command INDEXED BY rkb_dataset_recovery_pending '
+                        'WHERE command.storage=? AND command.key NOT LIKE ? '
+                        'AND command.covered_version IS NULL AND NOT ('+covered+')')
+                    cumulative=('SELECT object.key,object.data,object.token '
+                        'FROM rkb_dataset_recovery_delta_coverage AS delta '
+                        'CROSS JOIN rkb_dataset_recovery_objects AS object '
+                        'WHERE delta.storage=? AND delta.covered_version>? '
+                        'AND object.storage=delta.storage AND object.key=delta.key '
+                        'AND object.covered_version>? AND object.key NOT LIKE ?')
+                    query='SELECT key,data,token FROM ('+pending+' UNION ALL '+cumulative+') ORDER BY key'
+                    query_params=(self.storage_identity,self.prefix+'snapshots/%')+params+(
+                        self.storage_identity,base_version,base_version,self.prefix+'snapshots/%')
+                rows=db.execute(query,query_params)
+                # A single row per fetch bounds per-record base64/JSON temporaries.
+                while page:=rows.fetchmany(1):
+                    row=page[0]
+                    if len(row['data'])>1024*1024:
+                        raise JournalLimit('dataset_control_object_budget')
                     record=json.dumps(dict(key=row['key'],token=row['token'],
-                        data_b64=base64.b64encode(row['data']).decode()),sort_keys=True,separators=(',',':')).encode()
-                    if count:raw.write(b',')
-                    raw.write(record);count+=1
-        raw.write(b']}')
-        return raw.getvalue()
+                        data_b64=base64.b64encode(row['data']).decode()),sort_keys=True,
+                        separators=(',',':')).encode()
+                    if count:
+                        write(b',')
+                    write(record)
+                    count+=1
+                    del record
+            write(b']}')
+            spool.flush()
+            spool.seek(0)
+            return PreparedControlFile(spool,size,digest.hexdigest(),count)
+        except BaseException:
+            spool.close()
+            raise
 
     def pending_control(self):
         """Exact pending control revision for the existing grouped owner.
@@ -188,32 +381,26 @@ class DatasetRecoveryStore:
         if native_readback!=expected:raise JournalConflict('dataset_native_snapshot_readback_changed')
         old=self.latest_checkpoint
         if checkpoint==old:return  # Lost promotion ACK: never cover later local writes.
+        if checkpoint.journal_delta is not None and (
+                checkpoint.journal!=old.journal
+                or checkpoint.journal_base_version!=old.journal_baseline_version):
+            raise JournalConflict('dataset_checkpoint_journal_baseline_changed')
         if (checkpoint.dataset_version<=old.dataset_version or checkpoint.base_sequence<old.base_sequence
                 or checkpoint.database_generation!=old.database_generation
                 or (checkpoint.owner_slug,checkpoint.dataset_slug)!=(old.owner_slug,old.dataset_slug)):
             raise JournalConflict('dataset_checkpoint_promotion_predecessor')
-        journal=self.publisher.read_control(checkpoint.journal,version=checkpoint.dataset_version)
+        journal_file=checkpoint.journal_delta or checkpoint.journal
+        stream_read=getattr(self.publisher,'iter_control_chunks',None)
+        journal_source=(stream_read(journal_file,version=checkpoint.dataset_version)
+            if callable(stream_read) else
+            self.publisher.read_control(journal_file,version=checkpoint.dataset_version))
         manifest=self.publisher.read_control(checkpoint.manifest,version=checkpoint.dataset_version)
         control=self.publisher.read_control(checkpoint.control,version=checkpoint.dataset_version)
-        # Both v1 producers emit this canonical envelope and flat string fields.
-        # Quotes inside a field are escaped, so this separator cannot occur there.
-        prefix=b'{"codec":"rkb.dataset-journal.v1","objects":['
-        if not journal.startswith(prefix) or not journal.endswith(b']}'):
-            raise JournalConflict('dataset_checkpoint_control_mismatch')
-        objects=[];start=len(prefix);end=len(journal)-2
-        with self.queue.connect(write=False) as observed:
-            while start<end:
-                boundary=journal.find(b'},{"data_b64":',start)
-                stop=end if boundary<0 else boundary+1
-                item=json.loads(journal[start:stop]);start=stop+1
-                self._key(item['key'])
-                row=observed.execute('SELECT token,covered_version FROM rkb_dataset_recovery_objects WHERE storage=? AND key=?',
-                    (self.storage_identity,item['key'])).fetchone()
-                if row is not None and row['covered_version'] is not None and row['token']==item['token']:
-                    base64.b64decode(item['data_b64'],validate=True)
-                else:objects.append(item)
+        # Legacy v1 and cumulative delta use the same canonical envelope. Parse
+        # records lazily so even the original 1.77GB baseline can be promoted
+        # without retaining it or a materialized object list in memory.
+        objects=self._journal_objects(journal_source)
         m=json.loads(manifest)
-        del journal
         c=json.loads(control)
         if ((manifest_ref.sha256,manifest_ref.length,manifest_ref.last_sequence)!=(
                     checkpoint.manifest.sha256,checkpoint.manifest.size,checkpoint.base_sequence)
@@ -243,6 +430,14 @@ class DatasetRecoveryStore:
                 db.execute('UPDATE rkb_dataset_recovery_objects SET covered_version=? '
                     'WHERE storage=? AND key=? AND data=? AND token=? AND covered_version IS NULL',
                     (checkpoint.dataset_version,self.storage_identity,item['key'],raw,item['token']))
+                if checkpoint.journal_delta is not None:
+                    covered_row=db.execute('SELECT covered_version FROM rkb_dataset_recovery_objects '
+                        'WHERE storage=? AND key=?',(self.storage_identity,item['key'])).fetchone()
+                    if (covered_row is not None and covered_row[0] is not None
+                            and covered_row[0]>checkpoint.journal_base_version):
+                        db.execute('INSERT INTO rkb_dataset_recovery_delta_coverage VALUES(?,?,?) '
+                            'ON CONFLICT(storage,key) DO UPDATE SET covered_version=excluded.covered_version',
+                            (self.storage_identity,item['key'],covered_row[0]))
             for key,data,tag in ((manifest_ref.key,manifest,'manifest'),(m['source_control']['key'],control,'control')):
                 self._key(key)
                 db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?) '

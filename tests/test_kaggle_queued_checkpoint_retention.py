@@ -62,9 +62,14 @@ async def test_ordinary_prune_keeps_input_selected_before_newer_saved(tmp_path,m
     assert await p.owner.refresh(p.binding)
     assert p.store.latest_checkpoint.dataset_version==4
     files=p.saved[4][1]
-    assert {f.name for f in files if f.name.startswith('pg-')}=={
+    names=[f.name for f in files]
+    assert {name for name in names if name.startswith('pg-')}=={
         frozen.archive.name,p.store.latest_checkpoint.archive.name}
-    assert len(files)==5 and p.calls.count('capture')==2  # No extra archive upload for retention.
+    # The current Dataset carries the immutable v1 baseline plus one cumulative
+    # delta; retention also keeps the queued archive without duplicating pins.
+    assert {'base-manifest.json','source-control.json','journal-control.json','journal-delta.json'}<=set(names)
+    assert len(files)==6 and len(names)==len(set(names))
+    assert p.calls.count('capture')==2  # No extra archive upload for retention.
 
 
 @pytest.mark.asyncio

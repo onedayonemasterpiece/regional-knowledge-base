@@ -28,6 +28,31 @@ def test_checkpoint_pins_actual_next_execution_and_native_journal_bytes(tmp_path
         verify_mounted_journal(checkpoint,mount_root=mount)
 
 
+
+
+def test_v2_mounted_baseline_and_delta_are_stream_verified(tmp_path):
+    mount,root,pin=fixture(tmp_path,sequence=8)
+    baseline=canonical(dict(codec='rkb.dataset-journal.v1',objects=[
+        dict(key='recovery/v1/stream/accepted/genesis',data_b64='eA==',token='baseline-token')]))
+    delta=canonical(dict(codec='rkb.dataset-journal.v1',objects=[
+        dict(key='recovery/v1/stream/accepted/next',data_b64='eQ==',token='delta-token')]))
+    baseline_path=root/'journal-control.json'
+    delta_path=root/'journal-delta.json'
+    baseline_path.write_bytes(baseline);baseline_path.chmod(0o400)
+    delta_path.write_bytes(delta);delta_path.chmod(0o400)
+    def pin_file(path,data):
+        return DatasetFile(path.name,len(data),hashlib.sha256(data).hexdigest())
+    checkpoint=DatasetCheckpoint(pin.owner_slug,pin.dataset_slug,pin.dataset_version,
+        pin.database_generation,pin.base_sequence,pin.manifest,pin.archive,pin.control,
+        pin_file(baseline_path,baseline),pin_file(delta_path,delta),18)
+    assert DatasetCheckpoint.from_wire(checkpoint.wire())==checkpoint
+    assert verify_mounted_journal(checkpoint,mount_root=mount)==checkpoint.journal.sha256
+    changed=delta.replace(b'delta-token',b'other-token')
+    delta_path.chmod(0o600);delta_path.write_bytes(changed);delta_path.chmod(0o400)
+    with pytest.raises(DatasetBaseUnavailable,match='file_hash_differs'):
+        verify_mounted_journal(checkpoint,mount_root=mount)
+
+
 def canonical(value):
     return json.dumps(value,sort_keys=True,ensure_ascii=False,
         allow_nan=False,separators=(',',':')).encode()
