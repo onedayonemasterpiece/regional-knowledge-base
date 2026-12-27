@@ -190,7 +190,7 @@ class KaggleDatasetPublisher:
         """Read only the fixed checkpoint metadata; never a PG archive."""
         from kagglesdk.datasets.types.dataset_api_service import ApiDownloadDatasetRequest
         if (file.name not in {'base-manifest.json','source-control.json',
-                'journal-control.json'} or type(version) is not int or version<1):
+                'journal-control.json','journal-delta.json'} or type(version) is not int or version<1):
             raise DatasetPublicationError('dataset_control_read_scope')
         request=ApiDownloadDatasetRequest()
         request.owner_slug,request.dataset_slug=self.owner,self.slug
@@ -211,6 +211,41 @@ class KaggleDatasetPublisher:
             if len(raw)!=file.size or hashlib.sha256(raw).hexdigest()!=file.sha256:
                 raise DatasetPublicationError('dataset_control_read_bytes_changed')
             return raw
+        except DatasetPublicationError:
+            raise
+        except Exception:
+            raise DatasetPublicationError('dataset_control_read_unavailable') from None
+        finally:
+            if response is not None:response.close()
+
+    def iter_control_chunks(self, file, *, version, chunk_size=65536):
+        """Stream a fixed control file and verify its exact Dataset pin at EOF."""
+        from kagglesdk.datasets.types.dataset_api_service import ApiDownloadDatasetRequest
+        if (file.name not in {'base-manifest.json','source-control.json',
+                'journal-control.json','journal-delta.json'}
+                or type(version) is not int or version < 1
+                or type(chunk_size) is not int or not 4096 <= chunk_size <= 1024*1024):
+            raise DatasetPublicationError('dataset_control_read_scope')
+        request=ApiDownloadDatasetRequest()
+        request.owner_slug,request.dataset_slug=self.owner,self.slug
+        request.file_name,request.dataset_version_number,request.raw=file.name,version,True
+        response=None
+        try:
+            with self._provider_boundary(), self.api.build_kaggle_client() as client:
+                response=client.datasets.dataset_api_client.download_dataset(request)
+                self._access_status(response.status_code)
+                if response.status_code!=200:
+                    raise DatasetPublicationError('dataset_control_read_unavailable')
+                digest=hashlib.sha256();used=0
+                for chunk in response.iter_content(chunk_size=chunk_size):
+                    if not chunk:continue
+                    used+=len(chunk)
+                    if used>file.size:
+                        raise DatasetPublicationError('dataset_control_read_bytes_changed')
+                    digest.update(chunk)
+                    yield chunk
+                if (used,digest.hexdigest())!=(file.size,file.sha256):
+                    raise DatasetPublicationError('dataset_control_read_bytes_changed')
         except DatasetPublicationError:
             raise
         except Exception:

@@ -119,6 +119,8 @@ class DatasetCheckpoint:
     archive: DatasetFile
     control: DatasetFile
     journal: DatasetFile
+    journal_delta: DatasetFile | None = None
+    journal_base_version: int | None = None
 
     def __post_init__(self):
         # Reuse the same file and Dataset validation, without guessing a future
@@ -126,6 +128,19 @@ class DatasetCheckpoint:
         self.for_execution(run_id='validation', notebook_version=1)
         if type(self.journal) is not DatasetFile:
             raise DatasetBaseUnavailable('dataset_journal_pin_invalid')
+        if self.journal_delta is None:
+            if self.journal_base_version is not None:
+                raise DatasetBaseUnavailable('dataset_journal_base_version_invalid')
+        elif (type(self.journal_delta) is not DatasetFile
+                or self.journal_delta.name != 'journal-delta.json'
+                or self.journal.name != 'journal-control.json'
+                or type(self.journal_base_version) is not int
+                or not 1 <= self.journal_base_version <= self.dataset_version):
+            raise DatasetBaseUnavailable('dataset_journal_delta_invalid')
+
+    @property
+    def journal_baseline_version(self):
+        return self.journal_base_version if self.journal_base_version is not None else self.dataset_version
 
     @property
     def source(self):
@@ -137,21 +152,31 @@ class DatasetCheckpoint:
             self.manifest,self.archive,self.control)
 
     def wire(self):
-        return dict(owner_slug=self.owner_slug,dataset_slug=self.dataset_slug,dataset_version=self.dataset_version,
+        value=dict(owner_slug=self.owner_slug,dataset_slug=self.dataset_slug,dataset_version=self.dataset_version,
             database_generation=self.database_generation,base_sequence=self.base_sequence,
             **{key:getattr(self,key).wire() for key in ('manifest','archive','control','journal')})
+        if self.journal_delta is not None:
+            value['journal_delta']=self.journal_delta.wire()
+            value['journal_base_version']=self.journal_base_version
+        return value
 
     @classmethod
     def from_wire(cls,value):
-        if type(value) is not dict or set(value)!=set(cls.__dataclass_fields__):
+        required={'owner_slug','dataset_slug','dataset_version','database_generation','base_sequence',
+            'manifest','archive','control','journal'}
+        optional={'journal_delta','journal_base_version'}
+        if (type(value) is not dict or not required<=set(value)
+                or set(value)-required-optional
+                or (('journal_delta' in value) != ('journal_base_version' in value))):
             raise DatasetBaseUnavailable('dataset_checkpoint_fields')
         parts={}
-        for key in ('manifest','archive','control','journal'):
+        for key in ('manifest','archive','control','journal','journal_delta'):
+            if key not in value:continue
             part=value[key]
             if type(part) is not dict or set(part)!=set(DatasetFile.__dataclass_fields__):
                 raise DatasetBaseUnavailable('dataset_checkpoint_fields')
             parts[key]=DatasetFile(**part)
-        return cls(**dict(value,**parts))
+        return cls(**{k:v for k,v in value.items() if k not in parts},**parts)
 
 
 def _unique(pairs):
@@ -208,13 +233,40 @@ def verify_mounted_journal(checkpoint, *, mount_root=Path('/kaggle/input')):
     try:
         if _writable_by_others(root_fd,os.fstat(root_fd)):
             raise DatasetBaseUnavailable('dataset_mount_writable')
-        fd=os.open(checkpoint.journal.name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=root_fd)
-        try:data=_read_exact(fd,checkpoint.journal,capture=True)
-        finally:os.close(fd)
+        from .dataset_recovery_store import DatasetRecoveryStore
+        parser=DatasetRecoveryStore.__new__(DatasetRecoveryStore)
+        for file in (checkpoint.journal,checkpoint.journal_delta):
+            if file is None:continue
+            fd=os.open(file.name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=root_fd)
+            try:
+                info=os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                        or _writable_by_others(fd,info) or info.st_size!=file.size):
+                    raise DatasetBaseUnavailable('dataset_file_identity_differs')
+                digest=hashlib.sha256();used=0;parse_failed=False
+                def chunks():
+                    nonlocal used
+                    while True:
+                        chunk=os.read(fd,65536)
+                        if not chunk:break
+                        used+=len(chunk);digest.update(chunk)
+                        yield chunk
+                try:
+                    for _ in parser._journal_objects(chunks()):
+                        pass
+                except Exception:
+                    parse_failed=True
+                # A malformed envelope must not prevent the pinned full-file
+                # digest from being checked; drain any bytes after its failure.
+                while chunk:=os.read(fd,65536):
+                    used+=len(chunk);digest.update(chunk)
+                if (used,digest.hexdigest())!=(file.size,file.sha256):
+                    raise DatasetBaseUnavailable('dataset_file_hash_differs')
+                if parse_failed:
+                    raise DatasetBaseUnavailable('dataset_journal_codec')
+            finally:
+                os.close(fd)
     finally:os.close(root_fd)
-    value=_canonical_json(data)
-    if value.get('codec')!='rkb.dataset-journal.v1' or type(value.get('objects')) is not list:
-        raise DatasetBaseUnavailable('dataset_journal_codec')
     return checkpoint.journal.sha256
 
 
