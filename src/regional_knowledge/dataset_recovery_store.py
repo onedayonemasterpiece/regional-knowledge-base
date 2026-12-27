@@ -144,7 +144,9 @@ class DatasetRecoveryStore:
                 "AND outcome.covered_version IS NOT NULL AND locator.covered_version IS NOT NULL "
                 "AND accepted.covered_version IS NOT NULL)",
                 (self.prefix+'commands/%',self.prefix+'accepted/sequences/',
-                 self.prefix+'accepted/manifests/',self.prefix+'outcomes/',len(self.prefix    def export_control(self):
+                 self.prefix+'accepted/manifests/',self.prefix+'outcomes/',len(self.prefix+'commands/')+1))
+
+    def export_control(self):
         """Compatibility bytes API; checkpoint publication uses prepare_control()."""
         prepared=self.prepare_control()
         try:
@@ -155,9 +157,7 @@ class DatasetRecoveryStore:
 
     def prepare_control(self):
         """Prepare canonical recovery control bytes without retaining the journal in RAM."""
-        # Import lazily to keep the Dataset store independent during module initialization.
         from .kaggle_dataset_seed import PreparedControlFile
-
         temp_dir=self.queue.path.parent
         try:
             directory=temp_dir.stat()
@@ -194,12 +194,10 @@ class DatasetRecoveryStore:
             write(b'{"codec":"rkb.dataset-journal.v1","objects":[')
             count=0
             with self.queue.connect(write=False) as db:
-                # Exact commands remain in sealed segments, without duplicate bindings.
                 covered,params=self._covered_command_bindings()
                 rows=db.execute('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
                     'AND key NOT LIKE ? AND NOT ('+covered+') ORDER BY key',
                     (self.storage_identity,self.prefix+'snapshots/%')+params)
-                # A single row per fetch bounds per-record base64/JSON temporaries.
                 while page:=rows.fetchmany(1):
                     row=page[0]
                     if len(row['data'])>1024*1024:
@@ -207,8 +205,7 @@ class DatasetRecoveryStore:
                     record=json.dumps(dict(key=row['key'],token=row['token'],
                         data_b64=base64.b64encode(row['data']).decode()),sort_keys=True,
                         separators=(',',':')).encode()
-                    if count:
-                        write(b',')
+                    if count:write(b',')
                     write(record)
                     count+=1
                     del record
@@ -222,8 +219,6 @@ class DatasetRecoveryStore:
         except BaseException:
             spool.close()
             raise
-
-rn raw.getvalue()
 
     def pending_control(self):
         """Exact pending control revision for the existing grouped owner.
