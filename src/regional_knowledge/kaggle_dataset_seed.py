@@ -32,6 +32,7 @@ class PreparedControlFile:
     file: object
     size: int
     sha256: str
+    object_count: int = 0
 
     def chunks(self, chunk_size=1024 * 1024):
         self.file.seek(0)
@@ -284,6 +285,13 @@ class SourceDatasetSeed:
                 except FileNotFoundError:
                     pass
 
+    def _journal_publications(self, journal_control):
+        """Return the versioned journal files to attach to this Dataset version."""
+        return [('journal-control.json',journal_control)]
+
+    def _journal_base_version(self):
+        return None
+
     async def capture_once(self, binding):
         with self.queue.connect(write=False) as db:
             row = db.execute('SELECT * FROM rkb_dataset_seed WHERE operation_key=?', (self.config.operation_key,)).fetchone()
@@ -336,11 +344,22 @@ class SourceDatasetSeed:
                 files = [archive]
                 journal_control = await self._journal_control()
                 try:
+                    journal_files = self._journal_publications(journal_control)
+                except BaseException:
+                    if isinstance(journal_control, PreparedControlFile):
+                        journal_control.close()
+                    raise
+                try:
                     for name, data in (('base-manifest.json', manifest),
-                            ('source-control.json', control), ('journal-control.json', journal_control)):
+                            ('source-control.json', control), *journal_files):
                         # These uploads are unpublished preparation. Keep their
                         # tokens only with the complete publication intent below,
                         # rather than pinning changing control bytes to old URLs.
+                        if isinstance(data, DatasetUpload):
+                            if data.name != name:
+                                raise DatasetPublicationError('dataset_journal_baseline_name_changed')
+                            files.append(data)
+                            continue
                         if isinstance(data, PreparedControlFile):
                             size, digest = data.size, data.sha256
                         else:
@@ -356,12 +375,16 @@ class SourceDatasetSeed:
                         await asyncio.to_thread(_put_control, grant, data)
                         files.append(grant)
                 finally:
-                    if isinstance(journal_control, PreparedControlFile):
-                        journal_control.close()
+                    for _, data in journal_files:
+                        if isinstance(data, PreparedControlFile):
+                            data.close()
                 previous = await asyncio.to_thread(self.publisher.observe)
                 package = dict(files=[dict(name=f.name, size=f.size, sha256=f.sha256, token=f.token, url=f.url) for f in files],
                     previous_version=previous, base_sequence=proof.applied_sequence,
                     database_generation=proof.database_generation, manifest_sha256=sha(manifest))
+                journal_base_version=self._journal_base_version()
+                if journal_base_version is not None:
+                    package['journal_base_version']=journal_base_version
                 with self.queue.connect() as db:
                     db.execute("UPDATE rkb_dataset_seed SET state='publishing',package_json=? WHERE operation_key=?",
                         (json.dumps(package, separators=(',', ':')), self.config.operation_key))
