@@ -490,3 +490,21 @@ covered_version означает, что точные байты объекта 
 3. When PR merges, fetch main objects only (never checkout/reset/clean the dirty project root), materialize exact commit, run its exact deploy helper with `run(sha, False, with_bge_controller=True)`. Inspect eight-file plan, current/planned bytes/SHA/modes, systemd effective paths/ExecStart, local SQLite backup size and free disk.
 4. Wait for provider terminal and queue idle preconditions; then use the same helper's `apply=True` transaction for coordinated API+BGE deploy with backup, CAS, daemon reload, restarts, health and PID/env/ExecStart verification.
 5. Next execute real PG delta Dataset publication/readback SHA proof and fresh-host restore before pointer promotion. Incident remains OPEN.
+
+
+## 21. CI regression corrected: canonical quoted EnvironmentFile — 2026-12-27 17:12–17:14 UTC
+
+- Old head `4e01932d...`, workflow `52141822156`, failed only one assertion: `1 failed, 4616 passed, 42 skipped`; 3.13 matrix was cancelled via fail-fast. GitHub log says the test expected unquoted `PYTHONPATH=/tmp/...` but the existing helper intentionally renders `PYTHONPATH="/tmp/..."` and `RKB_RELEASE_SHA="<sha>"`.
+- Source implementation was not wrong. Updated the two assertions to canonical quoted assignments in current PR head `34e331c1788cb5956364f1ae10b09c585b1ce256`.
+- Current exact files: source blob `727005d0b2fa0504aad366a12c93e5eb62fd9af7` unchanged; test blob `0368d559c064f8709da5deb6284791207d263480`.
+- Current head targeted local tests were copied to untracked `.devcoveer/runtime-tmp/rotation-pr987-localtest/` and run with project `.venv`: **15/15 passed, exit 0, 2.83 s**. This verifies 3.12 local targeted tests; full cross-version matrix remains gated by GitHub.
+- Exact current-head CI run `52143194817`, both Python 3.12 and 3.13 jobs actively running pytest at last read. Prior workflow failure is not a failure of this head. No merge until both latest-head jobs are successful.
+- No production drop-in, service, Kaggle kernel, Dataset version, PG checkpoint or pointer writes.
+
+### Resume
+
+1. Poll Actions run `52143194817`, require 3.12 and 3.13 success.
+2. Merge #987 only after both are green.
+3. Fetch main ref only (do not checkout/clean dirty root checkout), materialize release, run guarded `run(sha, False, with_bge_controller=True)`, inspect all eight effective systemd/EnvironmentFile targets and SQLite backup headroom.
+4. Keep v487 active unless exact provider terminal and guarded idle drain is satisfied. Deploy with the existing atomic backup/CAS/restart/health/rollback path only at safe boundary.
+5. Produce real cumulative journal delta on the existing Kaggle Dataset, exact readback/hash, fresh-host restore, then pointer CAS. Incident stays OPEN.
