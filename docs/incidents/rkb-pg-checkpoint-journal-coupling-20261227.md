@@ -785,3 +785,43 @@ The source/test implementation is now available in the mainline PR, but producti
 - Do NOT apply/restart until v487 has positive provider terminal proof and the existing guarded idle-drain gate accepts it. The recent 309-done/zero-unfinished queue snapshot is not terminal proof; API continued dispatching SOURCE_READ and accepted recovery history.
 - Once deployment safely applies, re-verify both service PIDs/release SHA/effective WorkingDirectory/BGE ExecStart/health. Then verify notebook source delivery separately and publish/read back the real cumulative `journal-delta.json` on the existing Kaggle Dataset. A fresh-host restore with matching db/writer generation, applied sequence, prefix SHA and journal head must pass before pointer CAS/promotion.
 - Incident remains **OPEN / NOT RESOLVED**.
+
+
+## 61. Merged release dry-run passed; provider v487 remains productive; Dataset still full-journal only — 2026-12-27 17:31–17:33 UTC
+
+### Mainline materialization and preflight
+
+- After PR #987 merge, performed Git fetch of `origin main` object/ref only. `origin/main` exactly equals merge `f9376803ded112e9537c9c6dc399b53a2255d2d4`. Root working checkout HEAD remained `2fe836d741b45c821fbc4ebca245c6e269e0855f`; tracked dirty status remains 3 entries, status SHA256 `f68785cafa11275cbb0d6e879dbfd174ffa19e5b1f206f1285c7271364129f8a`. No tracked file changed and no checkout/reset/clean/pull occurred.
+- Exact immutable release materialized at `/home/dev/.local/share/regional-knowledge-base/releases/f9376803ded112e9537c9c6dc399b53a2255d2d4/source`, marker matches full merge SHA. Deploy helper SHA256 `63ac97ffd19402ebbc2b59d12518519f18c9e6f78dcab1fb290b5ac289cce7df`.
+- Ran exact merged release `run("f9376803ded112e9537c9c6dc399b53a2255d2d4", False, with_bge_controller=True)`: exit 0, `preflight=passed`, `sqlite_runtime=3.46.1`, intended restart units were only API and BGE controller. Import checks and compiler checkpoint preflight passed. `apply=False`: no backup, no config writes, no daemon-reload, no service restart.
+- Final merge SHA planner re-evaluated all 8 active files, all changed, old SHA values still match §59 and file modes/sizes unchanged. Planned SHA (new merge release values):
+  1. `story-registry-release.env` old 180B SHA `8893257d...`, new SHA `f28df811decc30dab47b23917c702ad760f282ded50deeaf8d88b42141444ba7`, mode 0600.
+  2. API `90-story-registry.conf` old 313B SHA `d98eee3e...`, new `b0000aed582b8163f9309036c3f2e45047808c2da8a58c5c9f2fefe14c994986`, mode 0644.
+  3. API `zzzzzzzzzzzzzz-local-archive-20261018.conf` old 262B SHA `10cbac82...`, new `9999a78636f98ae25af6f7ca04fde2148ba5373197999a9fe2fb063b390e0acf`, mode 0644.
+  4. Effective API runtime959 pin old 291B SHA `035ca8db...`, new `e640e28fdc0b6197e4f0151746e8f36a264bc6ae2dee4ff14255471caf4a093d`, mode 0600.
+  5. API runtime959 env old 387B SHA `6335c7b1...`, new `4ce536c0499d72f0cb2aa4c7fbc0eb41ae59ac3cad512cccfcf320082ff93623`, mode 0600.
+  6. BGE bootstrap old 1070B SHA `ecc586d8...`, new `5fa67f5e03c75e713def6e851a55d326ba6f561d29b8d43123b23e2620e36b9e`, mode 0600.
+  7. Effective BGE runtime959 pin old 487B SHA `c4d9a2a3...`, new `75f0f985288adb663d03b685135c0c92f15953ef41d881b16011327afccea25c`, mode 0600.
+  8. BGE runtime959 env old 180B SHA `52a630cf...`, new same canonical environment SHA `f28df811decc30dab47b23917c702ad760f282ded50deeaf8d88b42141444ba7`, mode 0600.
+- Exact job `job_98b9ec8a8618817099072510` succeeded in 22.05s. Final plan count=8 / changed_count=8; all old file hashes match the rehearsal snapshot, so no drift between rehearsal and merged-release preflight.
+
+### Live v487 and Dataset state
+
+- Official Kaggle CLI read at 17:32 UTC: `zigomaro/rkb-bge-m3-cpu` remains `KernelWorkerStatus.RUNNING`.
+- Current v487 run `98ee150b-0b45-47c4-b649-d1bc2161a907`, incarnation `_AKtPwvmnubAn4SQ3kxC4uYdTg2qvY3b`. At 17:31:46 UTC local read-only queue summary: 338 done; no pending/claimed/other states; successor null; run ready/dispatched; sequence 70040, accepted_sequence 70039.
+- API PID 1068818 still serves v487 traffic; controller PID 1391 unchanged. API logs at 17:31:29–17:31:34 UTC show continued SOURCE_READ/RESULT_ACK transport; emitted count reached 8396, dropped=32, failed=0; new adapter terminal reads were `status=ok`; recovery processing continues. Queue-empty instant therefore is not provider terminal.
+- Official Kaggle Dataset read at 17:33 UTC:
+  - `base-manifest.json` 2,769 B
+  - `journal-control.json` 1,871,842,809 B
+  - `pg-d12b17167dba8abe1c9c65a2de2ec7e4a74f55149c7b6edda1257455db39754e.blob` 8,899,655,680 B
+  - `source-control.json` 19,238 B
+  - still no `journal-delta.json`.
+- No checkpoint publication/new Dataset version, no services/drop-ins writes, no backup file, no PG state/pointer update during this phase.
+
+### Next safe gate
+
+1. Preserve v487 while it continues read/recovery work; recheck official provider status and controller terminal receipt. Do not equate queue count states=done or run status ready with provider terminal.
+2. When v487 has positive provider COMPLETE/terminal and guarded idle-drain accepts exact run/version with no pending/claimed work, perform coordinated apply with merged helper `run(merge_sha, True, with_bge_controller=True)`.
+3. Capture/verify SQLite online backup receipt; apply exact eight-file CAS, systemd daemon-reload, restart both services, prove health/PIDs/effective release paths/controller ExecStart. Rollback automatically on any failure.
+4. Only after service deployment verify notebook source revision; trigger actual PG baseline+delta publication, exact Kaggle readback/hash, fresh-host restore and pointer promotion.
+5. Incident remains **OPEN / NOT RESOLVED**.
