@@ -874,3 +874,9 @@ The source/test implementation is now available in the mainline PR, but producti
 - Current PG ledger is clean against verified base sequence 70039.
 - No new Dataset/delta was published in this phase because there was no new accepted PG write.
 - Incident remains OPEN until an actual post-base PG write causes publication of the delta version and the new artifact passes exact Kaggle readback, fresh-host restore and pointer promotion.
+
+### Empty pending seed placeholders
+
+- The seed-state aggregate has 1,241 `pending` rows, all with `package_json=NULL` and `version=NULL`; these are not provider Dataset versions or completed uploads.
+- Exact indexed seed lookups for baseline v1190 and sequences 70039, 70040 and 70041 returned no row. The corresponding candidate operation keys were respectively `dataset-checkpoint:b6b057a6c8f190d4a4f471d37f31b68729bafd4c7653da52ef4f1519da1047d4`, `dataset-checkpoint:2e38d78ad6c209e8c468852a3c4e861131d32445bc05eeb2b5be255b371b1ea7` and `dataset-checkpoint:676ec55dbf30a0b88281b2856ef7f0ca53b063107d1a133786d03f5ddd06cade`.
+- A broad job-idempotency crosswalk scan timed out; individual provenance of all 1,241 placeholders remains UNKNOWN. Do not repeat the broad scan or classify every row as stale. Exact candidate keys are clear, so these rows are not currently blocking the next eligible checkpoint.
