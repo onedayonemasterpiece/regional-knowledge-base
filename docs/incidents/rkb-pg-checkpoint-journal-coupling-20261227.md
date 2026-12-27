@@ -399,3 +399,34 @@ For every further incident-work iteration:
 - Updated `docs/restore-context/rkb-pg-checkpoint-journal-20261227.md` with an explicit rule: do not use Codex/OpenCode as agents/executors for incident work. Use direct DevCoveer project_probe, host_probe, direct_ops_v2, typed project/host actions, official Kaggle CLI through DevCoveer and durable jobs.
 - This is a project-level execution constraint and applies until incident closure. The incident and memory documents remain the only canonical pair.
 - No production runtime, Kaggle Kernel/Dataset, PostgreSQL data or recovery pointer was changed.
+
+
+## 48. Проверка реальных Direct Ops job receipts и continuity-gap — 2026-12-27 12:06–12:23 UTC
+
+- Продолжена работа в точном проекте rkb-native-cause-stack-safe-wt, cwd /home/dev/projects/rkb-native-cause-stack-safe-wt, существующий work binding work_e0d805d30ecdd868dfabce68. Никакой Codex/OpenCode task не запускался; решение ведётся прямыми DevCoveer Direct Ops.
+- job_list(work_id=work_e0d805d30ecdd868dfabce68, limit=100) вернул 25 сохранённых jobs. Первый запрос с дополнительным incident_id=inc_03be1a0ac1836f94e28e6aac получил incident_conflict; идентификатор инцидента не добавлять в job/work запросы, пока не выяснена фактическая привязка work binding.
+- Повторный git_fetch через Direct Ops: операция op_4bdf9a208902df21b82047ec, branch chatgpt/fix-dataset-checkpoint-oom-20261227, fetched SHA ca43c489d2cf1a427be8f04208b60112d390d37d, checkout_updated=false. До этого fetch op_a8f11d49c75daa175dd054ad получил более ранний SHA 710a8a47011530ca2d48a79f1e63f60bd83fddb2. Локальный branch HEAD не переключался и не fast-forward-ился.
+- Локальный git_state на 12:21:33Z: HEAD 648e0cc4e32b6cb20606b6a13aa144fad338c9e3; tracked workspace digest a5b848600ba88b5794d87675596158846b8bddef11da6aca3802ec0591772b55; staged пусто; unstaged: dataset_recovery_store.py, kaggle_dataset_base.py, kaggle_dataset_checkpoint.py, kaggle_dataset_publisher.py, kaggle_dataset_seed.py, test_dataset_recovery_store.py, test_kaggle_dataset_base.py, test_kaggle_dataset_checkpoint.py. Untracked: локальная копия incident-файла и множество tmp_*.py probes. docs/restore-context/rkb-pg-checkpoint-journal-20261227.md в этом worktree отсутствует; локальный incident-файл untracked и не является канонической копией remote.
+- После fetch remote branch SHA подтверждён как ca43c489d2cf1a427be8f04208b60112d390d37d; локальный checkout остался на 648e0cc. Не делать reset/clean/stash, не checkout/merge-ить remote поверх dirty worktree и не push-ить старый HEAD. Сначала сохранить и reconcile обе стороны. Remote canonical files на момент чтения: incident blob 4f8b35150504d08467af85a9542874c7a6b96e30, memory blob b994d01a10ba351b293c99d6d2ada683e7c0d665.
+- Уточнено различие идентификаторов: work_e0... — Direct Ops work binding, а не Codex task ID. read_task(task=work_e0...) ответил not_found, list_tasks(project=regional-knowledge-base, search="dataset checkpoint") вернул 0 tasks. Это не опровергает существующий work binding: его jobs находятся через direct_ops_v2(operation="job_list", payload={work_id: ...}). Не использовать Codex/OpenCode для «возобновления» этого binding.
+
+### Job receipts, прочитанные в этой итерации
+
+- PASS job_f038297d92b71871de63559d: tmp_run_checkpoint_focus.py, /usr/bin/python3, PYTHONPATH=src, exit 0; 11 passed / 4.04 s. Покрыты grouped control bytes, recovery после lost finalize/verify ACK, late control CAS, quiet-window restart, writer retirement/overlap guard, reuse v1 baseline grant + rebase.
+- PASS job_1803e013f18ef55ab49eace4: 5 passed / 7.26 s. Проверены export только объектов за baseline, fresh Dataset restore с v1 baseline + streamed delta в двух вариантах, v2 promotion с baseline reuse/cumulative delta, workcycle baseline grant/rebase.
+- PASS job_a7d81ea8805508ba2779d7b8: 2 passed / 5.40 s, fresh Dataset import v1 baseline + streamed delta (False и True).
+- PASS job_c288a55e5786da5d4cbf8fbc: 1 passed / 5.05 s, v2 promotion reuses baseline and covers only cumulative delta.
+- PASS job_47ce040276660743a119705e: 1 passed / 3.24 s, workcycle reuses verified journal baseline grant and rebases after clean host.
+- PASS job_1608e5e58cfdd067cc9ce417: export-delta test, exit 0.
+- PASS job_c3066ad364a169c4f78d4bd8: recovery-store script tmp_run_recovery_store_tests.py, exit 0; точный test count не surfaced — не придумывать число.
+- PASS job_c78a8bf11bbd3cbfe5a5d3d0: Dataset base script tmp_run_dataset_base_tests.py, exit 0; точный test count не surfaced.
+- FAIL job_49e81869b66426bc68d56885 и повторный FAIL job_b1d6830466e7007921f691f9: focused spool test test_work_cycle_serializes_dataset_journal_to_bounded_disk_spool. Actual PreparedControlFile.size=11,203,648, expected serialized bytes length 11,204,148; точное расхождение 500 bytes. Actual spool rolled to disk; object_count=128; SHA256 actual output a6a95946b9a2f217c8b7f468cf6094bcef714b0dcdc1beacc9bbea8d1718e3cc. Assertion failed; причина 500-byte difference пока не локализована. Это реальный failing test, нельзя маскировать как успешный streaming test.
+- FAIL job_bc71cd70de6836c95ff9583b: pytest collection error, ModuleNotFoundError: No module named 'regional_knowledge', Python 3.14 invocation без PYTHONPATH=src; exit 4. Классификация — environment/import-path invocation failure, не свидетельство дефекта тестируемого кода.
+- Ранее сохранённые базовые результаты из §§35,38,44 остаются: checkpoint suite 40 passed; recovery journal/source history 79 passed; focused checkpoint 11 passed. Они не доказывают real Kaggle provider token reuse, end-to-end candidate publication или production rollout.
+
+### Вывод и следующий шаг
+
+- Unit evidence теперь поддерживает локальный compatibility path v1-baseline + cumulative delta на уровне export/import/promote/workcycle. Но provider-backed Kaggle token reuse и полный fresh-control-host restore реальным Kaggle Dataset остаются UNKNOWN.
+- Немедленный кодовый blocker — понять точное расхождение 500 bytes в spool test: сравнить writer serializer и fixture serializer, установить, какой формат является контрактным, исправить источник несовпадения, сохранить проверку exact SHA/size, затем запустить связанные tests с PYTHONPATH=src. Не менять production.
+- После этого — безопасно reconcile remote branch ca43c489... с dirty checkout 648e0cc..., сохранив перечисленные восемь tracked diffs и все untracked probes. Затем проверить реальный Kaggle candidate path, token reuse, exact readback и чистый restore.
+- В этой итерации production service, Kaggle kernel, Dataset version, PostgreSQL, recovery rows и pointer не менялись.
