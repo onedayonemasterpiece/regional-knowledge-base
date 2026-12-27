@@ -383,3 +383,11 @@ For every further incident-work iteration:
 - The owner requires one persistent incident file plus one persistent working-memory file, and every new session must read both before any diagnosis/action. The canonical pair is this incident file and docs/restore-context/rkb-pg-checkpoint-journal-20261227.md.
 - Registry readback for inc_03be1a0ac1836f94e28e6aac still returns a top-level title/summary about the older Herrmann/SEM/BGE startup episode, although its timeline contains the 2026-12-27 PG checkpoint observations recorded here. Treat the checkpoint document and its explicit scope as authoritative; do not switch to the Launcher, MCP OOM or old writer-generation sibling incidents. Registry metadata/scope mismatch remains an item to reconcile, not grounds to invent a new incident.
 - The documentation branch is chatgpt/fix-dataset-checkpoint-oom-20261227. At this read, remote HEAD is 692a832142a2151d4368635d102e74ed2c9206ac, three commits ahead of local worktree HEAD 648e0cc4e32b6cb20606b6a13aa144fad338c9e3. The current local worktree has pre-existing uncommitted implementation edits; preserve them and reconcile the branch before any Git write. No production service, Kaggle kernel, Dataset, PG data, or recovery pointer was mutated by this documentation action.
+
+
+## 46. Canonical document pair published and read back — 2026-12-27 11:55 UTC
+
+- Published this incident file and the single working-memory document on branch `chatgpt/fix-dataset-checkpoint-oom-20261227`; both were then fetched from GitHub by exact path and verified present.
+- Working memory: `docs/restore-context/rkb-pg-checkpoint-journal-20261227.md`. It records the owner's correction that v1189 is not an agent-delivered fix, the exact production/code boundary, architecture choices, known tests, unresolved UNKNOWNs, side-effect restrictions and mandatory continuation protocol.
+- The remote copies are now the canonical pair for new windows. Read this incident file first and the memory file second before any further work. Keep updating these same two files; do not create parallel handoffs.
+- The local investigation worktree remains dirty and behind the remote branch; no attempt was made here to reconcile or overwrite it. No production service, Kaggle kernel, Dataset, PG data or recovery pointer was mutated.
