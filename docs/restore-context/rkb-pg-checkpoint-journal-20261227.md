@@ -571,3 +571,32 @@ covered_version означает, что точные байты объекта 
 6. Apply existing guarded `run(merge_sha, True, with_bge_controller=True)`: online backup of 115MB corpus SQLite, exact CAS files, daemon reload, two service restarts, health/PID/effective path/ExecStart proof and rollback if failure.
 7. Launch next Kaggle notebook version only after service source is deployed; verify its source version has merge SHA and updated baseline/delta source.
 8. Execute actual cumulative journal delta publication/readback/hash/fresh-host restore; only then pointer promotion. Incident OPEN until completed.
+
+
+## 24. Merge release materialized and apply=False preflight passed — v487 still active — 2026-12-27 17:31–17:33 UTC
+
+### Mainline
+
+- PR #987 merged at `f9376803ded112e9537c9c6dc399b53a2255d2d4`.
+- `git fetch origin main` updated refs/objects only; `origin/main` equals exact merge SHA. Root tracked worktree preserved at HEAD `2fe836d741b45c821fbc4ebca245c6e269e0855f`, dirty status 3 tracked entries and status SHA256 `f68785cafa11275cbb0d6e879dbfd174ffa19e5b1f206f1285c7271364129f8a`. Never checkout/reset/clean/pull it.
+- Exact release path `/home/dev/.local/share/regional-knowledge-base/releases/f9376803ded112e9537c9c6dc399b53a2255d2d4/source`; marker exact merge SHA; helper SHA256 `63ac97ffd19402ebbc2b59d12518519f18c9e6f78dcab1fb290b5ac289cce7df`.
+- Exact `run(merge_sha,False,with_bge_controller=True)` passed in job `job_98b9ec8a8618817099072510`, 22.05 s. preflight pass, SQLite runtime 3.46.1; services intended: API then BGE. No writes/backups/daemon reload/restarts.
+- Final plan 8/8 changed; all current old SHA/modes/sizes still matched §59 rehearsal. New planned SHA of each file is fully in Incident §61. Old SHA prefix matches retained. Stale API acceptance file absent from plan. Do not apply a different SHA/plan; repeat if any file drifts.
+
+### Live Kaggle run v487
+
+- Official Kaggle status at 17:32 UTC RUNNING. Run `98ee150b-0b45-47c4-b649-d1bc2161a907`, version 487, incarnation `_AKtPwvmnubAn4SQ3kxC4uYdTg2qvY3b`.
+- At 17:31:46 UTC queue has 338 done, no pending/claimed, status ready/launch_state dispatched, successor null, spool 70040/accepted 70039. This is not a terminal receipt.
+- API logs at 17:31:29–17:31:34 show live SOURCE_READ; adapter read status ok; emitted 8396, dropped 32, failed 0. Keep run intact. Do not restart the currently serving old API/controller yet.
+- Services remain API PID 1068818 / release `b2fad8...`; controller PID 1391 / release `9f879...`.
+
+### Current Dataset
+
+- Exact CLI `datasets files zigomaro/rkb-pg-checkpoints` at 17:33 UTC: base-manifest 2,769 B; full journal-control 1,871,842,809 B; PG blob 8,899,655,680 B; source-control 19,238 B; no journal-delta. No new capture has been completed.
+
+### Backup / deploy and next
+
+- Offline backup disk preflight (read-only) still has 18.43GB free; requires 249,012,224 B for 115MB corpus DB +128MiB. Actual backup absent.
+- Wait for actual provider terminal COMPLETE + exact guarded idle-drain success. Only then call the final merged immutable script `run(merge_sha,True,with_bge_controller=True)`, verify backup hash/receipt; CAS all eight files; daemon-reload; restart API+BGE; health/PID/paths/ExecStart proof.
+- Recheck notebook source revision and then publish actual cumulative `journal-delta.json`, verify exact Dataset readback/hash, restore fresh host with matching generations/sequence/prefix/head, finally pointer CAS.
+- Incident remains OPEN.
