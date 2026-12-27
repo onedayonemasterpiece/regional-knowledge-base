@@ -430,3 +430,10 @@ For every further incident-work iteration:
 - Немедленный кодовый blocker — понять точное расхождение 500 bytes в spool test: сравнить writer serializer и fixture serializer, установить, какой формат является контрактным, исправить источник несовпадения, сохранить проверку exact SHA/size, затем запустить связанные tests с PYTHONPATH=src. Не менять production.
 - После этого — безопасно reconcile remote branch ca43c489... с dirty checkout 648e0cc..., сохранив перечисленные восемь tracked diffs и все untracked probes. Затем проверить реальный Kaggle candidate path, token reuse, exact readback и чистый restore.
 - В этой итерации production service, Kaggle kernel, Dataset version, PostgreSQL, recovery rows и pointer не менялись.
+
+
+## 49. Readback после обновления continuity-файлов — 2026-12-27 12:24 UTC
+
+- Section 48 и расширенный memory context опубликованы последовательными изменениями GitHub Contents API в этой же feature branch; exact readback подтвердил incident blob 85831a8944ce055358584927b4a7a202b36ebd52 (70,770 chars / 433 lines) и memory blob b57795951e75527370f48cc62abd4f0291e1a4da (28,053 chars / 283 lines).
+- Последующий Direct Ops remote_head показал branch HEAD 13be9e9b83e57263a09d48f07e5c2abb8dcecaf5, а локальная tracking ref пока ca43c489d2cf1a427be8f04208b60112d390d37d. Локальный checkout всё ещё 648e0cc4e32b6cb20606b6a13aa144fad338c9e3. Для продолжения сначала снова выполнить git_fetch и затем сравнить состояние; не считать tracking ref свежей.
+- Никаких source/production данных это обновление не меняло.
