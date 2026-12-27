@@ -1682,3 +1682,51 @@ This append records delivery bookkeeping after §18.27. It does not change produ
 **Next gates:** exact-head Python 3.12/3.13 CI success on PR #980 → merge → restore and verify DevCoveer host/tunnel operations → versioned MCP-only preflight/deploy and exact PID/CWD/PYTHONPATH/release-marker readback → same Kaggle run WSS reconnect → observe `dataset_recovery_control_spooled` → all three control uploads and `package_json` → Dataset READY and exact archive/control file/hash readback → pointer promotion above base_sequence 66843 → `dataset_checkpoint_verified` → next frozen target carries the promoted pin.
 
 Until those readbacks exist, production checkpoint remains **NOT FIXED / NOT ACCEPTED**.
+
+
+### 18.29. Architecture review: Dataset upload path and recovery-journal necessity — 2026-12-27 morning
+
+This review was prompted by the owner questioning whether the monolithic `journal-control.json` needs to be streamed at all, whether it can be attached directly through the Kaggle Dataset API, or whether the journal should live in a separate Dataset. No production architecture or data contract was changed by this review.
+
+**Exact current CI status for the narrow WorkCycle repair:**
+- PR #980 exact head remains `e523b14c9a826a81ea3f91c0a114eb95801ccb3e`.
+- GitHub Actions run **52030571335** completed **success**: Python 3.12 job **160875783880** and Python 3.13 job **160875783550** both terminal success.
+- Launch-envelope / actual-metadata run **52030571371** also completed **success**.
+- PR #980 remains draft/unmerged/undeployed. Green CI proves this exact source head passed the configured CI; it does not prove production Dataset publication or a new saved checkpoint.
+
+**What actually moves, and where:**
+1. The large PG physical archive is produced by the Kaggle worker. The existing `DatasetSnapshotTicketIssuer.issue_upload()` obtains a signed Kaggle blob upload grant. `NativeSnapshotTransfer.upload()` streams the local PG archive from the notebook directly to its signed provider-storage URL in 1 MiB chunks, checking exact local size/SHA and the provider response receipt. It is not routed through MCP RAM and is not streamed back into the notebook.
+2. `journal-control.json` is constructed on the RKB MCP/controller side from the private local SQLite-backed `DatasetRecoveryStore`. The control-file grant is reserved via the Kaggle SDK, then `_put_control()` streams the prepared file directly to its signed Kaggle/GCS storage URL. The journal file is not sent to the notebook as an upload input.
+3. `KaggleDatasetPublisher.finalize()` then calls the official Kaggle `create_dataset_version` endpoint with the pre-uploaded blob tokens and descriptions. The PG archive, base manifest, source control and journal control are attached to one immutable Dataset version, which keeps the PG base and its recovery state atomically bound.
+
+**Why the journal file exists — it is not disposable upload metadata:**
+- On a fresh control host, `DatasetRecoveryStore.__init__()` reads the exact pinned `checkpoint.journal` file from the published Dataset version with `publisher.read_control()`.
+- `DatasetRecoveryStore._import()` validates the journal codec, manifest/control bindings, object keys, per-object size and tokens, then reconstructs `rkb_dataset_recovery_objects` in the new host's private SQLite queue.
+- This is how the RKB recovery/control state is reconstructed after loss/replacement of the local control disk. Removing the journal artifact without replacing that durability source would lose operation/outcome/control state on a new host.
+- The current operational contract says Kaggle Dataset is the primary versioned PG/recovery baseline and Yandex is the independent weekly backup; the historical S3 snapshot/recovery path is a legacy adapter, not permission to silently move the primary recovery journal back to online S3. Weekly Yandex is not an adequate replacement for the current Dataset checkpoint boundary.
+
+**Why the obvious “just add the file through the API” shortcut is not a free bypass:**
+- Kaggle's current API exposes `create_dataset_version` with file `content` bytes, while the supported CLI version command takes a local folder containing the updated files and metadata. References: [Kaggle API Dataset methods](https://www.kaggle.com/docs/mcp) and [official Kaggle CLI Dataset commands](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets.md).
+- RKB already uses the direct official SDK `create_dataset_version` path. It first uploads large bytes to Kaggle's signed blob URL and then attaches the returned opaque tokens. Using inline content bytes would still transfer the same bytes to Kaggle and may materialize them in the MCP/API request; it does not eliminate the data movement. Using the CLI would require the files to exist in a local upload directory and must not cause the 8.9 GB PG archive to be downloaded from the notebook to MCP merely to re-upload it.
+- A separate Dataset is possible, but it would split one currently atomic recovery checkpoint into two provider resources. A safe design would need a composite pin `(pg_dataset_ref, pg_version, journal_dataset_ref, journal_version, journal_manifest_sha)`; publish and read back the journal version first, publish the PG version referencing that exact journal version second, and only promote the composite pointer after both are READY and exact-readback verified. Crashes can leave orphan journal versions (safe but requiring retention), and mismatched pins must never be treated as Saved. A separate Dataset does not by itself reduce bytes or memory; it only helps if journal and PG checkpoint lifecycles are deliberately decoupled.
+- Therefore, the preferred immediate consistency model remains **one Dataset version per saved checkpoint**, unless measured size/cadence demonstrates a compelling reason to split it.
+
+**A further memory issue found beyond PR #980:**
+- `KaggleDatasetPublisher.read_control()` downloads a complete control file into `BytesIO` and returns `getvalue()`.
+- Fresh-host `DatasetRecoveryStore.__init__()` then holds the complete journal bytes and `_import()` uses `json.loads()` and builds an in-memory object dictionary before inserting into SQLite.
+- The promotion path also calls `read_control(checkpoint.journal)` for the whole file and parses/inspects its contents before advancing the local recovery pointer.
+- Consequently, PR #980 fixes the periodic writer's bypass of the original streaming serializer, but it does not yet establish a bounded-memory guarantee for the complete lifecycle `build → upload → Dataset version → readback → import/promote`. It must remain a narrow fix candidate, not be labelled full production repair.
+
+**Recommended architecture direction for the next implementation:**
+1. Keep one atomic Dataset version binding the PG archive, base manifest, source control and recovery state.
+2. Replace the monolithic JSON recovery export with a streamable, disk-backed recovery artifact: first candidate is a minimal standalone SQLite snapshot (or bounded framed/chunked records) containing only the exact recovery objects/tokens needed for the pinned checkpoint. Do not copy the whole live RKB control DB.
+3. Build that artifact row-by-row from the existing SQLite queue; stream upload to the existing signed Kaggle blob URL; read it back to a private temp file with incremental size/SHA verification; validate schema/integrity; import into the destination SQLite queue with bounded batches/transactions. Promotion must compare exact rows/tokens/coverage without `BytesIO`, `json.loads(whole_file)`, or building a second full in-memory dictionary.
+4. Keep the existing immutable checkpoint identity, exact PG sequence/generation binding, writer fencing, publication intent, remote readback and pointer promotion. A format change must be versioned and backward-compatible with existing `rkb.dataset-journal.v1` checkpoints.
+5. Consider immutable delta/segment files or a separate journal Dataset only after measuring real journal bytes, row count, growth rate, upload/readback time and peak RSS. Any delta chain must have a bounded compaction/recovery path and exact pinned predecessor chain; any separate Dataset needs the composite two-resource promotion described above.
+
+**What is still UNKNOWN / not measured:**
+- The current live journal-control file's actual size, object count and per-object size distribution were not obtained in this review. A direct Kaggle `datasets.get` call was denied by the connected Kaggle app (`datasets.get` permission); the DevCoveer host tunnel also remained unavailable from the preceding window. Do not invent a current file size or claim the local queue is measured.
+- We have not run a real Kaggle proof that file-only Dataset version updates preserve untouched files across versions; do not rely on that assumption for a delta-file design until verified with a disposable private test Dataset and exact file listing/readback.
+- No production code, Dataset version, recovery pointer, Kaggle notebook, controller or live run was changed by this architecture review.
+
+**Decision for the immediate work:** keep PR #980 open as a tested narrow WorkCycle writer fix, but leave it draft and do not deploy it as the whole solution. The next code change should target the complete bounded journal artifact lifecycle, after obtaining the missing size/cadence inventory from the restored host. Production remains **NOT FIXED / NOT ACCEPTED** until the same-run Dataset version is READY, its exact archive and recovery artifact bytes/SHA are read back, the recovery pointer is promoted beyond base_sequence 66843, `dataset_checkpoint_verified` is emitted, and the next frozen target uses that promoted pin.
