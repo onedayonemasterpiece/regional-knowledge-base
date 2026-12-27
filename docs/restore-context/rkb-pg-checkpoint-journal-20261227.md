@@ -436,3 +436,32 @@ covered_version означает, что точные байты объекта 
 3. Determine whether v487 has left QUEUED; never cancel or drain on QUEUED alone. No parallel Kaggle kernel.
 4. After a safe rollout route, deploy baseline+delta mainline changes without destroying current importer availability. Notebook source/version delivery is a separate gate.
 5. Then perform provider-backed PG Dataset publication with cumulative `journal-delta.json`, exact listing/readback/hash, fresh-host restore and pointer CAS only after proof. Incident remains OPEN.
+
+
+## 19. Продолжение: effective-pin rotation fix PR #987 и живой v487 — 2026-12-27 16:55–17:00 UTC
+
+### v487 / live state
+
+- Last official Kaggle CLI at 16:58:42 UTC (profile zigomaro) reports kernel `RUNNING`, not QUEUED. Run `98ee150b-0b45-47c4-b649-d1bc2161a907`, provider version 487; API sees runtime incarnation `_AKtPwvmnubAn4SQ3kxC4uYdTg2qvY3b`.
+- Controller PID 1391 release `9f879963396b2f069ecbda1695d3c42351283f26`, NRestarts=0; API PID 1068818 release `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`, NRestarts=2. Both unchanged. Do NOT restart while v487 is active.
+- Fresh API evidence: SOURCE_READ and RESULT_ACK frames continue; adapter terminal event `status=ok`; recovery original_caption phase receipt `2dc2aa60-e2ce-4763-a28e-1407151981f3` accepted. This is productive traffic, not terminal checkpoint evidence.
+
+### PR #987 code state
+
+- PR https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/987; branch `chatgpt/rkb-runtime959-rotation-fix-20261227`; base `4028e800efa54b36790b2199f4767a9d9160b6b9`; head `4b07d094f8963daef598cde3d90556186a2f6d21`; 2 files, +156/−52, mergeable=true, still open.
+- Current latest CI `52141515251` on head `4b07d0...` was still installing test dependencies at last observation. Earlier runs `52141058643`, `52141208840`, `52141499031` are earlier per-commit workflow runs; don't treat their results as current head checks. Wait for the latest run's Python 3.12 and 3.13 tests and require green before merge.
+- Source modifications: optional `with_bge_controller` in planner/deploy; fixed BGE controller base override signature check (`RKB_BGE_TRANSPORT`), retarget of direct `Environment=PYTHONPATH`, controller absolute `ExecStart` under the immutable release root, update of active runtime pin plus active EnvironmentFile via existing helpers; fail closed if active pin/envfile absent.
+- Rotation helper sets user-bus context, verifies API and controller ancestry, uses exact same effective-pin config plan and atomic CAS/rollback, systemd daemon reload, then checks both effective WorkingDirectories and controller ExecStart before self-exec.
+- Existing deploy `run()` uses the BGE flag to include controller in its normal backup/configure/daemon-reload/restart/health/verify/rollback transaction. It now checks the effective BGE ExecStart before the first restart. New test verifies same-release API+BGE deployment, in addition to the rotation/rollback/missing-env tests.
+- Important test fixture safety fix: `BGE_CONTROLLER_OVERRIDE` is patched to the isolated temp path in the test setup. It must not be left unpatched in future tests, because the module constant is computed before UNIT_DIR is patched.
+- Branch commits are GitHub API source edits; root checkout remains untouched/dirty. No prod drop-ins, service, Kaggle kernel, Dataset version, PG state or pointer were modified by this PR.
+
+### Next action
+
+1. Poll current run 52141515251 jobs for both Python versions; don't merge while tests are running or failed.
+2. Read current Kaggle status and controller/API queue receipts. Keep v487 running; wait until provider terminal and queue pending=0/claimed=0 before drain.
+3. After CI green, merge #987 and fetch the resulting main commit into root as objects only (no checkout/reset/clean).
+4. Invoke exact new immutable release's deploy_story_registry.py dry-run with `with_bge_controller=True`; verify full config plan and SQLite backup headroom before apply.
+5. At a proven safe boundary, execute existing run(apply=True, with_bge_controller=True) transaction, inspect backup receipt, both service PIDs/release SHA, effective ExecStart/cwd and health.
+6. Then execute actual PG checkpoint publication with cumulative `journal-delta.json`, exact Dataset listing and SHA/readback; restore from a fresh host; only then compare-and-swap/promote pointer. Never claim §54 v1190 capture was new delta.
+7. Keep API warning `restore_current_attachment_unavailable` separate for fresh investigation. Incident remains OPEN.
