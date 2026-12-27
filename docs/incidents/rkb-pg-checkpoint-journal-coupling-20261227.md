@@ -769,3 +769,19 @@ The source/test implementation is now available in the mainline PR, but producti
 3. Fetch merged main object without touching dirty tracked root worktree; materialize final commit, then repeat full planner against its exact immutable release path/SHA (all eight current old-file SHAs must still match; atomic CAS fails closed otherwise).
 4. Confirm v487 terminal and guarded idle drain before `apply=True`; then use the existing backup/CAS/daemon-reload/two-service restart/health/PID+ExecStart validation and rollback path.
 5. Produce actual Dataset `journal-delta.json`, exact provider readback/hash, fresh-host restore and pointer promotion proof. Incident remains OPEN.
+
+
+## 60. Effective-pin rotation fix merged to main — 2026-12-27 17:26 UTC
+
+- PR #987 merged successfully with expected-head guard. PR head was confirmed exactly `34e331c1788cb5956364f1ae10b09c585b1ce256`, open and mergeable, and both jobs of workflow `52143194817` were completed success immediately before merge.
+- Merge commit: `f9376803ded112e9537c9c6dc399b53a2255d2d4`. Mainline now contains the existing effective-pin BGE/API rotation repair.
+- CI evidence on exact PR head:
+  - Python 3.12 job `161236695934`: success; pytest summary `4617 passed, 42 skipped, 5 warnings in 527.90s`.
+  - Python 3.13 job `161236696259`: success.
+  - Targeted local deploy regression suite from exact PR contents: 15/15 passed in 2.83 seconds.
+- Change is limited to `scripts/production/deploy_story_registry.py` and `tests/test_deploy_story_registry.py`. It reuses existing config planner, backup, CAS, rollback, health and systemd deploy operations; no new service/queue/database/override.
+- Production services were not changed at merge time. Last known API PID 1068818 remains release `b2fad8dc...`; controller PID 1391 remains release `9f879963...`. v487 kernel was RUNNING at 17:24 UTC with read traffic and an accepted `source_history` result.
+- **Critical next step:** fetch merge commit objects into root repository without touching dirty tracked files, materialize immutable release `f937680...`, inspect its release marker/code SHA, and invoke its `run(merge_sha, False, with_bge_controller=True)` preflight. Compare all eight planned old-file SHA/modes and disk/backup preconditions. This is read-only except fetching Git objects and materializing the immutable release directory.
+- Do NOT apply/restart until v487 has positive provider terminal proof and the existing guarded idle-drain gate accepts it. The recent 309-done/zero-unfinished queue snapshot is not terminal proof; API continued dispatching SOURCE_READ and accepted recovery history.
+- Once deployment safely applies, re-verify both service PIDs/release SHA/effective WorkingDirectory/BGE ExecStart/health. Then verify notebook source delivery separately and publish/read back the real cumulative `journal-delta.json` on the existing Kaggle Dataset. A fresh-host restore with matching db/writer generation, applied sequence, prefix SHA and journal head must pass before pointer CAS/promotion.
+- Incident remains **OPEN / NOT RESOLVED**.
