@@ -637,3 +637,31 @@ covered_version означает, что точные байты объекта 
 - Incident remains OPEN pending first genuine post-base checkpoint/delta publication + exact provider readback + fresh-host restore + pointer promotion.
 
 - Seed residue guard: 1,241 `pending` rows all have `package_json=NULL` and `version=NULL`; they are not actual provider versions. Indexed exact-key lookup for baseline1190 + sequences70039/70040/70041 returned no row (candidate keys: `b6b057a6…`, `2e38d78a…`, `676ec55d…`). Bulk job-idempotency crosswalk timed out; provenance per placeholder remains UNKNOWN. Do not bulk scan/retry or delete these rows; they do not block the next eligible checkpoint key.
+
+
+## 26. Dataset v1191 published; delta control readback matched; verification/pointer still pending — 2026-12-27 21:31 UTC
+
+### Continue from existing checkout only
+
+- Root ops checkout: `/home/dev/projects/regional-knowledge-base`, HEAD `2fe836d741b45c821fbc4ebca245c6e269e0855f`; keep dirty tracked files. No reset/clean/pull and no new worktree.
+- Existing code worktree: `/home/dev/projects/rkb-native-cause-stack-safe-wt`, branch `chatgpt/pg-checkpoint-baseline-delta-main-20261227`, HEAD `b95cc9d2c6747acdf6d2c6c31ccc657d43303987`, Work ID `work_e0d805d30ecdd868dfabce68`. Preserve its untracked diagnostics.
+
+### Production and checkpoint receipts
+
+- Main release `f9376803ded112e9537c9c6dc399b53a2255d2d4` remains deployed on API PID 1436890 and BGE controller PID 1436897.
+- Current Kaggle run v488 stays RUNNING; same run `40de845b-5c7b-47cb-9e3c-6139ef68d6f4`, same incarnation, connection_generation2, no duplicate run.
+- Recovered exact source.stage orphan for `ce108ad0-ba50-460c-ab7d-ce092daa0105`, batch10 pages15–18, key `source-stage:ce108ad0-ba50-460c-ab7d-ce092daa0105:10:0`; exact frozen payload replayed through existing `book_ingest(stage)`. Sequence70040 became ACCEPTED/APPLIED. Production later advanced to at least sequence/accepted 70244.
+- Dataset v1191 is visible from Kaggle CLI. Seed `state='published'`, base_sequence70086, `journal_base_version=1190`, database generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`.
+- PG archive 8,903,096,320 B SHA256 `abfa72e844ef3abb90430163b86c3c0a26bdbb2b71b3861e3cda5377dfbe33a7`.
+- Delta 4,899,679 B, 779 objects, SHA256 `2651755260220a284dbdbb93224dc3b2d0704281221878a80366a6d9b08b8e58`.
+- Baseline journal-control reused from v1190 unchanged: 1,871,842,809 B, SHA256 `6a40cda2b71e021c25e5e0c71122e01353ffe5d6ca43db8d2d90880a0855411b`.
+- Provider downloads of v1191 `journal-delta.json`, `base-manifest.json`, `source-control.json` were performed; compare with local package using `.devcoveer/runtime-tmp/pg_checkpoint_v1191_control_readback_hashes_20261227.py`. Delta also decoded as v1 envelope with 779 objects.
+- Current Saved pointer audit still shows v1190/base70039. v1191 seed remains `published`, not `verified`. Native `dataset_verify` for v1191 remains `pending`; do not call it Saved/verified until terminal success + pointer readback.
+- One earlier capture at expected sequence70046 produced a different blob and upload reservation but no Dataset version; v1191 came from expected sequence70086. There are many old `reserved` rows in `rkb_dataset_blob_upload`; no bulk cleanup or replay.
+- Full fresh-runtime restore of v1191 plus baseline/delta import remains separately unproven; do not close incident after provider file-list/readback alone.
+
+### Immediate next step
+
+- Resume the exact v1191 `dataset_verify` handle/status; do not trigger another checkpoint or new kernel while this verification remains in progress.
+- When it succeeds, verify seed row state=verified and local `rkb_dataset_recovery_store.latest_json` points to version1191/base_sequence70086.
+- Then validate a fresh Kaggle runtime restore from v1191 and compare database/writer generation, applied sequence, prefix SHA, journal head; only then close incident.
