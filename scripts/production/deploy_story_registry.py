@@ -37,6 +37,8 @@ BACKUPS = STATE / "backups" / "story-registry"
 SERVICE = "regional-knowledge-base.service"
 INDEXER_SERVICE = "regional-knowledge-indexing.service"
 GRAPH_SERVICE = "regional-knowledge-graph-discovery.service"
+BGE_CONTROLLER_SERVICE = "regional-knowledge-bge-controller.service"
+BGE_CONTROLLER_OVERRIDE = UNIT_DIR / "regional-knowledge-bge-controller.service.d/90-kaggle-bootstrap.conf"
 GRAPH_OVERRIDE = UNIT_DIR / "regional-knowledge-graph-discovery.service.d/90-model-led-locations.conf"
 INDEXER_OVERRIDE = UNIT_DIR / "regional-knowledge-indexing.service.d/90-story-ingestion.conf"
 BRANCH = "chatgpt/auto-story-extract-on-book-ingest-20261009"
@@ -210,11 +212,11 @@ def release_environment(previous, source, sha):
     return "".join(lines)
 
 
-def retarget_override(previous, source, *, late=False):
+def retarget_override(previous, source, *, late=False, controller=False):
     """Preserve every unrelated directive, especially M2M EnvironmentFile links."""
     lines = previous.decode("utf8").splitlines(keepends=True)
     service = False
-    working = pythonpath = 0
+    working = pythonpath = exec_start = 0
     for index, line in enumerate(lines):
         stripped = line.strip()
         if stripped.startswith("["):
@@ -232,7 +234,18 @@ def retarget_override(previous, source, *, late=False):
                     raise RuntimeError("mixed late PYTHONPATH assignment: refusing rewrite")
                 pythonpath += 1
                 lines[index] = "Environment=PYTHONPATH=" + str(source / "src") + "\n"
-    if working != 1 or (late and pythonpath != 1):
+        elif controller and re.match(r"^\\s*ExecStart\\s*=", line):
+            value = line.split("=", 1)[1].strip()
+            if value:
+                tokens = shlex.split(value)
+                matches = [i for i, token in enumerate(tokens)
+                           if token.endswith("/scripts/production/bge_kaggle_controller.py")]
+                if len(matches) != 1 or not tokens[matches[0]].startswith(str(RUNTIME) + os.sep):
+                    raise RuntimeError("unexpected BGE controller ExecStart release pin")
+                tokens[matches[0]] = str(source / "scripts/production/bge_kaggle_controller.py")
+                lines[index] = "ExecStart=" + shlex.join(tokens) + "\\n"
+                exec_start += 1
+    if working != 1 or (late and pythonpath != 1) or (controller and exec_start != 1):
         raise RuntimeError("unexpected release pin configuration")
     return "".join(lines)
 
@@ -304,7 +317,7 @@ def latest_release_environment_file(unit):
     return selected
 
 
-def configuration_plan(source, sha, *, with_indexer=False, with_graph_worker=False):
+def configuration_plan(source, sha, *, with_indexer=False, with_graph_worker=False, with_bge_controller=False):
     """One candidate, all effective release pins, exact snapshots before changes.
 
     EnvironmentFile overrides Environment. Retarget the final release-backed
@@ -322,22 +335,28 @@ def configuration_plan(source, sha, *, with_indexer=False, with_graph_worker=Fal
         plan[path] = (previous, rendered(previous).encode("utf8"), mode)
 
     add(OVERRIDE_ENV, lambda old: release_environment(old, source, sha), 0o600)
-    selected = [(SERVICE, OVERRIDE)]
+    selected = [(SERVICE, OVERRIDE, False)]
     if with_indexer:
-        selected.append((INDEXER_SERVICE, INDEXER_OVERRIDE))
+        selected.append((INDEXER_SERVICE, INDEXER_OVERRIDE, False))
     if with_graph_worker:
-        selected.append((GRAPH_SERVICE, GRAPH_OVERRIDE))
-    for unit, path in selected:
+        selected.append((GRAPH_SERVICE, GRAPH_OVERRIDE, False))
+    if with_bge_controller:
+        selected.append((BGE_CONTROLLER_SERVICE, BGE_CONTROLLER_OVERRIDE, True))
+    for unit, path, controller in selected:
         previous = snapshot(path)
-        if previous is not None and b"story-registry" not in previous:
+        if controller:
+            if previous is None or b"RKB_BGE_TRANSPORT=" not in previous:
+                raise RuntimeError("unexpected BGE controller bootstrap override")
+        elif previous is not None and b"story-registry" not in previous:
             raise RuntimeError("unexpected unrelated systemd override: refusing overwrite")
-        add(path, lambda old: retarget_override(old, source) if old is not None else override, 0o644)
+        add(path, lambda old: retarget_override(old, source, late=controller, controller=controller)
+            if old is not None else override, 0o644)
         late = UNIT_DIR / (unit + ".d") / LATE_PIN_NAME
         if late.exists():
             add(late, lambda old: retarget_override(old, source, late=True), 0o644)
         active_pin = latest_release_working_directory_pin(unit)
         if active_pin is not None and active_pin not in plan:
-            add(active_pin, lambda old: retarget_override(old, source), 0o644)
+            add(active_pin, lambda old: retarget_override(old, source, controller=controller), 0o644)
         active_environment = latest_release_environment_file(unit)
         if active_environment is not None and active_environment not in plan:
             add(active_environment, lambda old: release_environment(old, source, sha), 0o600)
@@ -439,45 +458,37 @@ def compiler_checkpoint_preflight(source):
 
 def refresh_main_for_rotation():
     """Advance the installed services at the existing pre-launch boundary."""
+    os.environ["XDG_RUNTIME_DIR"] = "/run/user/" + str(os.getuid())
+    os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + os.environ["XDG_RUNTIME_DIR"] + "/bus"
     current = Path(__file__).resolve().parents[2]
     marker = current / ".rkb-release-sha"
     if not marker.is_file(): return  # Development checkouts are not installations.
-    controller = "regional-knowledge-bge-controller.service"
-    api_drop = UNIT_DIR / (SERVICE + ".d/zzzzzzzzzzzzzzz-kaggle-source-acceptance.conf")
-    controller_drop = UNIT_DIR / (controller + ".d/90-kaggle-bootstrap.conf")
     try:
         cmd("git", "-C", ROOT, "fetch", "--no-tags", "origin", "main", timeout=120)
         sha = cmd("git", "-C", ROOT, "rev-parse", "origin/main")
         current_sha = marker.read_text().strip()
         if sha == current_sha: return
-        running = {}
-        for unit in (SERVICE, controller):
+        for unit in (SERVICE, BGE_CONTROLLER_SERVICE):
             path = running_source(unit)
             previous = (path / ".rkb-release-sha").read_text().strip()
             cmd("git", "-C", ROOT, "merge-base", "--is-ancestor", previous, sha)
-            running[unit] = path
         source = materialize(sha)
         compiler_checkpoint_preflight(source)
-        api_raw, controller_raw = snapshot(api_drop), snapshot(controller_drop)
-        old_env = Path([line.split("=", 1)[1] for line in api_raw.decode().splitlines()
-                        if line.startswith("EnvironmentFile=")][-1])
-        env_raw = snapshot(old_env)
-        environment = release_environment(env_raw, source, sha)
-        api_text = api_raw.decode().replace(str(running[SERVICE]), str(source))
-        controller_text = controller_raw.decode().replace(str(current), str(source)).replace(
-            "Environment=RKB_RELEASE_SHA=" + current_sha, "Environment=RKB_RELEASE_SHA=" + sha)
-        if str(source) not in api_text or str(source) not in controller_text:
-            raise RuntimeError("installed release pins do not match running services")
+        plan = configuration_plan(source, sha, with_bge_controller=True)
     except Exception as error:
         logging.warning("main_rotation state=deferred error_type=%s", type(error).__name__)
         return
-    plan = {old_env: (env_raw, environment.encode(), 0o600),
-            api_drop: (api_raw, api_text.encode(), api_drop.stat().st_mode & 0o777),
-            controller_drop: (controller_raw, controller_text.encode(), controller_drop.stat().st_mode & 0o777)}
     changed = []
     try:
         configure(plan, changed)
         cmd("systemctl", "--user", "daemon-reload")
+        for unit in (SERVICE, BGE_CONTROLLER_SERVICE):
+            configured = cmd("systemctl", "--user", "show", unit, "--value", "-p", "WorkingDirectory")
+            if configured != str(source):
+                raise RuntimeError(unit + " effective working directory did not follow candidate")
+        exec_start = cmd("systemctl", "--user", "show", BGE_CONTROLLER_SERVICE, "--value", "-p", "ExecStart")
+        if str(source / "scripts/production/bge_kaggle_controller.py") not in exec_start:
+            raise RuntimeError("BGE controller ExecStart did not follow candidate")
         logging.info("main_rotation state=controller_exec release=%s", sha)
         env = dict(os.environ, PYTHONPATH=str(source / "src"), RKB_RELEASE_SHA=sha)
         os.chdir(source)
@@ -492,17 +503,20 @@ def refresh_main_for_rotation():
         return
 
 
-def run(sha, apply, *, with_indexer=False, with_graph_worker=False):
+def run(sha, apply, *, with_indexer=False, with_graph_worker=False, with_bge_controller=False):
     os.environ["XDG_RUNTIME_DIR"] = "/run/user/" + str(os.getuid())
     os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + os.environ["XDG_RUNTIME_DIR"] + "/bus"
     source = materialize(sha)
     verify_imports(source)
     compiler_checkpoint_preflight(source)
-    units = [SERVICE] + ([INDEXER_SERVICE] if with_indexer else []) + ([GRAPH_SERVICE] if with_graph_worker else [])
+    units = ([SERVICE] + ([INDEXER_SERVICE] if with_indexer else [])
+             + ([GRAPH_SERVICE] if with_graph_worker else [])
+             + ([BGE_CONTROLLER_SERVICE] if with_bge_controller else []))
     if with_indexer and not (source / "src/regional_knowledge/story_ingestion.py").is_file():
         raise RuntimeError("Candidate release has no story ingestion hook")
     plan = configuration_plan(source, sha, with_indexer=with_indexer,
-                              with_graph_worker=with_graph_worker)
+                              with_graph_worker=with_graph_worker,
+                              with_bge_controller=with_bge_controller)
     print(json.dumps({"phase": "preflight", "candidate_sha": sha, "source": str(source),
                       "preflight": "passed", "sqlite_runtime": sqlite3.sqlite_version,
                       "will_restart": units},
@@ -527,8 +541,10 @@ def run(sha, apply, *, with_indexer=False, with_graph_worker=False):
         pid = verify_pid(source, sha)
         indexer_pid = verify_pid(source, sha, INDEXER_SERVICE) if with_indexer else None
         graph_pid = verify_pid(source, sha, GRAPH_SERVICE) if with_graph_worker else None
+        bge_controller_pid = verify_pid(source, sha, BGE_CONTROLLER_SERVICE) if with_bge_controller else None
         print(json.dumps({"phase": "deployed", "sha": sha, "service": SERVICE,
                           "pid": pid, "indexer_pid": indexer_pid, "graph_pid": graph_pid,
+                          "bge_controller_pid": bge_controller_pid,
                           "public_health": "ok",
                           "backup_file": backup["db_backup"]}, ensure_ascii=False), flush=True)
     except BaseException:
@@ -554,5 +570,8 @@ if __name__ == "__main__":
                         help="Update both MCP and the accepted-revision activation worker")
     parser.add_argument("--with-graph-worker", action="store_true",
                         help="Update candidate-discovery policy in the existing graph worker")
+    parser.add_argument("--with-bge-controller", action="store_true",
+                        help="Update the existing Kaggle worker controller with the same release")
     args = parser.parse_args()
-    run(args.sha, args.apply, with_indexer=args.with_indexer, with_graph_worker=args.with_graph_worker)
+    run(args.sha, args.apply, with_indexer=args.with_indexer, with_graph_worker=args.with_graph_worker,
+        with_bge_controller=args.with_bge_controller)
