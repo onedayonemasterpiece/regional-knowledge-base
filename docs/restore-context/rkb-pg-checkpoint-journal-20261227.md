@@ -280,3 +280,12 @@ covered_version означает, что точные байты объекта 
 - Тексты source/docs в локальном worktree в этой сессии не менялись. В локальной истории Direct Ops виден отдельный text_edit в tests/test_kaggle_dataset_checkpoint.py с operation id op_fa1bd5f6f54687ce5e82d6d7 (12:19 UTC); не приписывать эту правку себе, provenance/автор неизвестен.
 - Не было Kaggle CLI run/push, Dataset publish/prune, PG query/write, service/kernel restart, recovery-row mutation или pointer promotion.
 - Следовательно текущая сессия улучшила достоверность continuity и выявила красный тест; production problem не решена.
+
+
+## 12. Финальная точка после публикации текущего контекста — 2026-12-27 12:24 UTC
+
+- Текущий remote branch HEAD после двух doc commits: 13be9e9b83e57263a09d48f07e5c2abb8dcecaf5.
+- Проверенные текущие blob SHAs: incident 85831a8944ce055358584927b4a7a202b36ebd52; memory b57795951e75527370f48cc62abd4f0291e1a4da. Readback: incident 70,770 chars / 433 lines, memory 28,053 chars / 283 lines.
+- Direct Ops remote_head после публикации сообщил local tracking ref SHA ca43c489d2cf1a427be8f04208b60112d390d37d, то есть tracking ref отстаёт от фактического remote HEAD 13be9e9. Local branch HEAD при этом остаётся 648e0cc4e32b6cb20606b6a13aa144fad338c9e3.
+- Первый шаг следующего окна: git_fetch exact feature branch через Direct Ops, потом project_probe git_state/remote_head/worktree_list. Checkout не обновлялся; dirty tracked files и untracked probes сохранять.
+- Эта запись — последний факт. Не использовать ca43c48 как current remote head после doc updates.
