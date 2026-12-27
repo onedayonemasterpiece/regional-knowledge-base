@@ -334,3 +334,39 @@ covered_version означает, что точные байты объекта 
 3. Git delivery: local feature worktree HEAD 648e0cc remains dirty, current tracked digest 75f50816f71402514c52574375a7af8797da87689ce79b5e30a429f6fdc122a2; eight tracked files modified and tmp probes untracked. Remote branch 2ac0b4cda7ec176b8f0a1198118075521f3ba8a8. Preserve all; no reset/clean/stash. The advanced local baseline+delta implementation is not present on remote.
 4. Production remains untouched until above proof. Do not equate 190 unit passes with a production fix.
 
+
+
+## 15. Продолжение после CI и production readback — 2026-12-27 13:56–15:35 UTC
+
+### Код и receipts
+
+- PR #983 (baseline + cumulative journal-delta.json, streaming import/promote, 64 KiB bytes-parser fallback) был объединён в incident branch. Основной candidate commit a3a48045fd74f664af12594d10d576aa05886969.
+- Обнаружен второй production-scale blocker: prepare_control(base_version=1190) на реальной SQLite 4,284,284,928 B timeout'ился, потому что planner выбирал полный проход основного recovery object index; нельзя было исправлять это повышением timeout.
+- Добавлена таблица rkb_dataset_recovery_delta_coverage(storage,key,covered_version) в существующую SQLite. В неё попадают только ключи, реально включённые в cumulative delta при import/promotion. Export теперь использует partial index rkb_dataset_recovery_pending для NULL covered rows и compact delta coverage table с exact PK lookups для старых delta rows. CAS переписывание исключает stale key по текущему covered_version.
+- EXPLAIN QUERY PLAN job_9a8bee47c21dbb6b05dab698 подтвердил два индексных пути, без исторического scan. Реальный read-only export job_8574587eba94a7a1dbfea92e на v1190 завершился за 3.8s: 349 uncovered объектов / 365,582 B оказались все snapshots (исключены действующим v1 экспортным контрактом); non-snapshot uncovered = 0; delta envelope = 47 B, 0 объектов, SHA256 933d129d80942031972e22c13ce55d398c680db9d808277b644f5bd595060c54.
+- Новые unit tests: 10,000 saved baseline objects, delta import/promotion, CAS после публикации не воскрешает stale object. Локальный полный тестовый прогон job_1b69d15c817719c6c50df2c8: **196 passed in 85.99s**, exit 0.
+- PR #984, head cf0ff1804e77edb6e98854ebc1117fc334483f9c, GitHub CI green: Python 3.12 success (14:18:36Z), Python 3.13 success (14:18:11Z), actual-metadata success, first-book launch-envelope success. PR #984 merged at 15:28:44Z, merge commit 7a4405462aca109b393b3fc89c5aaf6259fef4d6 into incident branch.
+- Оба PR (983, 984) merged в incident branch; это не production rollout и пока не merge в main.
+
+### Точная production recovery граница
+
+- Run v486 6243deb7-a0d0-4940-86cf-e15f5ef0f347, DB generation rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50, writer generation v486.
+- Из последних 2,000 phase jobs: 729 apply (664 applied, 65 rejected_precondition), последняя успешная apply sequence 70039. Control spool sequence=70040, accepted_sequence=70039.
+- Finish job 352b302c-896a-4c58-9e3e-30d1558bec05 привязал final_head sequence=70039, SHA da187ad57aca0ded3130e15aaa18655668dab4a626accc165840b7e8d26ae08b.
+- Verify jobs 07b27021-c40e-4904-a780-a5c2012f6728, 6fdc29bc-add4-4c8c-91e1-962b40274215, de811c62-317d-4ede-b179-cc7962e78e46 явно вернули VERIFIED_INITIALIZED, applied_sequence=70039, schema=49, те же DB/writer generations.
+- Snapshot status 13bd6f74-4551-4e09-8ad5-b12e393083d1 = complete, Dataset version 1190, base_sequence 70039. При этом capture_upload 0b72f9d4-0913-42e3-82aa-2dd1bfd3d41a receipt только started; два dataset_verify receipt (v1189/v1190) всё ещё pending. Точное состояние этих upload/verify boundaries не переписывать как success.
+- Production run по API логам продолжает SOURCE_READ traffic, Kaggle kernel RUNNING. Не перезапускать и не делать capture поверх живого run.
+- Kaggle Dataset status ready; file list остаётся v1189/v1190 тем же набором: full journal-control 1,871,842,809 B, PG archive 8,899,655,680 B, manifest 2,769 B, source-control 19,238 B; journal-delta отсутствует.
+- Provider reuse старого токена доказан только на prune/version path v1190 с теми же pin files. Нет доказательства нового PG checkpoint + delta и свежего реального control-host restore.
+- v1189 не приписывать выполненной работе. Инцидент OPEN.
+
+### Следующий шаг Git
+
+- Incident branch current remote HEAD после PR #984 = 7a4405462aca109b393b3fc89c5aaf6259fef4d; local tracking ref был stale на bd6352 до следующего exact fetch.
+- Main current at latest fetch = 75c338875eedc31f844425a76420b99258a37ca5, diverged from incident branch; merge-base ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041.
+- Main-only commits:
+  - b2fad8dc0ae90043463631a7a281c2c9ddb9a73e: важный streaming writer для journal-control, disk-backed SQLite sort index, streaming HTTPS upload exact SHA/size; сохранить его.
+  - 75c338875eedc31f844425a76420b99258a37ca5: обновлённый AGENTS.md с обязательным маршрутом Kaggle CLI через project="regional-knowledge-base" и profile zigomaro.
+- Не создавать PR всей incident ветки в main: она включает 25 unrelated commits/docs and main has 2 unique commits. Подготовить отдельную branch from current main, graft/cherry-pick only baseline+delta/parser/coverage code + tests, carefully reconcile source seed to preserve main streaming writer. Run all affected suites and CI, then narrow PR to main.
+- Следующие официальные Kaggle CLI reads/actions выполнять через project="regional-knowledge-base"; не использовать events-bot* route.
+
