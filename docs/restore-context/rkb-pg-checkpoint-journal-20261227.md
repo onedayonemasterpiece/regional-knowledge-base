@@ -508,3 +508,27 @@ covered_version означает, что точные байты объекта 
 3. Fetch main ref only (do not checkout/clean dirty root checkout), materialize release, run guarded `run(sha, False, with_bge_controller=True)`, inspect all eight effective systemd/EnvironmentFile targets and SQLite backup headroom.
 4. Keep v487 active unless exact provider terminal and guarded idle drain is satisfied. Deploy with the existing atomic backup/CAS/restart/health/rollback path only at safe boundary.
 5. Produce real cumulative journal delta on the existing Kaggle Dataset, exact readback/hash, fresh-host restore, then pointer CAS. Incident stays OPEN.
+
+
+## 22. Live восьмифайловый planner rehearsal и backup headroom — 2026-12-27 17:17–17:22 UTC
+
+### План без записи
+
+- Вызван точный planner из temp-копии текущего PR #987 head `34e331c1788cb5956364f1ae10b09c585b1ce256` непосредственно против живых systemd drop-ins / EnvironmentFiles: `configuration_plan(source, sha, with_bge_controller=True)`.
+- Только rehearsal формы плана: source был существующий mainline release `4028e800efa54b36790b2199f4767a9d9160b6b9`, а не финальный rollout target. PR #987 ещё не merged; после merge обязательно повторить planner с новым merge SHA и его immutable release path.
+- Planner вернул 8 changed paths: shared story-registry-release.env; API 90-story-registry.conf; API local-archive late pin; active API runtime959 pin + env; BGE 90-kaggle-bootstrap.conf; active BGE runtime959 pin + env. Старые bytes/SHA/modes и planned SHA сохранены полностью в incident §59. У всех 8 размеров old=new; modes preserved (API base/late 0644; active/runtime-env and BGE all 0600). Устаревший API acceptance file в plan не попал.
+- Controller base options (transport/queue) retained, active controller ExecStart moved with release. Job `job_dfb99c9c8153055c67c2a697` success 1.30 s. Только read-only планирование; no write/reload/backup/restart.
+- Atomic configure на apply повторно проверит exact old bytes/snapshots (CAS); любой drift от этого rehearsal означает полный новый dry-run, не overwrite.
+
+### Backup disk guard
+
+- Existing `offline_backup()` uses `RKB_SQLITE_CORPUS_PATH` = `/home/dev/.local/state/regional-knowledge-base/corpus.sqlite3`, requires available disk >= file size +128MiB.
+- Read-only job `job_103466be8ecb4a162977c0ca`: DB 114,794,496 B; state filesystem free 18,428,628,992 B; required 249,012,224 B; margin 18,179,616,768 B; pass. No backup file created. This is corpus SQLite, not BGE queue sqlite 4.28GB.
+- System load at 17:17:19 UTC 9.18/7.65/7.13; MemAvailable 1,491,890,176 B; SwapFree 1,751,916,544 B. Don't overload host.
+
+### Status and sequence
+
+- PR #987 head `34e331c...`; workflow run `52143194817` both py3.12/3.13 still running pytest at last read. Current exact-head local target tests are 15/15 pass. Prior run failed only canonical quote assertion, fixed.
+- v487 kernel still RUNNING. Local queue: 136 done/no unfinished states, run ready/dispatched, successor null; no terminal. Controller/api unchanged.
+- Next: current-head CI green → merge PR #987 → fetch main objects only → materialize exact merge SHA → repeat 8-file plan and old SHA checks → safe v487 terminal/guarded idle drain → apply with SQLite backup/CAS/daemon-reload/restart API+BGE/health/verification/rollback → produce delta Dataset and fresh-host restore → pointer CAS.
+- No live deployment or checkpoint publication yet; incident OPEN.
