@@ -726,3 +726,46 @@ The source/test implementation is now available in the mainline PR, but producti
 1. Poll run `52143194817` both jobs; capture exact success/failure conclusion.
 2. On current head green, merge PR #987; then fetch merged main objects, dry-run exact effective eight-file plan, validate local SQLite online-backup/free-space, and deploy at safe v487 terminal boundary only.
 3. Continue to require actual `journal-delta.json` Dataset readback and fresh-host restore before pointer promotion. Incident remains OPEN.
+
+
+## 59. Live effective-pin planner rehearsal and backup headroom — 2026-12-27 17:17–17:22 UTC
+
+### Exact live configuration plan — read-only
+
+- Imported the exact current PR #987 planner from the temporary isolated copy of head `34e331c1788cb5956364f1ae10b09c585b1ce256`; invoked `configuration_plan(source, sha, with_bge_controller=True)` directly against real host systemd directories and EnvironmentFiles.
+- For shape rehearsal only, target/source was the already materialized `4028e800efa54b36790b2199f4767a9d9160b6b9` main release. This is NOT the final deploy target: #987 has not yet merged, and the final post-merge SHA will be different. The result establishes the planner selects the right files, not that any changes were applied.
+- Planner returned exactly 8 files, all changed, with old/new byte counts identical and modes preserved:
+  1. `/home/dev/.local/state/regional-knowledge-base/story-registry-release.env` — 180 B, mode 0600; old SHA `8893257dfeb3a1290885e11cd0a2fe7cca16b43502ed8a36d36bea5793075620`; planned SHA `291c5fb400598aed8f8689910873e57f53e9b2bbeee5d85e2aa2b85ea05d3ee8`.
+  2. API `90-story-registry.conf` — 313 B, 0644; old `d98eee3e6700ccd4b619c9f3882563cd088841f38d6c6d97903d4c2544bf7dbd`; planned `1d8427289dfd3f81beb6039f61f101820affa6bf0db0c08f3f00bf8ffcae10ae`.
+  3. API `zzzzzzzzzzzzzz-local-archive-20261018.conf` — 262 B, 0644; old `10cbac822f5636334a54bc5c2b7ff7e073869370d80b114676a919454131af70`; planned `0840a14ee098f65efd5a5b6bc8e8a2e4abde421fa5305a5dc6f0551bda5a7cff`.
+  4. Effective API `zzzzzzzzzzzzzzzzzzzzz-runtime959-allocated-first.conf` — 291 B, 0600; old `035ca8db967bac95398777268d2b8242b767c064c6c4cede1d705f6dcb122054`; planned `e7b61f1038a22943d516487fb7adc834da23aa627e0b6302f5cc177ceeb0c74f`.
+  5. API runtime959 EnvironmentFile `runtime959-regional-knowledge-base.service.env` — 387 B, 0600; old `6335c7b15974b3e2785c580a40db6213c4afd5c1318c6dc5e3f6c01ea3624075`; planned `23604bc507497d25e876fb11c4753c79b289fa35a338ddafaa46b15d45b0df4e`.
+  6. BGE base `90-kaggle-bootstrap.conf` — 1,070 B, 0600; old `ecc586d8faad61f1894cff8b4451da284ff980d42f6c71000c53c45f0a719dcd`; planned `31da82a9a8a44527e6129014e59c2bcd821be44b89c7449400874200ba807df1`.
+  7. Effective BGE `zzzzzzzzzzzzzzzzzzzzz-runtime959-allocated-first.conf` — 487 B, 0600; old `c4d9a2a306d26ac45da880d460b8d77dd154dce2bb72cb35201f64eeb99de819`; planned `369576463de089d54fc93610b88853cfe0afe791d466a2f10cf7641d22130f66`.
+  8. BGE runtime959 EnvironmentFile `runtime959-regional-knowledge-bge-controller.service.env` — 180 B, 0600; old `52a630cfbc1a006d6c5caef64c77fc5071cfe32e916cebc02ae8a8a16707e2ca`; planned `291c5fb400598aed8f8689910873e57f53e9b2bbeee5d85e2aa2b85ea05d3ee8`.
+- Stale API `kaggle-source-acceptance.conf` and stale non-effective controller assumptions are not in the plan. Existing base BGE transport/queue directives are retained; controller ExecStart is retargeted.
+- Job `job_dfb99c9c8153055c67c2a697` returned success in 1.30s. It only invoked the config planner; no systemd reload, atomic write, backup, restart, or Kaggle call occurred.
+
+### Backup preflight and host capacity
+
+- Existing deploy `offline_backup()` reads `RKB_SQLITE_CORPUS_PATH` from current service env and requires free disk >= current corpus SQLite file size + 128 MiB. Read-only preflight `job_103466be8ecb4a162977c0ca`:
+  - authoritative local corpus DB `/home/dev/.local/state/regional-knowledge-base/corpus.sqlite3`: 114,794,496 B;
+  - state volume free: 18,428,628,992 B;
+  - exact required free: 249,012,224 B;
+  - spare headroom above requirement: 18,179,616,768 B; preflight PASS.
+- No backup was created. Note the backup is of the 115 MB corpus DB, not the 4.28 GB BGE queue SQLite.
+- Host at 17:17:19 UTC: MemAvailable 1,491,890,176 B, SwapFree 1,751,916,544 B, load 9.18/7.65/7.13. Avoid heavy local full-suite runs or large parallel tasks while production is loaded.
+
+### CI and provider
+
+- PR #987 exact head `34e331c1788cb5956364f1ae10b09c585b1ce256`; latest workflow `52143194817`, both Python 3.12/3.13 still running pytest at 17:17 UTC. Earlier head `4e01932d...` failed only the now-fixed quoted-env assertion.
+- Local targeted tests for current exact head: 15/15 pass in 2.83 s with project `.venv`.
+- Kaggle v487 still RUNNING; local queue read remains 136 done/no unfinished categories, status ready/launch_state dispatched. No provider terminal receipt and no drain/deploy performed. Services remain API PID 1068818 / release b2fad... and controller PID 1391 / release 9f879....
+
+### Next
+
+1. Poll exact-head CI `52143194817` until both Python versions conclude success.
+2. Merge #987 only after both exact-head jobs pass.
+3. Fetch merged main object without touching dirty tracked root worktree; materialize final commit, then repeat full planner against its exact immutable release path/SHA (all eight current old-file SHAs must still match; atomic CAS fails closed otherwise).
+4. Confirm v487 terminal and guarded idle drain before `apply=True`; then use the existing backup/CAS/daemon-reload/two-service restart/health/PID+ExecStart validation and rollback path.
+5. Produce actual Dataset `journal-delta.json`, exact provider readback/hash, fresh-host restore and pointer promotion proof. Incident remains OPEN.
