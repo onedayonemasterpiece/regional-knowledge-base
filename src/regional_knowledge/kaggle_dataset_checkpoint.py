@@ -128,7 +128,7 @@ class _WorkCycleCapture(SourceDatasetSeed):
         return await native.capture(binding,versions=dict(self.config.versions),expected_sequence=sequence)
 
     async def _journal_control(self):
-        return await asyncio.to_thread(self.startup.config.spool.journal.store.export_control)
+        return await asyncio.to_thread(self.startup.config.spool.journal.store.prepare_control)
 
 
 class _SchemaCycleCapture(_WorkCycleCapture):
