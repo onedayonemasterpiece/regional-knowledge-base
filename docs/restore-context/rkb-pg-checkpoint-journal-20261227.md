@@ -532,3 +532,42 @@ covered_version означает, что точные байты объекта 
 - v487 kernel still RUNNING. Local queue: 136 done/no unfinished states, run ready/dispatched, successor null; no terminal. Controller/api unchanged.
 - Next: current-head CI green → merge PR #987 → fetch main objects only → materialize exact merge SHA → repeat 8-file plan and old SHA checks → safe v487 terminal/guarded idle drain → apply with SQLite backup/CAS/daemon-reload/restart API+BGE/health/verification/rollback → produce delta Dataset and fresh-host restore → pointer CAS.
 - No live deployment or checkpoint publication yet; incident OPEN.
+
+
+## 23. PR #987 merged — точка продолжения после merge — 2026-12-27 17:26 UTC
+
+### Mainline / CI
+
+- Merged PR #987 using expected-head SHA `34e331c1788cb5956364f1ae10b09c585b1ce256`. Merge SHA exact: `f9376803ded112e9537c9c6dc399b53a2255d2d4`.
+- Pre-merge metadata: state open, mergeable true, exact head matched expected; CI run `52143194817` both jobs success.
+- Python 3.12 job ID `161236695934`: `4617 passed, 42 skipped, 5 warnings in 527.90s`.
+- Python 3.13 job ID `161236696259`: success.
+- Local exact PR test file/source suite 15/15 pass in 2.83s.
+- Main now contains planner-based effective pin deploy/rotation fix. Only two product files changed in #987: `scripts/production/deploy_story_registry.py`, `tests/test_deploy_story_registry.py`.
+
+### Root cause and repair
+
+- Root cause exact: old `refresh_main_for_rotation()` hard-coded two superseded systemd drop-in paths rather than the effective runtime959 pin files. It also left the BGE controller's absolute `ExecStart` pointing to old release.
+- New helper selects effective API+BGE pins and EnvironmentFiles by existing `configuration_plan()`, rewrites controller ExecStart and uses the existing CAS/rollback helper. It verifies both effective WorkingDirectories and BGE ExecStart. Normal guarded deploy has `with_bge_controller=True` to backup, CAS, daemon reload, restart/health/PID verify API and BGE as one release.
+- Exact live planner rehearsal against old main candidate 4028 was 8/8 changed files and selected the correct current paths; values recorded in incident §59. It was not applied and not final SHA.
+
+### Production state — not yet deployed
+
+- Last live check 17:24:20 UTC:
+  - API PID 1068818, release `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`, NRestarts=2.
+  - Controller PID 1391, release `9f879963396b2f069ecbda1695d3c42351283f26`, NRestarts=0.
+  - Kaggle kernel `zigomaro/rkb-bge-m3-cpu`: RUNNING; v487 run `98ee150b-0b45-47c4-b649-d1bc2161a907`, incarnation `_AKtPwvmnubAn4SQ3kxC4uYdTg2qvY3b`.
+  - Queue sample count 309 done, no pending/claimed, run status ready/launch_state dispatched, successor null; yet API kept sending SOURCE_READ and received recovery phase source_history job `d8c4615d-a7ce-4e57-ba37-df0fa8b908f5` as accepted with RESULT_ACK. Not terminal.
+- No service/drop-in, Kaggle notebook, Dataset, PG state or checkpoint pointer has changed by PR merge.
+- Backup preflight prior to merge: corpus DB 114,794,496 B, free state disk 18,428,628,992 B; required 249,012,224 B; margin 18,179,616,768 B. No backup file made.
+
+### Next exact action
+
+1. Root repo `/home/dev/projects/regional-knowledge-base` dirty tracked worktree is stale, expected HEAD `2fe836d741b45c821fbc4ebca245c6e269e0855f`, expected digest `446cd704e138a692d284d63d9fc57d990e6246806c4642986858fe4141a27e4a`. Preserve it; do not checkout/reset/clean/pull.
+2. Fetch `origin main` object/ref only; assert `origin/main == f9376803ded112e9537c9c6dc399b53a2255d2d4`.
+3. Materialize immutable release from exact merge SHA via its existing `materialize()`. Confirm marker and file hashes.
+4. Run merged release `run(merge_sha, False, with_bge_controller=True)`; inspect exact 8-file plan and old SHA/modes against §59. This is preflight only; it performs no backup or systemd write. Stop on any drift or compiler/import preflight failure.
+5. Poll current Kaggle v487 phase and BGE queue. Only when provider positively terminal + guarded idle drain accepted can apply proceed. Do not equate empty local queue or run ready with provider terminal.
+6. Apply existing guarded `run(merge_sha, True, with_bge_controller=True)`: online backup of 115MB corpus SQLite, exact CAS files, daemon reload, two service restarts, health/PID/effective path/ExecStart proof and rollback if failure.
+7. Launch next Kaggle notebook version only after service source is deployed; verify its source version has merge SHA and updated baseline/delta source.
+8. Execute actual cumulative journal delta publication/readback/hash/fresh-host restore; only then pointer promotion. Incident OPEN until completed.
