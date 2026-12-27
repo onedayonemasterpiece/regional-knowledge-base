@@ -2,6 +2,49 @@
 
 This repository contains public code, schemas, tests and documentation for Regional Knowledge Base. Never commit books, scans, extracted private corpus, private draft text, credentials, tokens, signed URLs or private runtime metadata.
 
+## 🚨 KAGGLE ACCESS — REQUIRED RKB ROUTE (READ BEFORE ANY ACCESS CLAIM)
+
+**RKB Kaggle access is already configured and has been live-verified. Do not report “Kaggle unavailable”, “no Kaggle access”, or a general authorization failure because one endpoint, connector, project, shell alias or SDK call failed. A denial from one surface is evidence about that exact call only.**
+
+### Use this exact route
+
+Call the existing DevCoveer tool `mcp__Codex_DevCoveer__kaggle_cli` with **`project="regional-knowledge-base"`** and the required `argv`. Do not choose an `events-bot*` project: DevCoveer routes those projects to the separate `richss777` account. The RKB project route selects the intended **`zigomaro`** profile and runs the official CLI in **`/home/dev/projects/regional-knowledge-base`**.
+
+Known-good read-only first checks:
+
+```javascript
+await tools.mcp__Codex_DevCoveer__kaggle_cli({
+  project: "regional-knowledge-base",
+  argv: ["kernels", "status", "zigomaro/rkb-pg-opencode-lab"]
+});
+
+await tools.mcp__Codex_DevCoveer__kaggle_cli({
+  project: "regional-knowledge-base",
+  argv: ["kernels", "status", "zigomaro/rkb-vk-comments-monitor"]
+});
+```
+
+The returned receipt must identify `project=regional-knowledge-base`, `profile=zigomaro`, `username=zigomaro`, and `cwd=/home/dev/projects/regional-knowledge-base`. On 2026-12-27 both commands succeeded with `exit_code=0` and returned `KernelWorkerStatus.COMPLETE`. This is direct proof that the existing RKB CLI route and these kernel status reads work; there was no Kaggle credential/account/ACL change. The installed executable is `/home/dev/.local/bin/kaggle`.
+
+### Correct diagnostic sequence
+
+1. **Start with the exact RKB project route above.** Do not use a different project's automatic profile routing, an ad-hoc shell, or an unrelated Kaggle connector.
+2. **Read the tool receipt, not just stderr.** Record the returned project, profile, username, cwd, exact argv, exit code and exact API/CLI error. Check that the call actually ran in the RKB project as `zigomaro`.
+3. **Use the official CLI's supported read commands** for the precise question: `kernels status`, `kernels pull`, `kernels output`, `kernels logs`, `kernels files`, and their documented `--help`. A kernel selector may be `owner/slug` or the version-qualified `owner/slug/version`; use the exact form shown by `kaggle kernels <command> --help`.
+4. **Classify failures narrowly.** A `403` from `kernels.get`, a single SDK/MCP method, a wrong project/account, a wrapper argument rejection, or a failed nested-shell probe does NOT prove that Kaggle or the RKB account is unavailable. Try the already-supported RKB CLI/read surfaces and reconcile the exact endpoint and operation. Do not turn an untested or wrong route into an authorization incident.
+5. **Only report an access blocker when the exact RKB route has actually been exercised and the specific required operation still fails.** State the exact command, project/profile/username, endpoint, exit/status, operation ID and observed error. Say “this exact operation was denied”; never generalize it to “Kaggle is unavailable” without evidence that the full required route is unavailable.
+
+### Never use these as substitutes for the RKB route
+
+- Do not use an `events-bot*` DevCoveer project for RKB work; it routes to `richss777`, not `zigomaro`.
+- Do not probe aliases with nested `bash -ic`, `type -a kaggle_RKB`, or similar shell commands. A shell alias missing in a nested shell is not a Kaggle API/authentication result. Invoke the official CLI through `mcp__Codex_DevCoveer__kaggle_cli`.
+- Do not treat catalogue/profile configuration alone as live access proof; conversely, do not treat one failed endpoint as global denial.
+- Never print, copy into prompts, commit or expose Kaggle credentials/tokens. Do not switch account, refresh credentials, change ACL/OAuth or bypass the existing route to work around an endpoint error.
+
+### Launch discipline
+
+This access rule does **not** authorize a push by itself. For any write/run, continue using the existing RKB guarded build → source/metadata/input pin verification → official CLI dispatch → exact operation/version receipt → version-specific status/log/output readback path. Reconcile the exact current kernel/version/run before retrying; never duplicate an ACTIVE/UNKNOWN side effect, push a no-op, bypass a workspace-digest guard, or infer successful launch from a local build. Read-only status success proves access to that status operation, not that a changed Notebook was pushed or product acceptance passed.
+
 ## Mandatory Kaggle debugging skill
 
 Before implementing or debugging this Kaggle redesign, install the complete [kaggle-warm-debugging skill](.agents/skills/kaggle-warm-debugging/SKILL.md) and read its SKILL.md, RKB profile and applicable references. Verified source pin: `2102f08478e532b44f2b0e0dfcba8fb11565ac63`. For Codex use `${CODEX_HOME:-$HOME/.codex}/skills/kaggle-warm-debugging`; other agents use their documented skill directory. Record actual source/install path/read evidence and do not claim discovery merely because files were copied. Follow the single handoff §0 if discovery is unavailable. The skill adds no runtime authorization or per-iteration approval requirement. Keep confirmed reusable lessons in the skill and project rules in its RKB profile/current handoff.
