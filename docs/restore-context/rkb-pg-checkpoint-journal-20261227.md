@@ -393,3 +393,46 @@ covered_version означает, что точные байты объекта 
 - Main now contains the baseline+delta contract, streaming reader/import/verify/promote, 64KiB parser fallback, delta coverage side table/indexed query and tests, while retaining the mainline streaming upload writer and current Kaggle route instructions.
 - This is code merged, not deployed. Production Dataset still contains full journal-control 1,871,842,809 B, no journal-delta; v486 run 6243deb7-a0d0-4940-86cf-e15f5ef0f347 continues SOURCE_READ connection_generation=1; Dataset ready and kernel RUNNING. No production mutation occurred.
 - Next operational work: inspect exact Dev API loaded build hash and notebook source/version hash via existing guarded DevCoveer process. Apply only safe stateless Dev API patch in place if exact generation and rollback remain available. Stateful restore/promotion logic must not be changed under active v486. Notebook update must retain stable slug and warm runtime identity; do not push/start a competing run. Wait for old runtime's safe drain/handoff before first real baseline+delta checkpoint, then exact provider readback, clean-control-host restore and pointer promotion.
+
+
+## 18. Точка продолжения после failed mainline rotation — 2026-12-27 16:15–16:34 UTC
+
+### Фактическое состояние
+
+- Mainline code merged: `4028e800efa54b36790b2199f4767a9d9160b6b9`; affected tests 196 PASS / 75.80 s; required PR CI green. Production API/controller всё ещё не на этом release.
+- v486 `6243deb7-a0d0-4940-86cf-e15f5ef0f347` terminal COMPLETE подтверждён controller provider log в 16:16:03 UTC после guarded idle drain. Successor v487 run `98ee150b-0b45-47c4-b649-d1bc2161a907`, provider version 487, пока QUEUED. Official Kaggle CLI на 16:33:06 UTC: `KernelWorkerStatus.QUEUED`; controller logs несколько раз `phase=QUEUED / bge_provider_session_unknown`. Не утверждать, что v487 запущен или завершён.
+- Controller PID 1391, release `9f879963396b2f069ecbda1695d3c42351283f26`; API PID 1068818, release `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`. API start timestamp 16:17:12 UTC, NRestarts=2; controller NRestarts=0.
+- Kaggle Dataset exact files после 15:58 ещё не перечитывались в этом окне; последний известный readback — full 1.87GB `journal-control.json`, no `journal-delta.json`. Не экстраполировать его на свежий provider version.
+
+### Root cause для rotation — доказан
+
+- Controller release `9f879...` helper `scripts/production/deploy_story_registry.py::refresh_main_for_rotation()`, lines 440–492, выбирает фиксированные файлы:
+  - API: `~/.config/systemd/user/regional-knowledge-base.service.d/zzzzzzzzzzzzzzz-kaggle-source-acceptance.conf`;
+  - controller: `~/.config/systemd/user/regional-knowledge-bge-controller.service.d/90-kaggle-bootstrap.conf`.
+- Внутри этих файлов указаны не текущие release paths: API `311880b895cd...`, controller `44296f964692...`. Но `systemctl show DropInPaths` + service state доказали, что фактические runtime paths задают более поздние `zzzz...runtime959-allocated-first.conf`: API `b2fad8dc...`, controller `9f879963...`; effective EnvironmentFiles тоже относятся к runtime959. На API слое много исторических overrides — не чистить.
+- Reproduction точного preflight с XDG env: Git fetch и обе ancestry проверки прошли; mainline release 4028 materialized; compiler checkpoint fingerprint совпал `a7e16d59ec4503047669ab68a0c9d68cc08803ef73fa0b00a60214febe9e2792`; service process paths resolved; snapshots и release_environment passed. Затем точный replacement guard получил `api_replaced=false` и `controller_replaced=false`; code raises `RuntimeError("installed release pins do not match running services")`. Следовательно причина `main_rotation deferred` — helper mutates/checks stale, no-longer-effective drop-ins, not ancestry or materializer.
+- Не редактировать выбранные helper stale файлы: они неэффективны, а helper берёт неактуальный API EnvironmentFile. Не добавлять следующий случайный override и не перезапускать services. Сначала найти managed owner/deploy contract для runtime959 active files либо расширить helper до exact effective DropInPaths с atomic validation/rollback.
+- D-Bus note: controller `/proc/1391/environ` не показывает XDG/DBUS. Direct job `systemctl --user` без XDG failed, with `XDG_RUNTIME_DIR=/run/user/1001` passed. Но exact helper reproduction с XDG всё равно остановился на stale pin guard; считать XDG отдельным robustness issue, не root cause данного RuntimeError.
+
+### Дополнительный blocker
+
+- API logs 16:31–16:33 UTC: repeated `target_source_routing state=closed reason=SnapshotError code=restore_current_attachment_unavailable` during import activity polling. Это отдельное observed issue, root cause/связь с PG checkpoint UNKNOWN. Не смешивать с main rotation blocker; сохранить evidence для отдельной диагностики.
+
+### Jobs и side effects
+
+- `job_f0240b5512fc965c302bd759`: safely read controller PID 1391 initial env; no XDG/DBUS.
+- `job_307b0a8c8d93516f76c98cc2`: systemctl environment matrix; inherited env fails, XDG-only and XDG+DBUS read-only command both pass.
+- `job_57a93f35506324511dcd3fef`: exact rotation helper trace, with XDG; confirms all stages through `release_environment()`.
+- `job_2c42b18f91fa780c136d521a`: exact helper pin substitution reproduction; both fixed drop-in replacements false.
+- `job_6bb1abfc73fec26079a4f714`: full systemd DropInPaths and sanitized directive audit; effective files runtime959.
+- `job_307b0a8c8d93516f76c98cc2` includes the systemctl readback PID; no writes.
+- Side effects only: Direct Ops project checkout fetched origin/main; immutable candidate release 4028 materialized; diagnostic scripts written under untracked `.devcoveer/runtime-tmp/`. No drop-ins/EnvironmentFiles/services/Kaggle kernel/Dataset/PG/recovery rows/pointer modified.
+- Exact file refs: incident §55 records full evidence. This file remains the single canonical restore-memory document; continue appending here, not a new handoff.
+
+### Next action order
+
+1. Read exact definitions of `configuration_plan()`, host deployment action/profile registry and the ownership metadata for effective runtime959 unit drop-ins/EnvironmentFiles. Identify the existing managed route rather than inventing a new deploy process.
+2. Before any mutation, capture file SHA/size, effective systemd DropInPaths/order, current PID/release, and rollback path for the exact owner-controlled drop-in(s) and EnvironmentFiles.
+3. Determine whether v487 has left QUEUED; never cancel or drain on QUEUED alone. No parallel Kaggle kernel.
+4. After a safe rollout route, deploy baseline+delta mainline changes without destroying current importer availability. Notebook source/version delivery is a separate gate.
+5. Then perform provider-backed PG Dataset publication with cumulative `journal-delta.json`, exact listing/readback/hash, fresh-host restore and pointer CAS only after proof. Incident remains OPEN.
