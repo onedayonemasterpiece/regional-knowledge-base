@@ -663,3 +663,33 @@ The source/test implementation is now available in the mainline PR, but producti
 3. Keep v487 as QUEUED/UNKNOWN until a new provider phase receipt; do not drain or cancel it merely because it is queued. Preserve importer/API availability while diagnosing the independent `restore_current_attachment_unavailable` warnings.
 4. Only after a safe rollout route is proven, deploy the mainline baseline+delta code and separately verify notebook source delivery, then require a new real Dataset delta publication, exact Kaggle readback, fresh-control-host restore and pointer promotion.
 5. Incident remains **OPEN / NOT RESOLVED**.
+
+
+## 56. Guarded fix for effective runtime959 rotation paths — 2026-12-27 16:55–17:00 UTC
+
+### New production observation: v487 is now active
+
+- Official Kaggle CLI route (`profile=zigomaro`, project `regional-knowledge-base`) returned `zigomaro/rkb-bge-m3-cpu` status RUNNING at 16:58:42 UTC. This supersedes the earlier QUEUED observation in §55; it does not mean the save/checkpoint is complete.
+- Controller remains PID 1391, release `9f879963396b2f069ecbda1695d3c42351283f26`, NRestarts=0; API remains PID 1068818, release `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`, NRestarts=2. No service restart/deploy was performed.
+- API logs show active BGE traffic for run `98ee150b-0b45-47c4-b649-d1bc2161a907`, provider version 487, runtime incarnation `_AKtPwvmnubAn4SQ3kxC4uYdTg2qvY3b`. Read adapter terminal events are `status=ok`; recovery phase receipt `job_id=2dc2aa60-e2ce-4763-a28e-1407151981f3` reached `phase=original_caption status=accepted`; controller-channel SOURCE_READ/RESULT_ACK frames were emitted.
+- This is active work. Do not restart API/controller or drain/cancel v487 while it is doing work. Reconfirm exact provider phase and queue pending/claimed state before selecting a safe idle-drain boundary.
+
+### PR #987: code fix in progress, not deployed
+
+- Branch: `chatgpt/rkb-runtime959-rotation-fix-20261227`, base main `4028e800efa54b36790b2199f4767a9d9160b6b9`, current head at last read `4b07d094f8963daef598cde3d90556186a2f6d21`.
+- PR: https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/987; open, mergeable, 2 files, last metadata read +156/−52. Current required CI run `52141515251` was still running dependency installation at last observation; no test result is asserted. Earlier per-commit runs `52141058643`, `52141208840`, `52141499031` were also in progress; they are not the current branch head.
+- `deploy_story_registry.py` now extends the existing `configuration_plan()` / `configure()` / rollback path with opt-in `with_bge_controller`. It selects the BGE controller's effective release-backed WorkingDirectory pin and last EnvironmentFile, fails closed if either is absent, preserves the runtime959 BGE options, and updates the controller's absolute `ExecStart` script path in both the base bootstrap and effective runtime pin.
+- `refresh_main_for_rotation()` no longer hard-codes obsolete API acceptance/controller bootstrap paths. It uses the same effective-pin plan, sets `XDG_RUNTIME_DIR` and the matching user D-Bus address as the normal `run()` path, then checks the effective API and BGE WorkingDirectory and BGE ExecStart before self-exec. Any failed write/readback rolls back using the existing CAS helper.
+- The normal deploy function also has an opt-in BGE controller selector so first deployment can restart and verify API and controller as one release; it now verifies the effective BGE ExecStart before any service restart. API-only, indexer, and graph-worker defaults remain unchanged.
+- Tests now model the superseded API acceptance pin plus active runtime959 pins/envfiles, controller base and active ExecStart; assert preservation of BGE config, stale-pin nonmutation, partial-write rollback, preflight fail-closed without EnvironmentFile, and single-release API+BGE deployment. The test fixture explicitly redirects the BGE override constant into its temp tree.
+- No production configuration or service was changed by PR work. The root repository worktree remains untouched; code changes are GitHub branch commits only.
+
+### Deployment gate
+
+1. Let v487 finish its productive work; confirm provider terminal/idle and queue pending=0, claimed=0 before guarded drain.
+2. After CI green and PR #987 merge, fetch the exact main commit into the root Git object database without checkout/reset/clean. The root working tree was already stale and dirty; preserve it.
+3. Run the new merged release helper in dry-run mode with `with_bge_controller=True`. Read the full exact eight-file plan, effective systemd paths, each current SHA, planned SHA, modes, and verify SQLite online-backup free-space precondition. Do not proceed if a current pin or envfile differs from the planned snapshot.
+4. Only when v487 is terminal and queue idle, use the existing `run(..., apply=True, with_bge_controller=True)` transaction: consistent local SQLite online backup, exact config CAS, systemd daemon-reload, both service restarts, health, both PIDs/cwds/release env verification and controller ExecStart verification. Preserve rollback behavior.
+5. After deploy, separately re-check provider/kernel and run the real checkpoint save with immutable v1 baseline plus cumulative `journal-delta.json`; exact Kaggle listing/readback/hash and fresh-host restore remain mandatory before pointer promotion.
+6. Keep the separate API `restore_current_attachment_unavailable` observation from §55 open until a fresh log/route readback explains whether it persists. Do not conflate it with rotation.
+7. Incident remains **OPEN / NOT RESOLVED** until PG delta Dataset/readback/fresh-host restore/pointer proof completes.
