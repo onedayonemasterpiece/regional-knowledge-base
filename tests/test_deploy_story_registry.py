@@ -101,8 +101,8 @@ class ReleaseConfigurationTests(unittest.TestCase):
         return drop, controller_pin, controller_env
 
     def test_rotation_updates_effective_api_and_bge_pins_before_exec_without_stopping_runtime(self):
-        current = self.root / "installed/source"
-        old_api = self.root / "older-api/source"
+        current = deploy.RUNTIME / "installed/source"
+        old_api = deploy.RUNTIME / "older-api/source"
         for source, sha in ((current, "a" * 40), (old_api, "b" * 40)):
             self.write(source / ".rkb-release-sha", sha, 0o600)
         # This old API acceptance pin is superseded and must remain untouched.
@@ -166,7 +166,7 @@ class ReleaseConfigurationTests(unittest.TestCase):
                          [("systemctl", "--user", "daemon-reload")] * 2)
 
     def test_bge_rotation_refuses_missing_effective_environment_pin(self):
-        current = self.root / "installed/source"
+        current = deploy.RUNTIME / "installed/source"
         self.write(current / ".rkb-release-sha", "a" * 40, 0o600)
         # A bootstrap WorkingDirectory alone is not enough: effective release
         # identity must be supplied by an EnvironmentFile before rollout.
@@ -181,7 +181,7 @@ class ReleaseConfigurationTests(unittest.TestCase):
             deploy.configuration_plan(self.source, self.sha, with_bge_controller=True)
 
     def test_run_releases_api_and_bge_controller_from_one_effective_pin_plan(self):
-        current = self.root / "installed/source"
+        current = deploy.RUNTIME / "installed/source"
         self.write(current / ".rkb-release-sha", "a" * 40, 0o600)
         self.add_bge_controller_runtime(current)
         originals = {p: old for p, (old, _new, _mode) in
