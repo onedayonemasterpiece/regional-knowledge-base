@@ -80,6 +80,17 @@ def failure(reason, *, status='unavailable', **details):
     return ToolError(json.dumps({'status': status, 'reason': reason, **details}))
 
 
+async def _await_original_page_read(ticket):
+    """Distinguish a withdrawn read consumer from cancellation of book_pages itself."""
+    try:
+        return await ticket.result
+    except asyncio.CancelledError:
+        task=asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+        raise OriginalIntakeError('original_native_receipt_unavailable') from None
+
+
 def uuid_value(value):
     try:
         if type(value) is not str or str(UUID(value)) != value:
@@ -1136,7 +1147,7 @@ class KaggleSourceImporter:
                         min_data_seq=0,deadline_ms=2000)
                     ticket=await self.queue.shared_reads.begin_read(authority,query,
                         dialog_ref=authority.context_ref,deadline=time.monotonic()+2)
-                    result=await ticket.result
+                    result=await _await_original_page_read(ticket)
                     await self._check(authority,read.context,access.binding)
                     if result.status!='ok' or result.operation!=query.operation or len(result.records)!=1:
                         raise OriginalIntakeError('original_native_receipt_unavailable')

@@ -109,9 +109,9 @@ async def test_cancel_deadline_and_result_leave_actual_slot_held(state):
     assert next_work.query.request_id=='waiting'
     s.a.discard_unsent(next_work)
     s.a.cancel_read(second)
-    deadline=await s.a.begin_read(s.context,query(s.context,'deadline'),dialog_ref='d',deadline=time.monotonic()+.02)
+    deadline=await s.a.begin_read(s.context,query(s.context,'deadline'),dialog_ref='d',deadline=time.monotonic()+.2)
     timed=await s.q.next_channel_work(s.run,s.token,1);s.a.mark_work_sent(timed)
-    await asyncio.sleep(.04)
+    await asyncio.sleep(.22)
     assert deadline.result.cancelled() and s.a.status()['state']=='busy'
     await release(s,timed)
 
@@ -829,3 +829,126 @@ async def test_pdf_read_uses_existing_30s_admission_without_extending_other_read
     assert 2000<work.query.deadline_ms<=30000
     s.a.discard_unsent(work)
     s.a.cancel_read(pdf)
+
+
+@pytest.mark.asyncio
+async def test_twenty_two_original_page_streams_wait_and_drain_through_eight_read_slots(state):
+    from regional_knowledge.kaggle_source_read import SourceReadRequest, SourceReadResult
+    s=state
+
+    # Fill the eight actual compute slots with live reads that have no
+    # consumer deadline. This models other currently executing worker work.
+    occupied=[]
+    for i in range(8):
+        ticket=await s.a.begin_read(s.context,query(s.context,f'occupied-{i}'),
+            dialog_ref=f'occupied-{i}',deadline=None)
+        work=await s.q.next_channel_work(s.run,s.token,s.generation)
+        assert work is not None and work.kind=='read'
+        s.a.mark_work_sent(work)
+        occupied.append((ticket,work))
+    assert len(s.a._read_work)==8
+
+    # All 22 book streams enqueue their next original page while the worker
+    # is full. Their two-second execution budget must not start in this wait.
+    books=[]
+    actor=query(s.context,'actor').actor
+    for i in range(22):
+        suffix=f'{i+1:012x}'
+        request=SourceReadRequest(request_id=f'original-page-{i:02d}',
+            connection_generation=s.generation,turn_generation=0,
+            operation='original_page_io',
+            source_id=f'31111111-2222-4333-8444-{suffix}',
+            page_start=0,limit=1,
+            original=dict(ingestion_id=f'41111111-2222-4333-8444-{suffix}',
+                handle=f'retained-original-{i:02d}',original_sha256='a'*64,
+                cursor=dict(block=0,offset=0,text=0)),
+            actor=actor,min_data_seq=0,deadline_ms=2000)
+        ticket=await s.a.begin_read(s.context,request,dialog_ref='owner-books',
+            deadline=time.monotonic()+1.9)
+        read=s.a._reads[(s.generation,request.request_id)]
+        assert read.deadline==float('inf') and read.timer is None
+        books.append((ticket,request))
+
+    # A transient readiness wobble must not discard the queued book reads
+    # while the same runtime generation is still owned.
+    s.q.heartbeat(s.run,s.token,ready=False,connection_generation=s.generation)
+    assert await s.q.next_channel_work(s.run,s.token,s.generation) is None
+    assert all(not ticket.result.done() for ticket,_ in books)
+    s.q.heartbeat(s.run,s.token,ready=True,connection_generation=s.generation)
+
+    await asyncio.sleep(2.05)
+    assert all(not ticket.result.done() for ticket,_ in books)
+    assert all(s.a._reads[(s.generation,request.request_id)].timer is None
+               for _,request in books)
+
+    # Releasing real compute, not timing out queued consumers, opens capacity.
+    for ticket,work in occupied:
+        assert await release(s,work)
+        s.a.cancel_read(ticket)
+    assert not s.a._read_work
+
+    async def dispatch_wave(start,stop):
+        wave=[]
+        for i in range(start,stop):
+            ticket,request=books[i]
+            work=await s.q.next_channel_work(s.run,s.token,s.generation)
+            assert work is not None and work.query.request_id==request.request_id
+            s.a.mark_work_sent(work)
+            read=s.a._reads[(s.generation,request.request_id)]
+            assert read.timer is not None and read.deadline>time.monotonic()
+            assert 1.8 < read.deadline-time.monotonic() <= 2.0
+            wave.append((i,ticket,work))
+        assert len(s.a._read_work)==stop-start
+        return wave
+
+    async def settle_wave(wave):
+        for i,ticket,work in wave:
+            result=SourceReadResult(request_id=work.query.request_id,
+                connection_generation=s.generation,turn_generation=0,
+                operation='original_page_io',status='ok',
+                records=({'status':'complete','page_index':i},),
+                observed_data_seq=None,observed_projection_seq=None)
+            assert await s.a.finish_read(s.run,s.token,s.generation,result)
+            assert (await ticket.result).status=='ok'
+            assert await release(s,work)
+
+    # 8 + 8 + 6. Every stream is dispatched once, and each starts its own
+    # execution deadline only when it actually reaches the worker.
+    await settle_wave(await dispatch_wave(0,8))
+    await settle_wave(await dispatch_wave(8,16))
+    await settle_wave(await dispatch_wave(16,22))
+    assert all(ticket.result.done() and not ticket.result.cancelled()
+               for ticket,_ in books)
+    assert len(s.a._read_work)==0
+
+
+@pytest.mark.asyncio
+async def test_original_page_execution_timeout_is_typed_and_keeps_compute_claim(state):
+    from regional_knowledge.kaggle_source_read import SourceReadRequest, SourceReadResult
+    s=state
+    request=SourceReadRequest(request_id='original-page-execution-timeout',
+        connection_generation=s.generation,turn_generation=0,
+        operation='original_page_io',
+        source_id='31111111-2222-4333-8444-555555555555',
+        page_start=0,limit=1,
+        original=dict(ingestion_id='41111111-2222-4333-8444-555555555555',
+            handle='retained-original-timeout',original_sha256='a'*64,
+            cursor=dict(block=0,offset=0,text=0)),
+        actor=query(s.context,'actor').actor,min_data_seq=0,deadline_ms=2000)
+    ticket=await s.a.begin_read(s.context,request,dialog_ref='owner-books',
+        deadline=time.monotonic()+1.9)
+    work=await s.q.next_channel_work(s.run,s.token,s.generation)
+    assert work is not None and work.query.request_id==request.request_id
+    s.a.mark_work_sent(work)
+
+    await asyncio.sleep(2.05)
+    result=await ticket.result
+    assert type(result) is SourceReadResult
+    assert result.status=='unavailable' and result.reason=='deadline_exceeded'
+    assert not ticket.result.cancelled()
+    assert work in s.a.dispatched_reads()
+    assert not s.a.read_consumer_active(work)
+
+    # A consumer timeout never frees compute; only its exact terminal release does.
+    assert await release(s,work)
+    assert not s.a.dispatched_reads()
