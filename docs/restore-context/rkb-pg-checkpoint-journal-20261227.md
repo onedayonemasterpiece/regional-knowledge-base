@@ -465,3 +465,28 @@ covered_version означает, что точные байты объекта 
 5. At a proven safe boundary, execute existing run(apply=True, with_bge_controller=True) transaction, inspect backup receipt, both service PIDs/release SHA, effective ExecStart/cwd and health.
 6. Then execute actual PG checkpoint publication with cumulative `journal-delta.json`, exact Dataset listing and SHA/readback; restore from a fresh host; only then compare-and-swap/promote pointer. Never claim §54 v1190 capture was new delta.
 7. Keep API warning `restore_current_attachment_unavailable` separate for fresh investigation. Incident remains OPEN.
+
+
+## 20. Текущий CI head и idle queue при RUNNING v487 — 2026-12-27 17:00–17:05 UTC
+
+### PR #987 / source
+
+- Latest head: `4e01932d9b9a816320155ea27eb70b8968053032`; base main `4028e800efa54b36790b2199f4767a9d9160b6b9`; PR #987 open/mergeable; 2 files, GitHub +158/−54.
+- Latest exact-head CI run `52141822156` (run 3540). Python 3.12 and 3.13 are both still inside `pytest`, no conclusion at 17:05 UTC. The prior 3536–3539 workflows are earlier commits and do not prove current head.
+- Last fixture fix commit `4e01932d...` moved all synthetic installed API/controller release source roots under test's patched `deploy.RUNTIME`; this respects the production check that any existing `ExecStart` target must point under immutable release root and keeps temp fixture isolated.
+- No service/drop-in, Kaggle or PG changes by code/CI work.
+
+### Latest v487 state (read-only)
+
+- Official Kaggle CLI at ~17:04 UTC: kernel RUNNING. Current run `98ee150b-0b45-47c4-b649-d1bc2161a907`, version 487, runtime incarnation `_AKtPwvmnubAn4SQ3kxC4uYdTg2qvY3b`.
+- Queue DB script `pg_checkpoint_current_run_summary_20261227.py`, job `job_5fd2acc2518f797acb489de4`, completed read-only: run status ready, launch_state dispatched, successor null, 136 jobs done, no pending/claimed or other unfinished rows in selected query; spool sequence 70040 / accepted_sequence 70039.
+- This is not a provider terminal receipt. Do not equate ready or empty queue to terminal, and don't drain/restart until deploy is ready and the provider phase is rechecked. The kernel is RUNNING even though the local queue is empty at this sample.
+- Services unchanged: controller PID 1391 / release `9f879963...`; API PID 1068818 / release `b2fad8dc...`.
+
+### Next exact sequence
+
+1. Poll workflow run `52141822156`; current head only counts green if both 3.12/3.13 pass.
+2. Keep v487 intact while tests run; no old-code snapshot publication and no speculative drain.
+3. When PR merges, fetch main objects only (never checkout/reset/clean the dirty project root), materialize exact commit, run its exact deploy helper with `run(sha, False, with_bge_controller=True)`. Inspect eight-file plan, current/planned bytes/SHA/modes, systemd effective paths/ExecStart, local SQLite backup size and free disk.
+4. Wait for provider terminal and queue idle preconditions; then use the same helper's `apply=True` transaction for coordinated API+BGE deploy with backup, CAS, daemon reload, restarts, health and PID/env/ExecStart verification.
+5. Next execute real PG delta Dataset publication/readback SHA proof and fresh-host restore before pointer promotion. Incident remains OPEN.
