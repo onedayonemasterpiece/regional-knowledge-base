@@ -693,3 +693,20 @@ The source/test implementation is now available in the mainline PR, but producti
 5. After deploy, separately re-check provider/kernel and run the real checkpoint save with immutable v1 baseline plus cumulative `journal-delta.json`; exact Kaggle listing/readback/hash and fresh-host restore remain mandatory before pointer promotion.
 6. Keep the separate API `restore_current_attachment_unavailable` observation from §55 open until a fresh log/route readback explains whether it persists. Do not conflate it with rotation.
 7. Incident remains **OPEN / NOT RESOLVED** until PG delta Dataset/readback/fresh-host restore/pointer proof completes.
+
+
+## 57. CI head and idle-but-running v487 checkpoint — 2026-12-27 17:00–17:05 UTC
+
+- PR #987 latest head is now `4e01932d9b9a816320155ea27eb70b8968053032`, base `4028e800efa54b36790b2199f4767a9d9160b6b9`, open and mergeable. Scope remains 2 files; GitHub reports +158/−54.
+- The latest Actions run associated with this exact head is `52141822156` (run 3540). Both Python 3.12 and 3.13 jobs are still in `pytest` at last observation; no pass/failure result yet. Older runs correspond to prior commits and do not satisfy current-head CI.
+- A further test isolation correction placed the synthetic API and BGE release directories beneath the test's patched `RUNTIME` path. This makes the exact release-root guard exercise the production contract without ever writing outside the test temp tree. Last commit for this fix: `4e01932d9b9a816320155ea27eb70b8968053032`.
+- Fresh Kaggle CLI read at 17:04 UTC: provider kernel `RUNNING`. The current local BGE queue summary (read-only SQLite, job `job_5fd2acc2518f797acb489de4`) shows current run `98ee150b-0b45-47c4-b649-d1bc2161a907`, provider version 487, runtime incarnation `_AKtPwvmnubAn4SQ3kxC4uYdTg2qvY3b`, run `status=ready`, `launch_state=dispatched`, `successor=null`; 136 jobs state `done`, and no other states or unfinished kind/state rows in this query. Spool meta `sequence=70040`, `accepted_sequence=70039`. Interpret only as current queue snapshot; do not infer provider terminal.
+- Service status remains controller PID 1391 at release `9f879963396b2f069ecbda1695d3c42351283f26`, NRestarts=0; API PID 1068818 at release `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`, NRestarts=2. Neither has restarted.
+- No production configuration, systemd drop-in, service, Kaggle Dataset, PG pointer, or recovery rows were changed during PR/CI work.
+
+### Next
+
+1. Poll Actions run `52141822156` for both Python versions on exact head `4e01932d...`; require both success.
+2. Keep v487 RUNNING/ready until the deploy code is merged and full production dry-run is validated. It is idle in the local queue snapshot but not terminal; do not stop merely from the word `ready`.
+3. After merge, fetch main object refs without changing dirty root worktree; materialize candidate; run exact merged helper `run(sha, False, with_bge_controller=True)`, inspect all eight planned config files and disk/backup preconditions. Only once a guarded safe boundary is confirmed use existing transaction to restart API+BGE and verify.
+4. Then run the real immutable-v1-plus-cumulative-delta PG publication/readback and fresh-host restore; no pointer promotion before proof. Incident remains OPEN.
