@@ -127,8 +127,45 @@ class _WorkCycleCapture(SourceDatasetSeed):
             operation_key=sha(encode([self.config.operation_key,bridge.identity])))
         return await native.capture(binding,versions=dict(self.config.versions),expected_sequence=sequence)
 
+    def _journal_base_version(self):
+        store=self.startup.config.spool.journal.store
+        return getattr(self,'_journal_next_base_version',store.latest_checkpoint.journal_baseline_version)
+
+    def _journal_publications(self, prepared):
+        from .kaggle_dataset_publisher import DatasetUpload
+        from .kaggle_dataset_seed import PreparedControlFile
+        store=self.startup.config.spool.journal.store
+        latest=store.latest_checkpoint
+        base_version=latest.journal_baseline_version
+        self._journal_next_base_version=base_version
+        with self.queue.connect(write=False) as db:
+            row=db.execute("SELECT package_json FROM rkb_dataset_seed WHERE provider_ref=? "
+                "AND version=? AND state IN ('verified','published') ORDER BY rowid DESC LIMIT 1",
+                (store.publisher.ref,base_version)).fetchone()
+        if row is None:
+            # A fresh DevCoveer host has the Dataset bytes but not the old
+            # upload grant. Rebase once from the restored local SQLite journal;
+            # ordinary same-host checkpoints continue to reuse the baseline.
+            if isinstance(prepared,PreparedControlFile):
+                prepared.close()
+            self._journal_next_base_version=None
+            return [('journal-control.json',store.prepare_control())]
+        if not row['package_json']:
+            raise SnapshotError('dataset_checkpoint_journal_baseline_package_missing')
+        package=json.loads(row['package_json'])
+        entries=[item for item in package.get('files',[]) if item.get('name')=='journal-control.json']
+        if len(entries)!=1:
+            raise SnapshotError('dataset_checkpoint_journal_baseline_pin_missing')
+        baseline=DatasetUpload(**entries[0])
+        if (baseline.name,baseline.size,baseline.sha256)!=(
+                latest.journal.name,latest.journal.size,latest.journal.sha256):
+            raise SnapshotError('dataset_checkpoint_journal_baseline_pin_changed')
+        return [('journal-control.json',baseline),('journal-delta.json',prepared)]
+
     async def _journal_control(self):
-        return await asyncio.to_thread(self.startup.config.spool.journal.store.export_control)
+        store=self.startup.config.spool.journal.store
+        return await asyncio.to_thread(store.prepare_control,
+            base_version=store.latest_checkpoint.journal_baseline_version)
 
 
 class _SchemaCycleCapture(_WorkCycleCapture):
@@ -201,7 +238,7 @@ class SourceDatasetCheckpoints:
         if len(archives)!=1:raise SnapshotError('dataset_checkpoint_archive_ambiguous')
         checkpoint=DatasetCheckpoint(latest.owner_slug,latest.dataset_slug,version,package['database_generation'],
             package['base_sequence'],files['base-manifest.json'],archives[0],files['source-control.json'],
-            files['journal-control.json'])
+            files['journal-control.json'],files.get('journal-delta.json'),package.get('journal_base_version'))
         batch.tickets.download_checkpoint=checkpoint
         bridge=startup.restorer.dispatch;bridge.snapshot_tickets=batch.tickets
         archive=checkpoint.archive;operation_ref=archive.name.removeprefix('pg-').removesuffix('.blob')
@@ -359,7 +396,9 @@ class SourceDatasetCheckpoints:
                 # Leave one old-version slot for in-flight provider visibility.
                 if unpruned<self.MAX_OLD_VERSIONS-1:return False
                 files={f['name']:f for f in package['files']}
-                for pin in (latest.manifest,latest.control,latest.journal,latest.archive):
+                pins=[latest.manifest,latest.control,latest.journal,latest.archive]
+                if latest.journal_delta is not None:pins.append(latest.journal_delta)
+                for pin in pins:
                     if (files[pin.name]['sha256'],files[pin.name]['size'])!=(pin.sha256,pin.size):
                         raise CheckpointPending('dataset_prune_verified_package_changed')
                 operation='dataset-prune:'+sha(encode([self.store.publisher.ref,latest.dataset_version]))

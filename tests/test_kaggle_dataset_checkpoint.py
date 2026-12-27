@@ -141,6 +141,17 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
     versions=dict(schema_version=16,server_version_num=170010,pgvector_version='0.8.2',catalog_sha256='a'*64,
         model_sha256='b'*64,tokenizer_sha256='c'*64,schema_revision='schema11',
         function_revision='geo6',executor_revision='executor1')
+    # Model the real verified v1 package: work-cycle delta publication reuses
+    # the exact baseline grant, rather than inventing a replacement upload.
+    baseline_files=[]
+    for pin in (p.checkpoint.manifest,p.checkpoint.archive,p.checkpoint.control,p.checkpoint.journal):
+        baseline_files.append(dict(name=pin.name,size=pin.size,sha256=pin.sha256,
+            token='baseline-'+pin.sha256,url='https://storage.googleapis.com/fixture'))
+    baseline_package=dict(files=baseline_files,previous_version=0,base_sequence=p.checkpoint.base_sequence,
+        database_generation=p.checkpoint.database_generation,manifest_sha256=p.checkpoint.manifest.sha256)
+    with p.q.connect() as db:
+        db.execute("UPDATE rkb_dataset_seed SET state='published',package_json=? WHERE operation_key='seed'",
+            (json.dumps(baseline_package,separators=(',',':')),))
     p.proof=NS(applied_sequence=7,accepted_sequence=7,current=lambda:True,head=None,
         pending=(),database_generation='db')
     original=p.publisher
@@ -180,7 +191,8 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
             versions={k:v for k,v in versions.items() if k in ('schema_version','server_version_num','pgvector_version','model_sha256','tokenizer_sha256')},blob=dict(key=ticket.key,size=ticket.size,sha256=ticket.sha256,native_version='fixture'))
     monkeypatch.setattr(_WorkCycleCapture,'_capture',capture)
     monkeypatch.setattr('regional_knowledge.kaggle_dataset_seed._put_control',
-        lambda grant,data:p.uploads.__setitem__(grant.name,data))
+        lambda grant,data:p.uploads.__setitem__(grant.name,
+            b''.join(data.chunks()) if hasattr(data,'chunks') else data))
     async def request(binding,phase,args,**kwargs):
         assert phase=='dataset_verify';p.calls.append('verify')
         if p.fail_verify:
@@ -200,6 +212,72 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
     p.startup.checkpoint_binding_current=p.startup.binding_current
     p.owner=SourceDatasetCheckpoints(p.startup,clock=lambda:p.clock[0],wall_clock=lambda:p.clock[0],interval_seconds=interval,quiet_seconds=quiet)
     return p
+
+
+@pytest.mark.asyncio
+async def test_work_cycle_serializes_dataset_journal_to_bounded_disk_spool(tmp_path):
+    import asyncio
+    import base64
+    import hashlib
+    import json
+    import tracemalloc
+    from regional_knowledge.kaggle_dataset_checkpoint import _WorkCycleCapture
+    from regional_knowledge.kaggle_dataset_seed import PreparedControlFile
+
+    p=prepared(tmp_path)
+    payload=b'x'*(64*1024)
+    with p.q.connect() as db:
+        db.executemany('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,NULL)',
+            ((p.store.storage_identity,p.prefix+f'outcomes/synthetic/{i:04d}',payload,f'token-{i}')
+                for i in range(128)))
+    with p.q.connect(write=False) as db:
+        covered,params=p.store._covered_command_bindings()
+        base_version=p.store.latest_checkpoint.journal_baseline_version
+        rows=db.execute('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
+            'AND key NOT LIKE ? AND (covered_version IS NULL OR covered_version>?) AND NOT ('+covered+') ORDER BY key',
+            (p.store.storage_identity,p.prefix+'snapshots/%',base_version)+params).fetchall()
+    records=[dict(key=row['key'],token=row['token'],data_b64=base64.b64encode(row['data']).decode())
+        for row in rows]
+    expected=b'{"codec":"rkb.dataset-journal.v1","objects":['+b','.join(
+        json.dumps(record,sort_keys=True,separators=(',',':')).encode() for record in records)+b']}'
+    batch=_WorkCycleCapture.__new__(_WorkCycleCapture)
+    batch.startup=NS(config=NS(spool=NS(journal=NS(store=p.store))))
+    await asyncio.to_thread(lambda:None)
+
+    tracemalloc.start()
+    try:
+        control=await batch._journal_control()
+        _,peak=tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    try:
+        assert isinstance(control,PreparedControlFile)
+        assert control.file._rolled is True
+        assert control.file._rolled is True
+        assert len(expected)>8*1024**2
+        control.file.seek(0)
+        actual=control.file.read()
+        if actual!=expected:
+            expected_items={item['key']:item for item in json.loads(expected)['objects']}
+            actual_items={item['key']:item for item in json.loads(actual)['objects']}
+            missing=sorted(set(expected_items)-set(actual_items))
+            extra=sorted(set(actual_items)-set(expected_items))
+            changed=[]
+            for key in sorted(set(expected_items)&set(actual_items)):
+                left,right=expected_items[key],actual_items[key]
+                if left!=right:
+                    changed.append((key,left.get('token')==right.get('token'),
+                        len(left.get('data_b64','')),len(right.get('data_b64','')),
+                        left.get('data_b64')==right.get('data_b64')))
+            pytest.fail(f'spool mismatch sizes expected={len(expected)} actual={len(actual)} '
+                f'objects expected={len(expected_items)} actual={len(actual_items)} '
+                f'missing={missing[:20]} extra={extra[:20]} changed={changed[:20]} '
+                f'peak={peak}')
+        assert control.size==len(actual)
+        assert control.sha256==hashlib.sha256(actual).hexdigest()
+        assert peak<4*1024**2
+    finally:
+        control.close()
 
 
 async def put_control(p,name='one',data=b'pending'):
@@ -255,10 +333,10 @@ async def test_failed_control_upload_retries_current_bytes_after_ticket_expiry(t
     fail=True
     def upload(grant,data):
         nonlocal fail
-        if grant.name=='journal-control.json' and fail:
+        if grant.name=='journal-delta.json' and fail:
             fail=False
             raise DatasetPublicationError('dataset_control_upload_pending')
-        p.uploads[grant.name]=data
+        p.uploads[grant.name]=b''.join(data.chunks()) if hasattr(data,'chunks') else data
     monkeypatch.setattr('regional_knowledge.kaggle_dataset_seed._put_control',upload)
     with pytest.raises(CheckpointPending):
         await p.owner.refresh(p.binding,planned_stop=True)
@@ -717,6 +795,51 @@ async def test_failed_native_capture_restarts_existing_quiet_and_periodic_window
     p.clock[0]=2701
     with pytest.raises(CheckpointPending):await p.owner.refresh(p.binding)
     assert attempts==[1801,2701]
+
+
+
+def test_workcycle_reuses_verified_journal_baseline_grant_and_rebases_after_clean_host(tmp_path):
+    import base64
+    from regional_knowledge.kaggle_dataset_checkpoint import _WorkCycleCapture
+    from regional_knowledge.kaggle_dataset_seed import PreparedControlFile
+    from regional_knowledge.kaggle_dataset_publisher import DatasetUpload
+
+    p=prepared(tmp_path)
+    token=dict(name='journal-control.json',size=p.checkpoint.journal.size,
+        sha256=p.checkpoint.journal.sha256,token='baseline-token',
+        url='https://storage.googleapis.com/baseline')
+    package=dict(files=[token],manifest_sha256=p.checkpoint.manifest.sha256,
+        database_generation='db',base_sequence=p.checkpoint.base_sequence)
+    with p.q.connect() as db:
+        db.execute("UPDATE rkb_dataset_seed SET state='verified',version=1,package_json=? WHERE operation_key='seed'",
+            (json.dumps(package,separators=(',',':')),))
+    owner=_WorkCycleCapture.__new__(_WorkCycleCapture)
+    owner.queue=p.q
+    owner.startup=NS(config=NS(spool=NS(journal=NS(store=p.store))))
+    delta=p.store.prepare_control(base_version=1)
+    publications=owner._journal_publications(delta)
+    assert owner._journal_base_version()==1
+    assert publications[0][0]=='journal-control.json'
+    assert isinstance(publications[0][1],DatasetUpload)
+    assert (publications[0][1].token,publications[0][1].sha256)==('baseline-token',p.checkpoint.journal.sha256)
+    assert publications[1]==('journal-delta.json',delta)
+    delta.close()
+
+    # A clean host has the immutable baseline bytes restored but not the old
+    # per-upload grant row. It publishes one fresh full baseline and rebases.
+    with p.q.connect() as db:
+        db.execute("DELETE FROM rkb_dataset_seed WHERE operation_key='seed'")
+    staged_delta=p.store.prepare_control(base_version=1)
+    rebased=owner._journal_publications(staged_delta)
+    assert owner._journal_base_version() is None
+    assert len(rebased)==1 and rebased[0][0]=='journal-control.json'
+    full=rebased[0][1]
+    assert isinstance(full,PreparedControlFile)
+    try:
+        envelope=json.loads(b''.join(full.chunks()))
+        assert p.prefix+'commands/one' in {item['key'] for item in envelope['objects']}
+    finally:
+        full.close()
 
 
 @pytest.mark.asyncio
