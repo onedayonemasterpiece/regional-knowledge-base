@@ -604,3 +604,18 @@ Total: **190 passing tests** across the four suites. The 64 MiB / 10,001-object 
 
 The source/test implementation is now available in the mainline PR, but production is still **OPEN / NOT RESOLVED**. The next safe operational boundary is a real checkpoint with journal-delta.json, exact Kaggle version/readback reconciliation, a fresh control-host baseline+delta restore, and only then pointer promotion. Until the live runtime owner drains or an explicitly verified handoff exists, do not trigger this sequence on top of it.
 
+
+
+## 54. Mainline merge complete; production still on v486 — 2026-12-27 15:58 UTC
+
+- PR #986 merged to main at 2026-12-27 15:58:29 UTC. Merge commit: 4028e800efa54b36790b2199f4767a9d9160b6b9. Head commit: b95cc9d2c6747acdf6d2c6c31ccc657d43303987.
+- Required CI on PR #986 all succeeded:
+  - Python 3.12: 161200381997, success, completed 15:56:27 UTC;
+  - Python 3.13: 161200381577, success, completed 15:52:42 UTC;
+  - actual-metadata: 161200381482, success;
+  - rkb-first-book-launch-envelope workflow 52131866381, success;
+  - main CI workflow 52131866412, success.
+- Merge method was standard merge; no deployment or runtime update is implied by main merge.
+- Live production remains unchanged: Kaggle Dataset zigomaro/rkb-pg-checkpoints ready, still has 1,871,842,809-byte full journal-control.json, no journal-delta.json; kernel zigomaro/rkb-bge-m3-cpu remains RUNNING. Current v486 run continues serving SOURCE_READ traffic at connection_generation 1. No service restart, kernel push, new capture, PG mutation or pointer promotion was performed.
+- Next: use the existing guarded DevCoveer rollout path to deploy changed Dev-side code without interrupting v486 if the selected boundary is stateless and has exact hash/readback. Notebook mounted-file verifier changes require a versioned notebook delivery/readback; keep it separate from Dev API code. First identify the actual live code/bundle hashes and current run owner; do not hot-swap stateful restore/promotion semantics under the active v486. Obtain a safe owner handoff/drain before a fresh checkpoint capture. Then publish a real Dataset version with delta, verify exact files via Kaggle provider and restore from a clean control host; only then pointer promote. Incident remains **OPEN / NOT RESOLVED**.
+
