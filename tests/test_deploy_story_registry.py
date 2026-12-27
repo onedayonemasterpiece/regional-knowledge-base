@@ -76,27 +76,53 @@ class ReleaseConfigurationTests(unittest.TestCase):
     def plan(self):
         return deploy.configuration_plan(self.source, self.sha, with_indexer=True)
 
-    def test_rotation_updates_both_existing_pins_before_exec_without_stopping_runtime(self):
-        controller = "regional-knowledge-bge-controller.service"
+    def add_bge_controller_runtime(self, current):
+        unit = deploy.BGE_CONTROLLER_SERVICE
+        drop = deploy.BGE_CONTROLLER_OVERRIDE
+        controller_env = self.root / "state" / "bge-runtime959.env"
+        controller_pin = deploy.UNIT_DIR / (unit + ".d/zzzzzzzzzzzzzzzzzzzz-runtime959.conf")
+        controller_script = current / "scripts/production/bge_kaggle_controller.py"
+        self.write(drop,
+                   "[Service]\nWorkingDirectory=" + str(current) + "\n"
+                   "Environment=PYTHONPATH=" + str(current / "src") + "\n"
+                   "Environment=RKB_RELEASE_SHA=" + "a" * 40 + "\n"
+                   "Environment=RKB_BGE_TRANSPORT=wss\n"
+                   "Environment=RKB_BGE_QUEUE_PATH=/state/bge/queue.sqlite\n"
+                   "ExecStart=\nExecStart=/usr/bin/python3 " + str(controller_script) + "\n", 0o600)
+        self.write(controller_env,
+                   "PYTHONPATH=" + str(current / "src") + "\n"
+                   "RKB_RELEASE_SHA=" + "a" * 40 + "\n"
+                   "RKB_BGE_RUNTIME_KEEP=preserved\n", 0o600)
+        self.write(controller_pin,
+                   "[Service]\nWorkingDirectory=" + str(current) + "\n"
+                   "EnvironmentFile=" + str(controller_env) + "\n"
+                   "ExecStart=\nExecStart=/usr/bin/python3 " + str(controller_script) + "\n", 0o600)
+        return drop, controller_pin, controller_env
+
+    def test_rotation_updates_effective_api_and_bge_pins_before_exec_without_stopping_runtime(self):
         current = self.root / "installed/source"
         old_api = self.root / "older-api/source"
         for source, sha in ((current, "a" * 40), (old_api, "b" * 40)):
             self.write(source / ".rkb-release-sha", sha, 0o600)
+        # This old API acceptance pin is superseded and must remain untouched.
         api_drop = deploy.UNIT_DIR / (deploy.SERVICE + ".d/zzzzzzzzzzzzzzz-kaggle-source-acceptance.conf")
-        ctrl_drop = deploy.UNIT_DIR / (controller + ".d/90-kaggle-bootstrap.conf")
         self.write(api_drop, "[Service]\nWorkingDirectory=" + str(old_api)
                    + "\nEnvironmentFile=" + str(deploy.OVERRIDE_ENV) + "\n", 0o600)
-        self.write(ctrl_drop, "[Service]\nWorkingDirectory=" + str(current)
-                   + "\nEnvironment=PYTHONPATH=" + str(current / "src")
-                   + "\nEnvironment=RKB_RELEASE_SHA=" + "a" * 40
-                   + "\nExecStart=/usr/bin/python3 " + str(current / "scripts/production/bge_kaggle_controller.py")
-                   + "\nEnvironmentFile=private-template.env\n", 0o600)
-        before = {p: p.read_bytes() for p in (api_drop, ctrl_drop, deploy.OVERRIDE_ENV)}
+        ctrl_drop, controller_pin, controller_env = self.add_bge_controller_runtime(current)
+        plan = deploy.configuration_plan(self.source, self.sha, with_bge_controller=True)
+        before = {p: p.read_bytes() for p in plan}
+        stale_api = api_drop.read_bytes()
         class Exec(BaseException): pass
         commands = []
         def command(*args, **kwargs):
             commands.append(args)
-            return self.sha if "rev-parse" in args else ""
+            if "rev-parse" in args:
+                return self.sha
+            if "show" in args and "WorkingDirectory" in args:
+                return str(self.source)
+            if "show" in args and "ExecStart" in args:
+                return "/usr/bin/python3 " + str(self.source / "scripts/production/bge_kaggle_controller.py")
+            return ""
         with mock.patch.object(deploy, "__file__", str(current / "scripts/production/deploy_story_registry.py")), \
              mock.patch.object(deploy, "running_source", side_effect=lambda unit: old_api if unit == deploy.SERVICE else current), \
              mock.patch.object(deploy, "cmd", side_effect=command), \
@@ -104,7 +130,6 @@ class ReleaseConfigurationTests(unittest.TestCase):
              mock.patch.object(deploy, "compiler_checkpoint_preflight") as preflight, \
              mock.patch.object(deploy.os, "chdir"), \
              mock.patch.object(deploy.os, "execve", side_effect=Exec) as execute:
-            # A compiler/Saved failure must leave configuration untouched.
             preflight.side_effect = RuntimeError("checkpoint required")
             deploy.refresh_main_for_rotation()
             for path, raw in before.items(): self.assertEqual(path.read_bytes(), raw)
@@ -119,17 +144,54 @@ class ReleaseConfigurationTests(unittest.TestCase):
             for path, raw in before.items(): self.assertEqual(path.read_bytes(), raw)
             execute.assert_not_called()
             with self.assertRaises(Exec): deploy.refresh_main_for_rotation()
-        self.assertIn(str(self.source), api_drop.read_text())
-        self.assertIn(str(self.source / "scripts/production/bge_kaggle_controller.py"), ctrl_drop.read_text())
-        self.assertIn("EnvironmentFile=private-template.env", ctrl_drop.read_text())
-        self.assertIn("Environment=RKB_RELEASE_SHA=" + self.sha, ctrl_drop.read_text())
+        self.assertEqual(api_drop.read_bytes(), stale_api)
+        self.assertIn("WorkingDirectory=" + str(self.source), ctrl_drop.read_text())
+        self.assertIn("Environment=PYTHONPATH=" + str(self.source / "src"), ctrl_drop.read_text())
+        self.assertIn("Environment=RKB_BGE_TRANSPORT=wss", ctrl_drop.read_text())
+        self.assertIn("ExecStart=/usr/bin/python3 " + str(self.source / "scripts/production/bge_kaggle_controller.py"),
+                      ctrl_drop.read_text())
+        self.assertIn("WorkingDirectory=" + str(self.source), controller_pin.read_text())
+        self.assertIn("ExecStart=/usr/bin/python3 " + str(self.source / "scripts/production/bge_kaggle_controller.py"),
+                      controller_pin.read_text())
+        self.assertIn("PYTHONPATH=" + str(self.source / "src"), controller_env.read_text())
+        self.assertIn("RKB_RELEASE_SHA=" + self.sha, controller_env.read_text())
+        self.assertIn("RKB_BGE_RUNTIME_KEEP=preserved", controller_env.read_text())
         self.assertIn("OTHER=keep", deploy.OVERRIDE_ENV.read_text())
         self.assertEqual(deploy.OVERRIDE_ENV.stat().st_mode & 0o777, 0o600)
         self.assertEqual(execute.call_args.args[2]["RKB_RELEASE_SHA"], self.sha)
         for sha in ("a" * 40, "b" * 40):
             self.assertIn(("git", "-C", deploy.ROOT, "merge-base", "--is-ancestor", sha, self.sha), commands)
-        self.assertEqual([c for c in commands if c[0] == "systemctl"],
+        self.assertEqual([c for c in commands if c[:3] == ("systemctl", "--user", "daemon-reload")],
                          [("systemctl", "--user", "daemon-reload")] * 2)
+ 
+
+    def test_run_releases_api_and_bge_controller_from_one_effective_pin_plan(self):
+        current = self.root / "installed/source"
+        self.write(current / ".rkb-release-sha", "a" * 40, 0o600)
+        self.add_bge_controller_runtime(current)
+        originals = {p: old for p, (old, _new, _mode) in
+                     deploy.configuration_plan(self.source, self.sha, with_bge_controller=True).items()}
+        calls = []
+        with mock.patch.object(deploy, "materialize", return_value=self.source), \
+             mock.patch.object(deploy, "verify_imports"), \
+             mock.patch.object(deploy, "compiler_checkpoint_preflight"), \
+             mock.patch.object(deploy, "offline_backup", return_value={"db_backup": "mock-only"}), \
+             mock.patch.object(deploy, "systemctl", side_effect=lambda *args: calls.append(args)), \
+             mock.patch.object(deploy, "cmd", side_effect=lambda *args, **kwargs:
+                               str(self.source) if "WorkingDirectory" in args else ""), \
+             mock.patch.object(deploy, "health"), \
+             mock.patch.object(deploy, "verify_pid", side_effect=[111, 222]) as verify:
+            deploy.run(self.sha, True, with_bge_controller=True)
+        self.assertEqual(calls, [
+            ("daemon-reload",),
+            ("restart", deploy.SERVICE),
+            ("restart", deploy.BGE_CONTROLLER_SERVICE),
+        ])
+        self.assertEqual(verify.call_args_list, [
+            mock.call(self.source, self.sha),
+            mock.call(self.source, self.sha, deploy.BGE_CONTROLLER_SERVICE),
+        ])
+        self.assertTrue(all(path.read_bytes() != old for path, old in originals.items()))
 
     def test_both_existing_late_pins_and_envfiles_follow_one_candidate(self):
         before = {p: p.read_bytes() for p in [
