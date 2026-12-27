@@ -554,3 +554,53 @@ Total: **190 passing tests** across the four suites. The 64 MiB / 10,001-object 
 - Do not open a broad incident-branch PR to main or overwrite main's streaming writer. Next Git work: create an isolated branch from current origin/main, transplant only the baseline+delta/checkpoint/parser/coverage changes and merge them with main's streaming uploader. Keep the incident docs on the incident branch only. Run affected suites and full CI on that mainline candidate before opening a narrow PR to main.
 - Main's required Kaggle route is mcp__Codex_DevCoveer__kaggle_cli with project="regional-knowledge-base", profile zigomaro; do not use events-bot* project routing.
 
+
+
+## 53. Narrow mainline transplant and PR #986 — 2026-12-27 15:38–15:49 UTC
+
+### Mainline candidate
+
+- Current main base was fetched and verified at 75c338875eedc31f844425a76420b99258a37ca5. A new isolated branch was created from that exact commit: chatgpt/pg-checkpoint-baseline-delta-main-20261227.
+- The integration patch was generated as a direct tree diff between origin/main and the tested integration branch, restricted to nine source/test paths. It applied with git apply --3way --index:
+  - patch bytes: 66,601;
+  - CHECK_EXIT=0, APPLY_EXIT=0;
+  - staged paths exactly the nine intended files;
+  - unmerged paths = 0;
+  - git diff --cached --check = 0.
+- The transplant preserves the mainline streaming Dataset journal writer (disk-backed sorted-key index, PreparedControlFile chunk upload and exact upload size/SHA verification), plus main's AGENTS.md route instructions. No incident or restore-context documents were included in the mainline patch.
+- Mainline commit pushed: b95cc9d2c6747acdf6d2c6c31ccc657d43303987; exactly nine changed source/test paths.
+- Narrow PR #986 opened: https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/986
+  - base main at 75c338875eedc31f844425a76420b99258a37ca5;
+  - head chatgpt/pg-checkpoint-baseline-delta-main-20261227 at b95cc9d2c6747acdf6d2c6c31ccc657d43303987;
+  - only nine source/test files, no incident docs.
+- Mainline local affected-suite regression: job_b6da6996bd6fe238f02ebb20, **196 passed in 75.80 s**, exit 0.
+- GitHub Actions for PR #986 as of 2026-12-27 15:49 UTC:
+  - actual-metadata: success;
+  - rkb-first-book-launch-envelope: success;
+  - Python 3.12 and Python 3.13 full pytest: both still in_progress.
+  - Do not merge until both matrix jobs complete successfully.
+
+### Required debugging skill verification
+
+- Read repository AGENTS.md, the complete kaggle-warm-debugging SKILL.md and its RKB profile, lifecycle, evidence, and transfer references.
+- Guarded installer job_23c5bacdb903aad830740fec returned already_installed_exact for source pin 2102f08478e532b44f2b0e0dfcba8fb11565ac63; installed path /home/dev/.codex/skills/kaggle-warm-debugging; all six package files present and byte-identical to current repository sources. The RKB profile is a newer project-local revision than the immutable skill pin; the installer observed that difference and did not overwrite the existing install.
+- Future Kaggle CLI calls must use project=regional-knowledge-base, profile/user zigomaro, cwd /home/dev/projects/regional-knowledge-base.
+
+### Latest production readback (read-only; no change)
+
+- Exact RKB CLI route receipts at 2026-12-27 15:41 UTC identify project regional-knowledge-base, profile zigomaro, username zigomaro, cwd /home/dev/projects/regional-knowledge-base.
+- Dataset zigomaro/rkb-pg-checkpoints is ready; visible files remain:
+  - base-manifest.json: 2,769 B;
+  - journal-control.json: 1,871,842,809 B;
+  - PG archive: 8,899,655,680 B;
+  - source-control.json: 19,238 B;
+  - no journal-delta.json.
+- Kernel zigomaro/rkb-bge-m3-cpu remains KernelWorkerStatus.RUNNING.
+- API journal at 15:43:23–15:43:27 UTC continues to send SOURCE_READ for run 6243deb7-a0d0-4940-86cf-e15f5ef0f347, runtime incarnation CE6CNN9KPdgY6XbJksa-oW-pe5mofAab, connection_generation=1. The same slice contains CANCEL_QUERY for individual requests; that is not execution terminal/Stop proof.
+- Read-only phase summary job_b00a74c7c620fe8b4db8e808 (max phase created 2026-12-27 15:45:16 UTC) shows latest apply sequence remains 70039, spool sequence 70040 / accepted_sequence 70039. Latest capture_upload receipt remains started; the two dataset_verify receipts remain pending; snapshot_status complete for v1190 still refers to the previous full-journal pin set. The run is actively generating source_history receipts, so do not rotate/stop it or overlap another capture.
+- No production Dataset publication, PG write, queue/recovery mutation, pointer CAS, kernel/service restart or cleanup was performed.
+
+### Open production acceptance
+
+The source/test implementation is now available in the mainline PR, but production is still **OPEN / NOT RESOLVED**. The next safe operational boundary is a real checkpoint with journal-delta.json, exact Kaggle version/readback reconciliation, a fresh control-host baseline+delta restore, and only then pointer promotion. Until the live runtime owner drains or an explicitly verified handoff exists, do not trigger this sequence on top of it.
+
