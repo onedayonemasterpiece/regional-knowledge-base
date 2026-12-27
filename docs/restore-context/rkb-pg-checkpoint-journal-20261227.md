@@ -294,3 +294,43 @@ covered_version означает, что точные байты объекта 
 ## 13. Важное уточнение об актуальности branch SHA
 
 Раздел 12 содержит SHA, который был актуален при его проверке, но сама публикация следующих continuity-записей создала новые коммиты и передвинула tip. Поэтому не использовать зафиксированный там SHA как текущий branch HEAD. Это moving branch. В новом окне первым Git-действием сделать Direct Ops git_fetch exact branch, затем заново снять remote_head и git_state. Локальная tracking ref уже была замечена отстающей; checkout local 648e0cc... и dirty workspace нельзя fast-forward-ить без безопасного сохранения изменений. Содержимое этой памяти и exact path важнее закэшированного branch SHA.
+
+
+## 14. Реальная правка reader и результаты после неё — 2026-12-27 12:53–13:01 UTC
+
+### Что фактически исправлено
+
+- В DatasetRecoveryStore._journal_objects() compatibility path для bytes передавал весь файл одним chunk: iter((source,)). После декодирования >64 MiB JSON parser делал строковый срез остатка для каждого из 10,001 объектов; это объясняет, почему полный recovery-store suite зависал ровно на stress test. Native provider path передавал поток chunks и этой деградации не имел.
+- Direct Ops edit op_8d2e1f78c40ae866cbcb82f5 в src/regional_knowledge/dataset_recovery_store.py: legacy bytes input теперь подаётся генератором 65,536-byte chunks. Old SHA 8f192f06507de5c06f5587cda578aeabfccab13d59a3c21880cd034271752570; new SHA d4e4831e19770c4387920e069d27ada769991383e72e851d511c48abb5c0aaec.
+- Before: job_43efd15016da3ef35c04d0e0 timed out at 240s, same test; isolated job_5d6b64f35c75bb7755b9ac48 timed out at 120s at test_control_journal_over_64_mib_and_10000_objects_restores_byte_for_byte.
+- After: same 64 MiB/10,001 objects regression passed in 29.99 s, job_6f6eea675edc0753a7da92a0, exit 0.
+
+### Полные тестовые результаты после fix
+
+| Job ID | Команда/набор | Результат |
+|---|---|---|
+| job_1da3734a037d26791f7dacae | pytest -vv tests/test_dataset_recovery_store.py | **28 passed**, 32.10 s |
+| job_b628797f45b0dfb7b07b25b0 | pytest -vv tests/test_kaggle_dataset_base.py | **20 passed**, 2.61 s |
+| job_fb3fcd25442da722d28a03bd | pytest -vv tests/test_kaggle_dataset_checkpoint.py | **41 passed**, 12.20 s |
+| job_6a5717b14ca467bdb5717dcf | seed + publisher + RecoveryJournal + SourceHistoryVerifier suites | **101 passed**, 33.73 s |
+
+Итого **190 PASS**, все с /usr/bin/python3, PYTHONPATH=src, exit 0. Большой stress test входит в recovery-store 28, а не плюсуется второй раз.
+
+Дополнительный диагностический edit op_dcdcb14cfa34e043a3e8dbde усилил test_work_cycle_serializes_dataset_journal_to_bounded_disk_spool: теперь проверяется actual bytes equality, затем size/SHA по actual stream и memory peak. Ранее наблюдавшийся mismatch 500 байт в текущем rerun не воспроизвёлся (job_b90e02371caa9791486f5293 PASS). Нельзя утверждать, что исходная 500-byte разница окончательно объяснена; не ослаблять exact bytes assertion.
+
+### Реальный Kaggle runtime — только read-only
+
+Официальный DevCoveer kaggle_cli, профиль zigomaro, примерно 12:57 UTC:
+- текущий zigomaro/rkb-pg-checkpoints содержит journal-control.json 1,871,842,809 B, pg-d12b1716...blob 8,899,655,680 B, manifest 2,769 B, source-control 19,238 B; journal-delta.json отсутствует;
+- Dataset status=ready;
+- zigomaro/rkb-bge-m3-cpu = KernelWorkerStatus.RUNNING;
+- установлен Kaggle CLI 2.2.4; upgrade не делался.
+Никаких provider upload/create version/prune, PG changes, kernel/service controls, recovery rows или pointer CAS не выполнялось. Production всё ещё на v1189/full journal, это не наш candidate и не наша заслуга.
+
+### Следующее действие, конкретно
+
+1. Provider-backed old grant reuse: проверить возможность безопасно использовать existing opaque DatasetUpload v1188 token как один файл нового version вместе с delta. Unit fixtures это покрывают, но Kaggle provider ещё нет. Live v1189 Dataset нельзя использовать как disposable test и нельзя рисковать текущей production version; найти controlled isolated path/candidate или точное read-only/provider capability evidence.
+2. Fresh-host restore через provider: после isolated candidate publication выполнить exact file listing/readback/hash и реальный новый control-host baseline+delta import + promote/restore. Пока это UNKNOWN.
+3. Git delivery: local feature worktree HEAD 648e0cc remains dirty, current tracked digest 75f50816f71402514c52574375a7af8797da87689ce79b5e30a429f6fdc122a2; eight tracked files modified and tmp probes untracked. Remote branch 2ac0b4cda7ec176b8f0a1198118075521f3ba8a8. Preserve all; no reset/clean/stash. The advanced local baseline+delta implementation is not present on remote.
+4. Production remains untouched until above proof. Do not equate 190 unit passes with a production fix.
+
