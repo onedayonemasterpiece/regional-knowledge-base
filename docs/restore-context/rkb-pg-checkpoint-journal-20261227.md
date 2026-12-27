@@ -289,3 +289,8 @@ covered_version означает, что точные байты объекта 
 - Direct Ops remote_head после публикации сообщил local tracking ref SHA ca43c489d2cf1a427be8f04208b60112d390d37d, то есть tracking ref отстаёт от фактического remote HEAD 13be9e9. Local branch HEAD при этом остаётся 648e0cc4e32b6cb20606b6a13aa144fad338c9e3.
 - Первый шаг следующего окна: git_fetch exact feature branch через Direct Ops, потом project_probe git_state/remote_head/worktree_list. Checkout не обновлялся; dirty tracked files и untracked probes сохранять.
 - Эта запись — последний факт. Не использовать ca43c48 как current remote head после doc updates.
+
+
+## 13. Важное уточнение об актуальности branch SHA
+
+Раздел 12 содержит SHA, который был актуален при его проверке, но сама публикация следующих continuity-записей создала новые коммиты и передвинула tip. Поэтому не использовать зафиксированный там SHA как текущий branch HEAD. Это moving branch. В новом окне первым Git-действием сделать Direct Ops git_fetch exact branch, затем заново снять remote_head и git_state. Локальная tracking ref уже была замечена отстающей; checkout local 648e0cc... и dirty workspace нельзя fast-forward-ить без безопасного сохранения изменений. Содержимое этой памяти и exact path важнее закэшированного branch SHA.
