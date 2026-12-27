@@ -1616,3 +1616,43 @@ This append supersedes only the repair candidate SHA and local test status in §
 - No Kaggle kernel was stopped, cancelled, pushed, or restarted. The last host observation still showed the existing restore run accepting recovery receipts, and the controller was active. No new Dataset version, remote readback, pointer promotion or `dataset_checkpoint_verified` has been observed.
 
 Production checkpoint remains **NOT FIXED / NOT ACCEPTED** until the full post-deploy Dataset publication/readback/pointer/pin gates are satisfied.
+
+
+### 18.26. Periodic WorkCycle still bypasses the merged streaming seed fix — 2026-12-27 00:09 UTC
+
+This append records a newly confirmed source-level bypass and a local regression fix candidate. It supersedes the PR #979 status in §18.25, but it does not mark the production Dataset checkpoint accepted.
+
+**PR #979 merge and the remaining production path:**
+- PR #979 was merged into main on 2026-12-26; merge commit **`b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`**. Its exact source head remains **`648e0cc4e32b6cb20606b6a13aa144fad338c9e3`**. The previously reported Python 3.12 and 3.13 CI checks on that exact PR head succeeded.
+- PR #979 improved the base `SourceDatasetSeed._journal_control()` path. A separate production path remained: `SourceDatasetCheckpoints → _WorkCycleCapture`. `_WorkCycleCapture._journal_control()` overrides the base method and still called `DatasetRecoveryStore.export_control()` directly.
+- The pre-fix `DatasetRecoveryStore.export_control()` built the entire canonical `rkb.dataset-journal.v1` document in `BytesIO`, including base64 copies of each row, and then returned the final full `bytes` value. Consequently, the periodic work-cycle publisher did not inherit the bounded disk-spool implementation merged in PR #979.
+- This is a **confirmed source-level bypass** of the merged fix. It is strongly aligned with the observed PG-snapshot-complete / Dataset-seed-pending boundary, but this section does not claim that it is the sole cause of a particular process kill or that a live request was observed entering this exact method.
+
+**New local repair candidate (not yet committed or deployed at this observation):**
+- Worktree branch: `chatgpt/fix-dataset-checkpoint-oom-20261227`, base/head before this additional change: `648e0cc4e32b6cb20606b6a13aa144fad338c9e3`.
+- `DatasetRecoveryStore.prepare_control()` now writes the same canonical ordered JSON stream into a private `SpooledTemporaryFile`, fetching one SQLite row at a time and calculating exact byte count and SHA-256 incrementally. The existing `export_control()` bytes API remains for compatibility.
+- `_WorkCycleCapture._journal_control()` now selects `prepare_control()`, so the periodic production path returns the existing `PreparedControlFile` abstraction. The inherited `capture_once()` cleanup closes that prepared file after the existing upload lifecycle; no new queue, scheduler, service, timeout or protocol was added.
+- The new regression creates a recovery journal larger than 8 MiB and asserts disk rollover, byte-for-byte equality with the old canonical JSON encoding, exact SHA-256/size, and peak Python allocations below 4 MiB. The existing work-cycle upload fixtures now consume `PreparedControlFile.chunks()` as the real upload path does.
+- Local focused verification on the source worktree passed with pytest exit code 0 for `tests/test_kaggle_dataset_checkpoint.py`, `tests/test_dataset_recovery_store.py`, `tests/test_checkpoint_memory.py`, and `tests/test_kaggle_dataset_seed.py`. This was the host Python 3.14 environment. Full exact-head Python 3.12/3.13 CI has not yet been run for this additional change.
+
+**Fresh read-only production observations (2026-12-27 00:08–00:09 UTC):**
+- The existing Kaggle run remains `32010d9c-f2d6-4bfd-a715-bebda34aa430`. Its recovery `snapshot_status` job `81cb2b9c-9cbe-4806-8b22-298d1c4a399c` is terminal `done` with `status=complete`, `applied_sequence=70039`, and the same `database_generation=rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`. The corresponding capture job `bbe74575-5ed2-4806-9f03-d765a34874d0` is terminal at the job layer but its returned value is still `status=pending`.
+- Read-only `queue.sqlite` reconciliation shows `rkb_control_spool_meta.sequence=70040`, `accepted_sequence=70039`; the three most recent `dataset-checkpoint:…` seed intents still have `state=pending`. This confirms the current saved boundary has not advanced from the pending seed state; this probe did not reread `package_json` contents or the provider's current latest pointer.
+- Latest previously verified pointer in §18.25 remains **v1188 / base_sequence=66843**; a newer Dataset READY/readback/promotion receipt was not present in the new read-only evidence.
+- At **00:09:02 UTC**, the MCP user service was `activating / auto-restart`, `MainPID=0`, `NRestarts=2`. Its latest configured CWD and `PYTHONPATH` point to the merged main release `b2fad8dc…`; the previous process started at 00:04:57 UTC and systemd reported `code=killed, status=9/KILL` at 00:08:44 UTC. The service had not returned to a stable running state at the probe.
+- The BGE controller remained active, PID **1403**, `NRestarts=0`, on release `9f879963…`. The MCP journal through 00:08:21 UTC shows continued `SOURCE_READ` traffic for the same run on WSS generation **38**; cumulative read telemetry at that point reported **11,615 emitted / 86 dropped / 0 failed**.
+- Host memory at 00:09:08 UTC showed approximately **817 MB MemAvailable** and **464 MB SwapFree**. The MCP process exit is an exact SIGKILL observation, but no kernel/cgroup OOM-kill receipt was available in this read plane. Do not label this specific kill an OOM as proven. Keep the broader MCP memory-retention investigation separate (incident `inc_5f4e10379e99c863e550f9d6`).
+
+**Unknowns / current acceptance:**
+- It remains UNKNOWN whether the live capture request reached `_WorkCycleCapture._journal_control()` before the MCP process was killed; no per-call receipt for that method was present in the observed journal.
+- Exact current `package_json` value, latest provider Dataset version/file inventory, exact archive/control readback hashes, recovery pointer promotion, and `dataset_checkpoint_verified` remain unobserved in this readback.
+- The local repair candidate is **not yet committed, PR-reviewed, CI-verified on Python 3.12/3.13, merged, or deployed**. The MCP service is currently unstable on the merged PR #979 release, so a further rollout must wait for a stable and safe lifecycle boundary; do not restart/cancel the existing Kaggle notebook as a shortcut.
+
+**Next gates (unchanged Saved contract):**
+1. Commit and open a separate PR for the periodic `_WorkCycleCapture → prepare_control()` fix; run exact-head CI on Python 3.12 and 3.13 and review the complete diff.
+2. Reconcile and stabilize the current MCP service / active run without deleting pending seed intent or interrupting the existing Kaggle writer.
+3. At an approved existing lifecycle boundary, use the normal versioned MCP release preflight/deploy and verify exact serving release SHA, PID/CWD/PYTHONPATH, owner composition and WSS reconnect.
+4. Observe the same live target complete archive upload, all three control uploads, `package_json` persistence, provider Dataset READY, exact remote file listing and byte/SHA readback, pointer promotion above base_sequence 66843, and terminal `dataset_checkpoint_verified`.
+5. Verify the following frozen target actually carries the newly promoted Dataset pin.
+
+Until those readbacks exist, production checkpoint status remains **NOT FIXED / NOT ACCEPTED**.
