@@ -106,9 +106,31 @@ async def error_envelope(server, tool, args=None):
     envelope = json.loads(raw[begin:end + 1])
     assert {"status", "reason", "error_class"} <= set(envelope)
     assert set(envelope) <= {"status", "reason", "error_class", "hints",
-                             "exception_class", "field_path", "validation_type"}
+                             "exception_class", "field_path", "validation_type",
+                             "active_rows", "active_bytes", "max_active_rows",
+                             "max_active_bytes", "remaining_rows", "remaining_bytes",
+                             "row_limit_exceeded", "byte_limit_exceeded"}
     assert len(json.dumps(envelope)) <= 360
     return envelope
+
+
+@pytest.mark.asyncio
+async def test_capacity_error_exposes_only_aggregate_budget_diagnostics(registered_books):
+    server, backend = registered_books
+    backend.error = failure("small_import_control_capacity", status="unavailable",
+        active_rows=32, active_bytes=4096, max_active_rows=32,
+        max_active_bytes=8*1024*1024, remaining_rows=0,
+        remaining_bytes=8*1024*1024-4096,
+        row_limit_exceeded=True, byte_limit_exceeded=False,
+        source_id=_SECRET, title=_SECRET, metadata=_SECRET)
+    envelope = await error_envelope(server, "book_ingest")
+    assert envelope == {
+        "status":"unavailable", "reason":"small_import_control_capacity",
+        "error_class":"domain", "active_rows":32, "active_bytes":4096,
+        "max_active_rows":32, "max_active_bytes":8*1024*1024,
+        "remaining_rows":0, "remaining_bytes":8*1024*1024-4096,
+        "row_limit_exceeded":True, "byte_limit_exceeded":False,
+    }
 
 
 @pytest.mark.asyncio

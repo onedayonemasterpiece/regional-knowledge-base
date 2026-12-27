@@ -166,14 +166,19 @@ Important distinctions:
 - `source_archive_status: "verified"` releases the original-upload slot, but **does not** make an intake control row terminal. A `staged` book still consumes the active control budget.
 - A descriptive `catalog_update` corrects metadata but does not finalize the import or release its control row.
 - Terminal control identities and receipts are retained; they are not deleted to make room. Only a genuinely `finalized` or `failed` intake stops consuming the active row/byte budget.
-- When `book_ingest(start)` returns `small_import_control_capacity`, stop opening new intakes. It means the active-row limit, the 8 MiB active-control limit, or both were exceeded. The error does not state which threshold was crossed; do not guess.
+- When `book_ingest(start)` returns `small_import_control_capacity`, stop opening new intakes. The structured response now reports `active_rows`, `active_bytes`, both maxima, remaining budget and `row_limit_exceeded` / `byte_limit_exceeded`; use those flags rather than guessing. Older deployed versions may still return only the reason, so absent diagnostic fields mean UNKNOWN, not zero usage.
+- The budget check runs inside the start transaction, after the candidate intake row has been inserted but before commit. Therefore the refused candidate is included in `active_rows`/`active_bytes` reported for that failed start (for example 33 rows against a maximum of 32); the transaction then rolls it back. The durable table remains at the previously accepted 32 rows. Do not interpret that one extra diagnostic row as a saved or resumable intake.
 - Do not call `finalize` on an incompletely read book, mark a healthy import failed, delete controls, or start a second intake for the same source just to free capacity. Resume the proper existing import workflow, or leave the new Telegram message pending until genuine capacity is available.
 
 Therefore a batch of links is processed in bounded waves, not by opening every book and leaving all of them at `staged`. A successful source archive is not the same as a completed intake. If the owner’s task is registration-only, report the exact number accepted and stop at the capacity response rather than pretending that more books were registered.
 
 ### Choose the source kind before start
 
-`metadata.catalog.kind` is an intake-time classification (`book`, `journal_issue` or `article`). The metadata-only `catalog_update` path deliberately rejects a change of kind with `catalog_update_catalog_kind_requires_registration`; it corrects descriptive fields, not source identity or component registration. An article is a component of an existing journal issue and uses the existing parent/region registration path. Do not register an obvious two-page extract or isolated timetable as a normal book merely because the intake default is `book`. Establish the source form before creating the intake. If the source is already opened under the wrong kind, record the mismatch honestly and do not try to change the kind through `catalog_update`; use the project’s supported component-registration/correction route or escalate the required reclassification rather than inventing a second book.
+`metadata.catalog.kind` is a structural intake classification (`book`, `journal_issue` or `article`), while `catalog.form` describes what the source physically is. In the current native `kaggle_source` start path, only a root `kind="book"` is accepted; a start that supplies `journal_issue`, `article`, `parent_id` or `region_ids` is rejected as `target_source_components_unavailable`. Do not assume that the broader metadata schema means those root/component workflows are enabled in this profile.
+
+For a standalone source fragment with no verified parent issue, retain the root `book` record identity and label its actual form, for example `catalog.form="Two-page source excerpt"`. This does **not** claim it is a complete monograph or a whole journal issue; the title and annotation must say what the source actually contains. Use `kind="article"` only when there is an existing accepted `journal_issue` parent and the article’s exact accepted region boundaries are registered through the component path. Do not invent a parent issue or convert a fragment into an article just to change its label.
+
+The metadata-only `catalog_update` path rejects a change of kind with `catalog_update_catalog_kind_requires_registration`; it corrects descriptive fields, not source identity or component registration. If an intake was opened under the wrong structural kind, record the mismatch honestly; do not try to repair it with `catalog_update` or create a duplicate intake. Use the supported component-registration/correction route or escalate the required reclassification.
 
 ## 7. Safe catalogue metadata audit
 
@@ -186,7 +191,7 @@ A catalogue audit is a read/compare/correct task, not a re-import:
 - Do not create a new ingestion, alter source bytes, infer a year from a scan/upload date, or convert an incomplete journal issue into a complete issue.
 - Record unresolved cases as unresolved; do not manufacture metadata to make the catalogue look complete.
 
-The current owner MCP profile may not expose every catalogue-list operation. A rejected or unavailable listing tool is not an empty catalogue. Use the supported lookup path and report the scope actually checked; do not claim a full-catalogue audit unless the complete paginated inventory was genuinely obtained.
+The current owner MCP profile may not expose every catalogue-list operation. A rejected or unavailable listing tool is not an empty catalogue. `book_find` is query-driven and returns at most eight results per call; without a complete paginated inventory it cannot establish that every catalogue entry was inspected. Use the supported lookup path and report the scope actually checked; do not claim a full-catalogue audit unless the complete paginated inventory was genuinely obtained.
 
 ## Live validation note
 

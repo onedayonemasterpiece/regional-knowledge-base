@@ -118,6 +118,39 @@ async def test_sequential_100_owner_intakes_after_32_completed_rows_preserve_his
 
 
 @pytest.mark.asyncio
+async def test_active_row_budget_overflow_reports_actual_bounded_counts(native_intake):
+    s = native_intake
+    for ordinal in range(MAX_CONTROL_ROWS):
+        result = await start(s, file_id=f'active-budget-{ordinal:03d}')
+        assert s.importer._row(s.principal.subject, result.ingestion_id)['phase'] == 'staging'
+
+    with pytest.raises(ToolError) as caught:
+        await start(s, file_id='active-budget-overflow')
+
+    # The 33rd candidate is visible inside the transaction that rejects it;
+    # after the exception the transaction rolls back and 32 rows remain durable.
+    envelope = json.loads(str(caught.value))
+    assert envelope == {
+        'status': 'unavailable',
+        'reason': 'small_import_control_capacity',
+        'active_rows': MAX_CONTROL_ROWS + 1,
+        'active_bytes': envelope['active_bytes'],
+        'max_active_rows': MAX_CONTROL_ROWS,
+        'max_active_bytes': MAX_CONTROL_BYTES,
+        'remaining_rows': 0,
+        'remaining_bytes': max(0, MAX_CONTROL_BYTES - envelope['active_bytes']),
+        'row_limit_exceeded': True,
+        'byte_limit_exceeded': envelope['active_bytes'] > MAX_CONTROL_BYTES,
+    }
+    assert type(envelope['active_bytes']) is int
+    with s.t.queue.connect(write=False) as db:
+        count = db.execute('SELECT count(*) FROM rkb_source_intake_control').fetchone()[0]
+        active = db.execute('''SELECT count(*) FROM rkb_source_intake_control
+            WHERE phase NOT IN ('finalized','failed')''').fetchone()[0]
+    assert count == MAX_CONTROL_ROWS and active == MAX_CONTROL_ROWS
+
+
+@pytest.mark.asyncio
 async def test_terminal_history_bytes_do_not_consume_active_control_byte_limit(
         native_intake):
     s = native_intake
