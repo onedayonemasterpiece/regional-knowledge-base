@@ -331,6 +331,10 @@ async def test_native_verified_checkpoint_promotes_only_exact_captured_bytes_and
         def read_control(self,file,*,version):
             assert version==2
             return memoryview({'journal-control.json':journal,'base-manifest.json':manifest,'source-control.json':control}[file.name]).tobytes()
+        def iter_control_chunks(self,file,*,version,chunk_size=65536):
+            assert version==2 and file.name=='journal-control.json'
+            for offset in range(0,len(journal),chunk_size):
+                yield journal[offset:offset+chunk_size]
     store.publisher=Published()
     expected=dict(dataset_ref=Published.ref,dataset_version=2,base_sequence=8,
         archive_sha256=checkpoint.archive.sha256,archive_size=checkpoint.archive.size)
@@ -343,7 +347,7 @@ async def test_native_verified_checkpoint_promotes_only_exact_captured_bytes_and
         document=json.loads(valid_journal);document['objects'][0]=invalid_item
         journal=encode(document)
         broken=replace(checkpoint,journal=DatasetFile('journal-control.json',len(journal),sha(journal)))
-        with pytest.raises((TypeError,ValueError)):
+        with pytest.raises((TypeError,ValueError,JournalConflict)):
             store.promote(broken,expected,manifest_ref=ref)
         assert store.latest_checkpoint.dataset_version==1
     journal=valid_journal
@@ -521,3 +525,198 @@ def test_historical_frozen_checkpoint_requires_retained_verified_control(tmp_pat
     else:
         with pytest.raises(JournalConflict):reopen()
     assert p.reads==before and p.store.latest_checkpoint==latest
+
+
+def test_prepare_control_can_export_only_objects_outside_saved_baseline(tmp_path):
+    p=prepared(tmp_path)
+    baseline_key=p.prefix+'commands/one'
+    later_key=p.prefix+'accepted/sequences/8'
+    pending_key=p.prefix+'outcomes/pending'
+    history_keys=[p.prefix+f'commands/saved-baseline-{i:05d}' for i in range(10000)]
+    with p.q.connect() as db:
+        # Large already-saved history must not be scanned for each cumulative delta.
+        db.executemany('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
+            [(p.store.storage_identity,key,b'old saved baseline object',f'history-token-{i}',1)
+             for i,key in enumerate(history_keys)])
+        db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,?)',
+            (p.store.storage_identity,later_key,b'later accepted sequence','later-token',2))
+        db.execute('INSERT INTO rkb_dataset_recovery_delta_coverage VALUES(?,?,?)',
+            (p.store.storage_identity,later_key,2))
+        db.execute('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,NULL)',
+            (p.store.storage_identity,pending_key,b'pending outcome','pending-token'))
+    delta=p.store.prepare_control(base_version=1)
+    try:
+        assert delta.object_count==2
+        value=json.loads(b''.join(delta.chunks()))
+        assert value['codec']=='rkb.dataset-journal.v1'
+        assert {item['key'] for item in value['objects']}=={later_key,pending_key}
+        assert baseline_key not in {item['key'] for item in value['objects']}
+    finally:
+        delta.close()
+    # v1 remains the default and still contains the complete object set.
+    legacy=json.loads(p.store.export_control())
+    legacy_keys={item['key'] for item in legacy['objects']}
+    assert {baseline_key,later_key,pending_key,*history_keys}<=legacy_keys
+    assert any(key.startswith(p.prefix+'source-base-control/') for key in legacy_keys)
+
+
+
+def test_v2_promotion_reuses_baseline_and_covers_only_cumulative_delta(tmp_path):
+    import asyncio
+    from dataclasses import replace
+
+    p=prepared(tmp_path);store=p.store
+    delta_key=p.prefix+'accepted/sequences/8'
+    delta_data=encode(dict(sequence=8,manifest=dict(sha256='e'*64)))
+    assert asyncio.run(store.put_if_absent(delta_key,delta_data))
+    control=encode(dict(codec='rkb.source-base-control.v1',database_generation='db',sequence=8))
+    control_key=p.prefix+'source-base-control/'+sha(control)
+    manifest=encode(dict(database_generation='db',applied_sequence=8,
+        blob=dict(size=p.checkpoint.archive.size,sha256=p.checkpoint.archive.sha256),
+        source_control=dict(key=control_key,sha256=sha(control),length=len(control))))
+    delta=encode(dict(codec='rkb.dataset-journal.v1',objects=[dict(key=delta_key,
+        data_b64=base64.b64encode(delta_data).decode(),token=(asyncio.run(store.read(delta_key,max_bytes=1024))).token)]))
+    def pin(name,data):return DatasetFile(name,len(data),sha(data))
+    checkpoint=replace(p.checkpoint,dataset_version=2,base_sequence=8,
+        manifest=pin('base-manifest.json',manifest),control=pin('source-control.json',control),
+        journal_delta=pin('journal-delta.json',delta),journal_base_version=1)
+    manifest_ref=ObjectRef(p.prefix+'snapshots/manifests/'+sha(manifest),sha(manifest),len(manifest),8)
+    class Publisher:
+        ref=p.publisher.ref
+        def read_control(self,file,*,version):
+            assert version==2
+            return {'base-manifest.json':manifest,'source-control.json':control}[file.name]
+        def iter_control_chunks(self,file,*,version,chunk_size=65536):
+            assert file.name=='journal-delta.json' and version==2
+            for offset in range(0,len(delta),11):
+                yield delta[offset:offset+11]
+    store.publisher=Publisher()
+    native=dict(dataset_ref=Publisher.ref,dataset_version=2,base_sequence=8,
+        archive_sha256=checkpoint.archive.sha256,archive_size=checkpoint.archive.size)
+    store.promote(checkpoint,native,manifest_ref=manifest_ref)
+    assert store.latest_checkpoint==checkpoint
+    with p.q.connect(write=False) as db:
+        delta_row=db.execute('SELECT data,token,covered_version FROM rkb_dataset_recovery_objects '
+            'WHERE storage=? AND key=?',(store.storage_identity,delta_key)).fetchone()
+        baseline_row=db.execute('SELECT covered_version FROM rkb_dataset_recovery_objects '
+            'WHERE storage=? AND key=?',(store.storage_identity,p.prefix+'commands/one')).fetchone()
+        coverage_row=db.execute('SELECT covered_version FROM rkb_dataset_recovery_delta_coverage '
+            'WHERE storage=? AND key=?',(store.storage_identity,delta_key)).fetchone()
+    assert bytes(delta_row['data'])==delta_data and delta_row['token']==(asyncio.run(store.read(delta_key,max_bytes=1024))).token
+    assert delta_row['covered_version']==2
+    assert baseline_row['covered_version']==1
+    assert coverage_row['covered_version']==2
+    cumulative_file=store.prepare_control(base_version=1)
+    try:
+        cumulative=json.loads(b''.join(cumulative_file.chunks()))
+    finally:
+        cumulative_file.close()
+    assert delta_key in {item['key'] for item in cumulative['objects']}
+    assert p.prefix+'commands/one' not in {item['key'] for item in cumulative['objects']}
+
+    # A later CAS resets covered_version; the stale coverage key must not
+    # resurrect the old bytes or duplicate the changed object in the delta.
+    previous=asyncio.run(store.read(delta_key,max_bytes=1024))
+    assert asyncio.run(store.compare_and_swap(delta_key,b'rewritten delta',
+        expected_token=previous.token,writer_generation='writer'))
+    revised=store.prepare_control(base_version=1)
+    try:
+        objects=json.loads(b''.join(revised.chunks()))['objects']
+        matches=[item for item in objects if item['key']==delta_key]
+        assert len(matches)==1
+        assert base64.b64decode(matches[0]['data_b64'])==b'rewritten delta'
+    finally:
+        revised.close()
+
+
+def awaitable_read(store,key):
+    import asyncio
+    return asyncio.run(_read_store_object(store,key))
+
+
+async def _read_store_object(store,key):
+    value=await store.read(key,max_bytes=1024*1024)
+    return None if value is None else value.data
+
+
+@pytest.mark.parametrize('duplicate', [False, True])
+def test_fresh_dataset_restore_imports_v1_baseline_then_streamed_delta(tmp_path, duplicate):
+    from dataclasses import replace
+    from regional_knowledge.recovery_journal import JournalConflict
+    from test_kaggle_dataset_tickets import Queue
+
+    p=prepared(tmp_path)
+    baseline=p.publisher.read_control(p.checkpoint.journal,version=1)
+    control=encode(dict(codec='rkb.source-base-control.v1',database_generation='db',sequence=8))
+    control_key=p.prefix+'source-base-control/'+sha(control)
+    manifest=encode(dict(database_generation='db',applied_sequence=8,
+        blob=dict(size=p.checkpoint.archive.size,sha256=p.checkpoint.archive.sha256),
+        source_control=dict(key=control_key,sha256=sha(control),length=len(control))))
+    later_key=p.prefix+'accepted/sequences/8'
+    delta_items=[dict(key=later_key,data_b64=base64.b64encode(b'later accepted').decode(),
+        token='later-token')]
+    pending_key=p.prefix+'outcomes/pending'
+    if duplicate:
+        delta_items.append(json.loads(json.dumps(json.loads(baseline)['objects'][0])))
+    else:
+        delta_items.append(dict(key=pending_key,
+            data_b64=base64.b64encode(b'pending outcome').decode(),token='pending-token'))
+    delta=encode(dict(codec='rkb.dataset-journal.v1',objects=delta_items))
+    def pin(name,data):return DatasetFile(name,len(data),sha(data))
+    checkpoint=replace(p.checkpoint,dataset_version=2,base_sequence=8,
+        manifest=pin('base-manifest.json',manifest),control=pin('source-control.json',control),
+        journal_delta=pin('journal-delta.json',delta),journal_base_version=1)
+    assert DatasetCheckpoint.from_wire(checkpoint.wire())==checkpoint
+    baseline_keys={item['key'] for item in json.loads(baseline)['objects']}
+    assert p.checkpoint.journal.name=='journal-control.json' and not p.checkpoint.wire().get('journal_delta')
+    manifest_ref=ObjectRef(p.prefix+'snapshots/manifests/'+sha(manifest),sha(manifest),len(manifest),8)
+    payloads={'journal-control.json':baseline,'journal-delta.json':delta,
+        'base-manifest.json':manifest,'source-control.json':control}
+    class Publisher:
+        ref=p.publisher.ref
+        def read_control(self,file,*,version):
+            assert version==2
+            return payloads[file.name]
+        def iter_control_chunks(self,file,*,version,chunk_size=65536):
+            assert version==2
+            raw=payloads[file.name]
+            assert (len(raw),sha(raw))==(file.size,file.sha256)
+            for offset in range(0,len(raw),7):
+                yield raw[offset:offset+7]
+    publisher=Publisher()
+    restored_queue=Queue(tmp_path/'restored.sqlite')
+    with restored_queue.connect() as db:
+        db.execute('CREATE TABLE rkb_writer_control(id INTEGER PRIMARY KEY,storage_sha256 TEXT)')
+        db.execute("INSERT INTO rkb_writer_control VALUES(1,'original-s3-authority')")
+    if duplicate:
+        with pytest.raises(JournalConflict,match='duplicated'):
+            DatasetRecoveryStore(restored_queue,checkpoint=checkpoint,manifest_ref=manifest_ref,
+                publisher=publisher,writer_guard=p.guard,stream='stream')
+        with restored_queue.connect(write=False) as db:
+            assert db.execute('SELECT count(*) FROM rkb_dataset_recovery_objects').fetchone()[0]==0
+        return
+    restored=DatasetRecoveryStore(restored_queue,checkpoint=checkpoint,manifest_ref=manifest_ref,
+        publisher=publisher,writer_guard=p.guard,stream='stream')
+    assert restored.latest_checkpoint==checkpoint
+    assert (awaitable_read(restored,p.prefix+'commands/one'))==b'original accepted command'
+    assert (awaitable_read(restored,later_key))==b'later accepted'
+    assert (awaitable_read(restored,pending_key))==b'pending outcome'
+    with restored_queue.connect(write=False) as db:
+        rows=db.execute('SELECT key,covered_version FROM rkb_dataset_recovery_objects WHERE storage=?',
+            (restored.storage_identity,)).fetchall()
+    covered={row['key']:row['covered_version'] for row in rows}
+    assert all(covered[key]==1 for key in baseline_keys)
+    assert covered[later_key]==covered[pending_key]==2
+    with restored_queue.connect(write=False) as db:
+        delta_coverage={row['key']:row['covered_version'] for row in db.execute(
+            'SELECT key,covered_version FROM rkb_dataset_recovery_delta_coverage WHERE storage=?',
+            (restored.storage_identity,)).fetchall()}
+    assert delta_coverage=={later_key:2,pending_key:2}
+    delta_again=restored.prepare_control(base_version=1)
+    try:
+        cumulative=json.loads(b''.join(delta_again.chunks()))
+        cumulative_keys={item['key'] for item in cumulative['objects']}
+        assert {later_key,pending_key}<=cumulative_keys
+        assert not (baseline_keys & cumulative_keys)
+    finally:
+        delta_again.close()
