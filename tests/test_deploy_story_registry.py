@@ -165,6 +165,21 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertEqual([c for c in commands if c[:3] == ("systemctl", "--user", "daemon-reload")],
                          [("systemctl", "--user", "daemon-reload")] * 2)
 
+    def test_bge_rotation_refuses_missing_effective_environment_pin(self):
+        current = self.root / "installed/source"
+        self.write(current / ".rkb-release-sha", "a" * 40, 0o600)
+        # A bootstrap WorkingDirectory alone is not enough: effective release
+        # identity must be supplied by an EnvironmentFile before rollout.
+        self.write(deploy.BGE_CONTROLLER_OVERRIDE,
+                   "[Service]\nWorkingDirectory=" + str(current) + "\n"
+                   "Environment=PYTHONPATH=" + str(current / "src") + "\n"
+                   "Environment=RKB_RELEASE_SHA=" + "a" * 40 + "\n"
+                   "Environment=RKB_BGE_TRANSPORT=wss\n"
+                   "ExecStart=\nExecStart=/usr/bin/python3 " +
+                   str(current / "scripts/production/bge_kaggle_controller.py") + "\n", 0o600)
+        with self.assertRaisesRegex(RuntimeError, "effective release pin or EnvironmentFile missing"):
+            deploy.configuration_plan(self.source, self.sha, with_bge_controller=True)
+
     def test_run_releases_api_and_bge_controller_from_one_effective_pin_plan(self):
         current = self.root / "installed/source"
         self.write(current / ".rkb-release-sha", "a" * 40, 0o600)
@@ -178,7 +193,9 @@ class ReleaseConfigurationTests(unittest.TestCase):
              mock.patch.object(deploy, "offline_backup", return_value={"db_backup": "mock-only"}), \
              mock.patch.object(deploy, "systemctl", side_effect=lambda *args: calls.append(args)), \
              mock.patch.object(deploy, "cmd", side_effect=lambda *args, **kwargs:
-                               str(self.source) if "WorkingDirectory" in args else ""), \
+                               str(self.source) if "WorkingDirectory" in args else
+                               ("/usr/bin/python3 " + str(self.source / "scripts/production/bge_kaggle_controller.py")
+                                if "ExecStart" in args else "")), \
              mock.patch.object(deploy, "health"), \
              mock.patch.object(deploy, "verify_pid", side_effect=[111, 222]) as verify:
             deploy.run(self.sha, True, with_bge_controller=True)
