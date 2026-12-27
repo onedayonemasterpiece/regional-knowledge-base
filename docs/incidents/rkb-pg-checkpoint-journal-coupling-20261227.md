@@ -391,3 +391,11 @@ For every further incident-work iteration:
 - Working memory: `docs/restore-context/rkb-pg-checkpoint-journal-20261227.md`. It records the owner's correction that v1189 is not an agent-delivered fix, the exact production/code boundary, architecture choices, known tests, unresolved UNKNOWNs, side-effect restrictions and mandatory continuation protocol.
 - The remote copies are now the canonical pair for new windows. Read this incident file first and the memory file second before any further work. Keep updating these same two files; do not create parallel handoffs.
 - The local investigation worktree remains dirty and behind the remote branch; no attempt was made here to reconcile or overwrite it. No production service, Kaggle kernel, Dataset, PG data or recovery pointer was mutated.
+
+
+## 47. Owner clarification: project memory tool policy — 2026-12-27 12:08 UTC
+
+- Owner clarified that the instruction must be persisted in the **project memory file**, not merely in ChatGPT account memory.
+- Updated `docs/restore-context/rkb-pg-checkpoint-journal-20261227.md` with an explicit rule: do not use Codex/OpenCode as agents/executors for incident work. Use direct DevCoveer project_probe, host_probe, direct_ops_v2, typed project/host actions, official Kaggle CLI through DevCoveer and durable jobs.
+- This is a project-level execution constraint and applies until incident closure. The incident and memory documents remain the only canonical pair.
+- No production runtime, Kaggle Kernel/Dataset, PostgreSQL data or recovery pointer was changed.
