@@ -847,14 +847,14 @@ The source/test implementation is now available in the mainline PR, but producti
   - `dataset_recovery_store.py`: cumulative delta-coverage side table and forced pending partial index are present.
   - `kaggle_dataset_checkpoint.py` and `kaggle_dataset_base.py`: journal delta and baseline-version fields are present.
   - `kaggle_dataset_seed.py`: control file uses disk-backed chunk iteration (1 MiB chunks); `_put_control` rechecks byte count and SHA while streaming.
-- Ran `tmp_prepare_v1190_delta_from_deployed_release.py` in the existing safe worktree, explicitly importing `DatasetRecoveryStore` from the deployed f937 release and opening the production BGE SQLite in read-only mode. Job `op_b9690db29691635fe0027e0f`, exit 0, 1.985 s:
+- Ran `tmp_prepare_v1190_delta_from_deployed_release.py` in the existing safe worktree, explicitly importing `DatasetRecoveryStore` from the deployed f937 release and opening the production BGE SQLite in read-only mode. Direct Ops operation `op_b9690db29691635fe0027e0f`, exit 0, 1.985 s:
   - baseline Dataset version 1190;
   - spool sequence 70040, accepted_sequence 70039;
   - 351 uncovered recovery objects / 367,678 B, all under `snapshots/`;
   - uncovered non-snapshot objects: 0;
   - prepared cumulative delta: 0 objects, 47 B, SHA256 `933d129d80942031972e22c13ce55d398c680db9d808277b644f5bd595060c54`;
   - read-only; no publication or pointer mutation.
-- Independent read-only dirty-tail probe `tmp_checkpoint_dirty_tail_probe.py`, job `op_d1106075190d746c00aa0922`:
+- Independent read-only dirty-tail probe `tmp_checkpoint_dirty_tail_probe.py`, Direct Ops operation `op_d1106075190d746c00aa0922`:
   - uncovered outcomes=0; uncovered control=0; uncovered snapshots=351;
   - accepted operations through base 70039: 65,410 APPLIED + 4,629 REJECTED_PRECONDITION, all `outcome_state=DURABLE`;
   - unsettled accepted/applied operations at or below base sequence: 0;
