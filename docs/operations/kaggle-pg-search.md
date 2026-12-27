@@ -38,9 +38,21 @@ adapter must explicitly label excerpts if it introduces truncation.
 with tuple rows and an injected asynchronous encoder. It checks the connection
 is open, transaction status IDLE and row factory exactly psycopg tuple_row;
 exclusive checkout and asynchronous connection ownership are caller obligations. Execute it beside the
-resident Kaggle BGE process. The caller must enforce verified authority,
-pinned tokenizer/model/input policy, actual model concurrency and final output
-freshness. The callable starts encode before lexical SQL, then runs independent
+resident Kaggle BGE process. The caller must enforce pinned tokenizer/model/input
+policy, actual model concurrency and final output freshness.
+
+**Authority scope:** a normal public RKB QUERY/READ server caller must continue
+to enforce the existing user authority and admission policy before calling
+`fused_search`. This is separate from the isolated PG/OpenCode Lab snapshot
+consumer used by rkb-comments. That Lab is not a public RKB request and does not
+require user OAuth/bearer, person mapping, `ReadAuthority`,
+`SharedReadAdmission`, user ACLs or controller-issued Dataset mount
+attestation. Its boundary is the selected read-only snapshot, manifest/hash,
+database generation, base/applied sequence and declared coverage, plus a local
+PostgreSQL connection as `rkb_reader` inside `REPEATABLE READ READ ONLY`.
+Kaggle account authentication is separate and applies only to provider
+operations such as downloading the Dataset or dispatching a kernel. Do not
+reuse public request authorization requirements as a gate for local SQL. The callable starts encode before lexical SQL, then runs independent
 dense SQL and batch hydration. It does not load any model or send vectors back
 to DevCoveer. The shared <=2-second coroutine deadline spans all branches;
 SQL timeout is refreshed from the remaining monotonic budget before each
