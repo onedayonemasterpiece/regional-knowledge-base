@@ -600,3 +600,38 @@ covered_version означает, что точные байты объекта 
 - Wait for actual provider terminal COMPLETE + exact guarded idle-drain success. Only then call the final merged immutable script `run(merge_sha,True,with_bge_controller=True)`, verify backup hash/receipt; CAS all eight files; daemon-reload; restart API+BGE; health/PID/paths/ExecStart proof.
 - Recheck notebook source revision and then publish actual cumulative `journal-delta.json`, verify exact Dataset readback/hash, restore fresh host with matching generations/sequence/prefix/head, finally pointer CAS.
 - Incident remains OPEN.
+
+
+## 25. Production rollout live; PG ledger unchanged after v1190 — 2026-12-27 20:05 UTC
+
+### Где продолжать
+
+- Никакой новый worktree не создан. Рабочие пространства прежние:
+  - root ops checkout `/home/dev/projects/regional-knowledge-base`, HEAD `2fe836d741b45c821fbc4ebca245c6e269e0855f`, dirty tracked files сохранить; не checkout/reset/clean/pull;
+  - основной исследовательский worktree `/home/dev/projects/rkb-native-cause-stack-safe-wt`, branch `chatgpt/pg-checkpoint-baseline-delta-main-20261227`, HEAD `b95cc9d2c6747acdf6d2c6c31ccc657d43303987`, active Work ID `work_e0d805d30ecdd868dfabce68`. Продолжать в нём, новые worktree не создавать.
+- Канонические файлы прочитаны перед продолжением и обновлены этим этапом: Incident §62 и Restore Context §25 на branch `chatgpt/fix-dataset-checkpoint-oom-20261227`.
+- PR #986 и PR #987 уже merged. Main merge `f9376803ded112e9537c9c6dc399b53a2255d2d4` теперь реально deployed, это уже не dry-run.
+
+### Production deployment и attach
+
+- Выполнен guarded `deploy_story_registry.py: run(f9376803..., apply=True, with_bge_controller=True)`, job `job_6d87d340188e105d57576799`, exit 0.
+- Backup: `pre-story-20261227T195031Z-1435741.sqlite3`, 114,794,496 B, integrity + FK checks ok; disk guard pass.
+- Live API PID 1436890 + BGE controller PID 1436897 работают из immutable release f9376803...; exact marker и `RKB_RELEASE_SHA` match; public health ok.
+- v488 НЕ был drain/cancelled. Provider `zigomaro/rkb-bge-m3-cpu` остаётся RUNNING; run `40de845b-5c7b-47cb-9e3c-6139ef68d6f4`, provider version 488, unchanged runtime incarnation; `connection_generation=2`, channel active, attachment conflict=0. Post-restart WELCOME/RESOURCE_PROBE/READY_ACK and SOURCE_READ prove same run reattached. Новый provider run не запускать без штатной границы.
+
+### Production state and save semantics
+
+- Latest verified Dataset: v1190 (dataset-prune) over actual PG checkpoint v1189; both base_sequence 70039. Files still: journal-control.json 1,871,842,809 B, PG archive 8,899,655,680 B, no journal-delta.json.
+- v1190 is not a new PG dump; v1189 was last actual PG checkpoint. Do not call this new delta publication.
+- Current spool: sequence 70040, accepted_sequence 70039. Current writer control is active on run v488 and database generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`.
+- Ledger at/below base: 65,410 APPLIED + 4,629 REJECTED_PRECONDITION; all accepted outcomes DURABLE; unsettled accepted operations=0. One row at sequence70040 is NOT_SENT/NOT_SENT, so there is no post-base accepted PG write. Uncovered control=0, outcomes=0, snapshots=351 only.
+- Read-only `prepare_control(base_version=1190)` from the actual deployed f937 source against production SQLite: 351 uncovered records all snapshots (367,678 B), 0 uncovered non-snapshot; prepared delta is empty 47-byte envelope SHA256 `933d129d80942031972e22c13ce55d398c680db9d808277b644f5bd595060c54`. No writes.
+- Deployed `DatasetCheckpointManager._refresh` deliberately skips a capture when applied_sequence equals base_sequence and there are no pending control/outcomes. Therefore no new Dataset version is correct here; do not force a pointless 8.9-GB archive upload or stop v488 just to create a version number.
+- Next real accepted PG write should dirty the checkpoint; at the next drained/quiet work-cycle boundary or planned stop, new code should create a Dataset version based on v1190 with `journal_base_version=1190` and `journal-delta.json`. Then verify provider file list/readback SHA, native restore on fresh host, matching database/writer generations, applied_sequence, prefix SHA and journal head, and only then promote pointer.
+
+### Useful current diagnostics in existing checkouts
+
+- Root: `.devcoveer/runtime-tmp/pg_checkpoint_final_release_apply_20261227.py`; apply job above; `.devcoveer/runtime-tmp/pg_checkpoint_postdeploy_audit_v2_20261227.py` is the direct live systemd/proc/SQLite audit. Do NOT use older `pg_checkpoint_live_release_audit_20261227.py`; it is hard-coded to b2/9f old releases. `pg_checkpoint_postdeploy_audit_20261227.py` had a syntax error; use v2.
+- Existing worktree: `tmp_prepare_v1190_delta_from_deployed_release.py` (imports exact deployed f937 source; read-only 47-byte delta preparation), `tmp_checkpoint_dirty_tail_probe.py` (ledger cleanliness query), `tmp_recovery_pending_stats.py` (snapshot-object index stats). All are untracked diagnostics under the already-existing worktree; preserve them.
+- No new files should be added to repo tracked paths just for validation; no forced writes to PG, no artificial outcomes. The actual delta will not be published until a real accepted PG change appears.
+- Incident remains OPEN pending first genuine post-base checkpoint/delta publication + exact provider readback + fresh-host restore + pointer promotion.
