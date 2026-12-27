@@ -180,7 +180,8 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
             versions={k:v for k,v in versions.items() if k in ('schema_version','server_version_num','pgvector_version','model_sha256','tokenizer_sha256')},blob=dict(key=ticket.key,size=ticket.size,sha256=ticket.sha256,native_version='fixture'))
     monkeypatch.setattr(_WorkCycleCapture,'_capture',capture)
     monkeypatch.setattr('regional_knowledge.kaggle_dataset_seed._put_control',
-        lambda grant,data:p.uploads.__setitem__(grant.name,data))
+        lambda grant,data:p.uploads.__setitem__(grant.name,
+            b''.join(data.chunks()) if hasattr(data,'chunks') else data))
     async def request(binding,phase,args,**kwargs):
         assert phase=='dataset_verify';p.calls.append('verify')
         if p.fail_verify:
@@ -200,6 +201,53 @@ def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
     p.startup.checkpoint_binding_current=p.startup.binding_current
     p.owner=SourceDatasetCheckpoints(p.startup,clock=lambda:p.clock[0],wall_clock=lambda:p.clock[0],interval_seconds=interval,quiet_seconds=quiet)
     return p
+
+
+@pytest.mark.asyncio
+async def test_work_cycle_serializes_dataset_journal_to_bounded_disk_spool(tmp_path):
+    import asyncio
+    import base64
+    import hashlib
+    import json
+    import tracemalloc
+    from regional_knowledge.kaggle_dataset_checkpoint import _WorkCycleCapture
+    from regional_knowledge.kaggle_dataset_seed import PreparedControlFile
+
+    p=prepared(tmp_path)
+    payload=b'x'*(64*1024)
+    with p.q.connect() as db:
+        db.executemany('INSERT INTO rkb_dataset_recovery_objects VALUES(?,?,?,?,NULL)',
+            ((p.store.storage_identity,p.prefix+f'outcomes/synthetic/{i:04d}',payload,f'token-{i}')
+                for i in range(128)))
+    with p.q.connect(write=False) as db:
+        covered,params=p.store._covered_command_bindings()
+        rows=db.execute('SELECT key,data,token FROM rkb_dataset_recovery_objects AS command WHERE storage=? '
+            'AND key NOT LIKE ? AND NOT ('+covered+') ORDER BY key',
+            (p.store.storage_identity,p.prefix+'snapshots/%')+params).fetchall()
+    records=[dict(key=row['key'],token=row['token'],data_b64=base64.b64encode(row['data']).decode())
+        for row in rows]
+    expected=b'{"codec":"rkb.dataset-journal.v1","objects":['+b','.join(
+        json.dumps(record,sort_keys=True,separators=(',',':')).encode() for record in records)+b']}'
+    batch=_WorkCycleCapture.__new__(_WorkCycleCapture)
+    batch.startup=NS(config=NS(spool=NS(journal=NS(store=p.store))))
+    await asyncio.to_thread(lambda:None)
+
+    tracemalloc.start()
+    try:
+        control=await batch._journal_control()
+        _,peak=tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    try:
+        assert isinstance(control,PreparedControlFile)
+        assert control.file._rolled is True
+        assert control.size==len(expected)>8*1024**2
+        assert control.sha256==hashlib.sha256(expected).hexdigest()
+        assert peak<4*1024**2
+        control.file.seek(0)
+        assert control.file.read()==expected
+    finally:
+        control.close()
 
 
 async def put_control(p,name='one',data=b'pending'):
@@ -258,7 +306,7 @@ async def test_failed_control_upload_retries_current_bytes_after_ticket_expiry(t
         if grant.name=='journal-control.json' and fail:
             fail=False
             raise DatasetPublicationError('dataset_control_upload_pending')
-        p.uploads[grant.name]=data
+        p.uploads[grant.name]=b''.join(data.chunks()) if hasattr(data,'chunks') else data
     monkeypatch.setattr('regional_knowledge.kaggle_dataset_seed._put_control',upload)
     with pytest.raises(CheckpointPending):
         await p.owner.refresh(p.binding,planned_stop=True)
