@@ -444,3 +444,46 @@ For every further incident-work iteration:
 - После §49 канонические файлы ещё раз последовательно обновлялись; следовательно SHA 13be9e9... из §49 является промежуточным наблюдением, а не гарантированным текущим tip после всех записей.
 - Remote branch следует считать движущимся; локальная tracking ref в worktree отставала. Следующее окно обязано начать с Direct Ops git_fetch точной feature branch и нового remote_head/git_state, а не использовать SHA из старых заметок для checkout/push.
 - Зафиксированные рабочие receipts и failing test из §48 сохраняют силу; эта коррекция касается только указателя на состояние Git. Production не изменялся.
+
+
+## 51. Streaming reader quadratic fallback fixed; affected suites green — 2026-12-27 12:53–13:01 UTC
+
+### Root cause and implementation change
+
+- The exact large regression tests/test_dataset_recovery_store.py::test_control_journal_over_64_mib_and_10000_objects_restores_byte_for_byte repeatedly blocked full-suite runs. Before the fix, full three-suite job job_43efd15016da3ef35c04d0e0 timed out after 240 s with 18 dots; isolated recovery-store job job_5d6b64f35c75bb7755b9ac48 timed out after 120 s at the same test. The first job's user systemd journal records 4m02s wall, 58.053s CPU, 431.4 MiB peak memory, exit 1/-9.
+- Source diagnosis in DatasetRecoveryStore._journal_objects(): for the compatibility publisher API returning bytes, the parser created iter((source,)), causing the complete >64 MiB envelope to be decoded into one large string. It then sliced the remaining string once per object. With 10,001 objects, this made repeated large copies and near-quadratic work. The native provider stream path already supplied chunks.
+- Applied guarded direct edit op_8d2e1f78c40ae866cbcb82f5 to src/regional_knowledge/dataset_recovery_store.py: bytes fallback now yields memory slices in 65,536-byte chunks, and both bytes and native providers use the same bounded parser path. Old file SHA256 8f192f06507de5c06f5587cda578aeabfccab13d59a3c21880cd034271752570; new file SHA256 d4e4831e19770c4387920e069d27ada769991383e72e851d511c48abb5c0aaec.
+- After this change the exact >64 MiB / 10,001-object test passed in 29.99 s (job job_6f6eea675edc0753a7da92a0, pytest exit 0). This is a material fix to legacy bytes fallback behavior, not a production deployment.
+
+### Verified test receipts after the change
+
+All runs used Direct Ops durable jobs, /usr/bin/python3, PYTHONPATH=src, and the selected local worktree:
+
+| Job | Suite | Result |
+|---|---|---|
+| job_1da3734a037d26791f7dacae | tests/test_dataset_recovery_store.py | **28 passed**, 32.10 s, exit 0 |
+| job_b628797f45b0dfb7b07b25b0 | tests/test_kaggle_dataset_base.py | **20 passed**, 2.61 s, exit 0 |
+| job_fb3fcd25442da722d28a03bd | tests/test_kaggle_dataset_checkpoint.py | **41 passed**, 12.20 s, exit 0 |
+| job_6a5717b14ca467bdb5717dcf | tests/test_kaggle_dataset_seed.py, tests/test_kaggle_dataset_publisher.py, tests/test_recovery_journal.py, tests/test_source_history_verifier.py | **101 passed**, 33.73 s, exit 0 |
+
+Total: **190 passing tests** across the four suites. The 64 MiB / 10,001-object test is included in the 28-test recovery-store suite; do not count it twice.
+
+- Diagnostic test edit op_dcdcb14cfa34e043a3e8dbde changed test_work_cycle_serializes_dataset_journal_to_bounded_disk_spool to compare actual spool bytes against independently constructed expected bytes, and then compare size/SHA against the actual bytes. Its earlier 500-byte size discrepancy did not reproduce on rerun: job_b90e02371caa9791486f5293 passed. This does not identify a proven 500-byte root cause; retain the exact byte equality assertion, do not paper over a mismatch by changing the expected length.
+- Earlier missing-PYTHONPATH collection failure job_bc71cd70de6836c95ff9583b remains classified as invocation/environment error (Python 3.14 without PYTHONPATH=src), not application failure.
+
+### Current production and source boundary (read-only)
+
+- Official DevCoveer-routed Kaggle CLI at approximately 12:57 UTC, profile zigomaro:
+  - datasets files zigomaro/rkb-pg-checkpoints: base-manifest 2,769 B; source-control 19,238 B; PG archive pg-d12b17167dba8abe1c9c65a2de2ec7e4a74f55149c7b6edda1257455db39754e.blob 8,899,655,680 B; full journal-control.json 1,871,842,809 B; no journal-delta.json.
+  - datasets status -> ready.
+  - kernels status zigomaro/rkb-bge-m3-cpu -> KernelWorkerStatus.RUNNING.
+  - CLI reports installed kaggle 2.2.4 (2.2.6 available); no upgrade attempted.
+- This remains v1189/full-journal package, not the new candidate. No datasets version, upload grant, Dataset publication/prune, PG query/write, recovery row update, pointer CAS, kernel/service action, or production mutation was performed.
+- Provider-backed reuse of the exact old v1188 journal-control.json upload token remains UNKNOWN. Unit tests cover reuse of the stored DatasetUpload grant and fresh-host fixture import/rebase; they do not prove Kaggle accepts the old opaque token when creating a real new version. A fresh-host full restore/readback through the actual provider also remains UNKNOWN.
+
+### Working tree checkpoint
+
+- Current checkout remains /home/dev/projects/rkb-native-cause-stack-safe-wt, branch chatgpt/fix-dataset-checkpoint-oom-20261227, HEAD 648e0cc4e32b6cb20606b6a13aa144fad338c9e3.
+- Latest local git_state at 13:00 UTC: tracked workspace digest 75f50816f71402514c52574375a7af8797da87689ce79b5e30a429f6fdc122a2; staged empty; same eight tracked source/test files remain modified; probes remain untracked. No commit/push/reconcile has yet occurred.
+- Remote feature branch remains at 2ac0b4cda7ec176b8f0a1198118075521f3ba8a8; local branch has not advanced. Local dirty candidate still contains baseline+delta, streaming import/promote, parser fix and tests not present on remote; preserve it.
+- Incident remains OPEN / NOT RESOLVED. Next work: resolve provider-backed token reuse in an isolated/controlled candidate without modifying the live v1189 Dataset until safe; then read back exact version files and restore in a fresh control context. Also safely reconcile/commit/push local candidate without reset/clean/stash. No deployment claim until actual live runtime uses the tested code.
