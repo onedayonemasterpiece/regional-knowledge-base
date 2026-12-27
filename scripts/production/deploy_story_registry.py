@@ -234,7 +234,7 @@ def retarget_override(previous, source, *, late=False, controller=False):
                     raise RuntimeError("mixed late PYTHONPATH assignment: refusing rewrite")
                 pythonpath += 1
                 lines[index] = "Environment=PYTHONPATH=" + str(source / "src") + "\n"
-        elif controller and re.match(r"^\\s*ExecStart\\s*=", line):
+        elif controller and re.match(r"^\s*ExecStart\s*=", line):
             value = line.split("=", 1)[1].strip()
             if value:
                 tokens = shlex.split(value)
@@ -243,7 +243,7 @@ def retarget_override(previous, source, *, late=False, controller=False):
                 if len(matches) != 1 or not tokens[matches[0]].startswith(str(RUNTIME) + os.sep):
                     raise RuntimeError("unexpected BGE controller ExecStart release pin")
                 tokens[matches[0]] = str(source / "scripts/production/bge_kaggle_controller.py")
-                lines[index] = "ExecStart=" + shlex.join(tokens) + "\\n"
+                lines[index] = "ExecStart=" + shlex.join(tokens) + "\n"
                 exec_start += 1
     if working != 1 or (late and pythonpath != 1) or (controller and exec_start != 1):
         raise RuntimeError("unexpected release pin configuration")
