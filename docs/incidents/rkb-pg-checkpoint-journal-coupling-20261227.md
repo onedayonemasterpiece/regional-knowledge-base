@@ -619,3 +619,47 @@ The source/test implementation is now available in the mainline PR, but producti
 - Live production remains unchanged: Kaggle Dataset zigomaro/rkb-pg-checkpoints ready, still has 1,871,842,809-byte full journal-control.json, no journal-delta.json; kernel zigomaro/rkb-bge-m3-cpu remains RUNNING. Current v486 run continues serving SOURCE_READ traffic at connection_generation 1. No service restart, kernel push, new capture, PG mutation or pointer promotion was performed.
 - Next: use the existing guarded DevCoveer rollout path to deploy changed Dev-side code without interrupting v486 if the selected boundary is stateless and has exact hash/readback. Notebook mounted-file verifier changes require a versioned notebook delivery/readback; keep it separate from Dev API code. First identify the actual live code/bundle hashes and current run owner; do not hot-swap stateful restore/promotion semantics under the active v486. Obtain a safe owner handoff/drain before a fresh checkpoint capture. Then publish a real Dataset version with delta, verify exact files via Kaggle provider and restore from a clean control host; only then pointer promote. Incident remains **OPEN / NOT RESOLVED**.
 
+
+
+## 55. Rotation deferred: fixed drop-in pins diverge from the effective systemd configuration — 2026-12-27 16:15–16:34 UTC
+
+### Mainline and provider state
+
+- Mainline remains at merge commit `4028e800efa54b36790b2199f4767a9d9160b6b9`; the candidate release was successfully materialized at `/home/dev/.local/share/regional-knowledge-base/releases/4028e800efa54b36790b2199f4767a9d9160b6b9/source`.
+- After the guarded idle-drain of v486, controller logs positively recorded provider phase `COMPLETE` at 16:16:03 UTC for run `6243deb7-a0d0-4940-86cf-e15f5ef0f347`. At 16:16:14 UTC the existing pre-launch helper logged `main_rotation state=deferred error_type=RuntimeError`.
+- Controller then dispatched run `98ee150b-0b45-47c4-b649-d1bc2161a907`, provider version 487. Its provider phase remained `QUEUED` in the observed log window; official Kaggle CLI at 16:33:06 UTC also returned `KernelWorkerStatus.QUEUED`. Controller emitted repeated `bge_provider_session_unknown` while polling QUEUED. No evidence that v487 had entered RUNNING was observed.
+- API service was active with MainPID 1068818, NRestarts=2, start timestamp 16:17:12 UTC, effective WorkingDirectory / release `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`. Controller was active with MainPID 1391, NRestarts=0, release `9f879963396b2f069ecbda1695d3c42351283f26`.
+
+### Exact preflight failure
+
+- Read the deployed `deploy_story_registry.py` from controller release `9f879963396b2f069ecbda1695d3c42351283f26`, function `refresh_main_for_rotation()`, lines 440–492.
+- With `XDG_RUNTIME_DIR=/run/user/1001`, both ancestry checks passed:
+  - API release `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e` is an ancestor of target `4028e800efa54b36790b2199f4767a9d9160b6b9`;
+  - controller release `9f879963396b2f069ecbda1695d3c42351283f26` is also an ancestor.
+- Target release materialization succeeded. The `kaggle_source_materializer` fingerprint matched exactly between API and candidate: `a7e16d59ec4503047669ab68a0c9d68cc08803ef73fa0b00a60214febe9e2792`. Compiler checkpoint preflight passed. Both service processes were resolved through systemd; the three selected files were readable; `release_environment()` returned successfully.
+- The actual guard at deployed helper lines 469–470 checks that the new release path appears after replacing the currently running release path inside two fixed drop-in files. A read-only reproduction computed:
+  - helper-selected API file `/home/dev/.config/systemd/user/regional-knowledge-base.service.d/zzzzzzzzzzzzzzz-kaggle-source-acceptance.conf` currently pins release `311880b895cd586e117403e8adf70736e8640156`, not the live API release `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`; therefore replacement is a no-op (`api_replaced=false`);
+  - helper-selected controller file `/home/dev/.config/systemd/user/regional-knowledge-bge-controller.service.d/90-kaggle-bootstrap.conf` currently pins release `44296f964692fa313c140c26133e74828a702061`, not the live controller release `9f879963396b2f069ecbda1695d3c42351283f26`; therefore replacement is a no-op (`controller_replaced=false`).
+- The helper then raises its explicit `RuntimeError("installed release pins do not match running services")` and logs only the exception type as `main_rotation state=deferred`. This is the reproduced cause of the 16:16 deferred rotation, not a Git ancestry failure or a materializer fingerprint mismatch.
+
+### Why editing those two files is not a safe repair
+
+- `systemctl --user show ... -p DropInPaths` and a read-only enumeration of both drop-in directories show a long stack of later overrides. The effective API path is supplied by `zzzzzzzzzzzzzzzzzzzzz-runtime959-allocated-first.conf`, whose WorkingDirectory is the live `b2fad8...` release and whose EnvironmentFile is under `releases/62d9700.../runtime959-regional-knowledge-base.service.env`.
+- The effective controller path is supplied by its `zzzzzzzzzzzzzzzzzzzzz-runtime959-allocated-first.conf`, whose WorkingDirectory is the live `9f879...` release and whose EnvironmentFile is the corresponding `runtime959-regional-knowledge-bge-controller.service.env`.
+- The helper's fixed API drop-in also selects a different `source-release-311880...` environment file. Updating only its two fixed drop-in paths would neither update the effective runtime959 overrides nor necessarily update the environment files actually loaded by systemd. Do NOT rewrite the stale files or run a deploy/restart until the intended owner/configuration boundary is resolved.
+- Controller PID 1391's initial `/proc/1391/environ` did not expose `XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS`. A standalone Direct Ops subprocess without XDG failed `systemctl --user show`; setting `XDG_RUNTIME_DIR=/run/user/1001` made it work. The exact rotation-helper reproduction with XDG set still failed later at the stale pin guard. Treat the environment issue as a separate robustness concern, not the demonstrated cause of the RuntimeError.
+
+### Separate live observation and side-effect boundary
+
+- API logs at 16:31–16:33 UTC repeatedly report `target_source_routing state=closed reason=SnapshotError code=restore_current_attachment_unavailable` while the importer checks existing ingestion activity. This is a separate observed API/import-routing blocker; root cause and relation to this checkpoint incident remain UNKNOWN.
+- Diagnostic jobs: `job_f0240b5512fc965c302bd759` read the controller process environment; `job_307b0a8c8d93516f76c98cc2` proved systemctl succeeds with XDG; `job_57a93f35506324511dcd3fef` traced exact rotation-helper stages; `job_2c42b18f91fa780c136d521a` compared helper-selected and live release pins; `job_6bb1abfc73fec26079a4f714` enumerated effective systemd DropInPaths.
+- No systemd drop-in, EnvironmentFile, service, Kaggle kernel, Dataset version, PostgreSQL state, recovery row or checkpoint pointer was changed by these diagnostics. Project `origin/main` tracking was fetched and the immutable candidate release directory was materialized; runtime diagnostic scripts were written only under untracked `.devcoveer/runtime-tmp/`.
+- Last exact Dataset file listing remains the 15:58 read documented in §54; do not assume a fresh 16:34 Dataset listing or a v487 run until separately read back.
+
+### Next safe action
+
+1. Resolve the real owner/management contract for the effective `runtime959-allocated-first.conf` files and EnvironmentFile pair. Determine whether the correct rollout path is an existing managed deploy action or a narrowly guarded extension of `refresh_main_for_rotation()` that reads the effective `DropInPaths` and updates the actual owner-controlled files.
+2. Do not repair by editing the currently ineffective fixed drop-ins, do not add another arbitrary override layer, and do not manually restart either service.
+3. Keep v487 as QUEUED/UNKNOWN until a new provider phase receipt; do not drain or cancel it merely because it is queued. Preserve importer/API availability while diagnosing the independent `restore_current_attachment_unavailable` warnings.
+4. Only after a safe rollout route is proven, deploy the mainline baseline+delta code and separately verify notebook source delivery, then require a new real Dataset delta publication, exact Kaggle readback, fresh-control-host restore and pointer promotion.
+5. Incident remains **OPEN / NOT RESOLVED**.
