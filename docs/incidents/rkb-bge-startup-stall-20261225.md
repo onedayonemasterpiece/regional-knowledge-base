@@ -1656,3 +1656,13 @@ This append records a newly confirmed source-level bypass and a local regression
 5. Verify the following frozen target actually carries the newly promoted Dataset pin.
 
 Until those readbacks exist, production checkpoint status remains **NOT FIXED / NOT ACCEPTED**.
+
+
+### 18.27. WorkCycle bypass repair is now a separate PR — 2026-12-27 00:20 UTC
+
+- The source fix described in §18.26 is now committed in draft PR [#980](https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/980), branch `chatgpt/fix-workcycle-dataset-checkpoint-20261227`, exact head **`e523b14c9a826a81ea3f91c0a114eb95801ccb3e`**.
+- The branch is based directly on current main **`b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`**. GitHub compare reports three commits ahead, zero behind, and exactly three changed files: `dataset_recovery_store.py`, `kaggle_dataset_checkpoint.py`, and `test_kaggle_dataset_checkpoint.py`. The branch therefore does not re-submit the already merged PR #979 changes.
+- Local focused verification remains pytest exit 0 for the four modules listed in §18.26. Exact-head GitHub Actions were started for commit `e523b14c...`: CI run **52030571335** has Python 3.12 job **160875783880** and Python 3.13 job **160875783550**; launch-envelope / actual-metadata run **52030571371** job **160875783138**. At the latest check all three jobs were **in_progress**; there is no green CI result yet.
+- PR #980 remains draft and unmerged. No production deployment or Kaggle kernel mutation has been made by this repair.
+- Last production service observation remains the one in §18.26: MCP was in `auto-restart` with `MainPID=0`, `NRestarts=2`, last process `status=9/KILL`; BGE controller was active. Cause of that SIGKILL is still not established by a kernel/cgroup OOM receipt.
+- Next action: wait for terminal exact-head CI, resolve any test regression, review the three-file diff, and only then proceed to the existing safe rollout procedure after the live MCP/Kaggle boundary is stable. Keep the saved Dataset acceptance gates unchanged.
