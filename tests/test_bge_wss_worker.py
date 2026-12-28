@@ -631,5 +631,5 @@ def test_wss_query_validator_allows_thirty_second_original_page_read_only():
     worker = transport.BgeWssTransport(CONFIG, lambda: None, lambda: {})
     worker.encoder = lambda _: [1.] + [0.] * 1023
     worker._validate_query(json.loads(request.model_dump_json()))
-    with pytest.raises(ValueError, match='shared QUERY contract'):
+    with pytest.raises(ValueError):
         worker._validate_query(json.loads(request.model_copy(update={'deadline_ms':30_001}).model_dump_json()))

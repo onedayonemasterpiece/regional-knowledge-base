@@ -10,15 +10,15 @@ Restore reliable native original-page reads, correct TEXT packet acceptance and 
 - Tool-addressable checkout: `rkb-original-page-deadline-wt2`
 - Physical path: `/home/dev/projects/rkb-original-page-deadline-wt2`
 - Branch: `chatgpt/rkb-import-eof-and-page-diagnostics-20261228`
-- HEAD: `b2aa4975caa7e77e6434d6bf4f06e8d3db560b5c`
-- Last observed tracked digest: `255e8e0de2778e1223369b0e988e3f4e8c5ec4f31f8ce221d7a8b4cf01806870` (refresh with `git_state` before any guarded write; every source/doc/test edit changes this digest).
-- This worktree is dirty by design. Current accepted-chunk timeout patch paths: `src/regional_knowledge/bge_admission.py`, `kaggle_public_backend.py`, `kaggle_source_read.py`, `kaggle_worker_query.py`, `tests/test_kaggle_public_backend.py`, `test_kaggle_source_read.py`, `test_kaggle_worker_query.py`, and `docs/operations/accepted-chunk-read.md`. Worklog, Restore Context and incident doc also carry this session's updates. Separate unreviewed checkpoint experiment remains dirty in `kaggle_dataset_checkpoint.py` and `tests/test_kaggle_dataset_checkpoint.py`; do not include it in the fetch release. Numerous untracked `scripts/production/diag_*` files and `.devcoveer/runtime-tmp` artifacts are retained and must not be deleted.
+- HEAD: `f984116f80c8abcab88d9219676d8ad4febd1504`
+- Last observed tracked digest: `9f8d2c39ffdfc8c0b3d685d7f9214a8f890ce818e1da4c835f2ffd48d6c405a3` (refresh with `git_state` before any guarded write; later handoff edits change this digest).
+- PR #992 contains the accepted-chunk deadline repair at `f984116f80c8abcab88d9219676d8ad4febd1504`. A one-line CI assertion correction is pending in `tests/test_bge_wss_worker.py`. Parallel dirty edits in `kaggle_source_read.py`, `projects_hub_reader.py`, their tests, and `kaggle_dataset_checkpoint.py` plus its tests are outside PR #992 and must be preserved/excluded. Numerous untracked `scripts/production/diag_*` and `.devcoveer/runtime-tmp` artifacts are retained and must not be deleted.
 
 ## Current truth
 - Incident `inc_1f6a2a96d6532556259f36a1` is OPEN SEV2. Do not close.
 - Related `inc_5f4e10379e99c863e550f9d6` (RKB MCP OOM during mass import/read load) is also OPEN.
 - Production release `cd3ca9ab338b9615aaefe22e16acfac4f013b54c` is deployed (PR #991); exact physical EOF returned `source_eof=true` in production. It does not contain the accepted-chunk fetch timeout repair below, and it did not establish mass-import resolution.
-- Accepted-chunk fetch fix is currently in the dirty worktree only; no PR, merge, MCP deployment or live warm-handler activation yet. Do not treat successful focused tests as production acceptance.
+- Accepted-chunk fetch fix is committed in PR #992 (`https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/992`). First CI run had 1 assertion failure (`4632 passed, 42 skipped`); test-only correction is being pushed. Not merged, not deployed to MCP, and no live warm-handler activation/readback yet. Do not treat local focused tests as production acceptance.
 - The old report `Exact native command pending apply and durable outcome` is not the current status for the four IDs below; the live status snapshots now show packet validation and semantic issues.
 
 ## Existing blocked ingestions — continue these exact IDs
