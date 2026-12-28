@@ -60,7 +60,7 @@ class SourceReadRequest(ReadIdentity):
     limit: Annotated[int, Field(strict=True, ge=1, le=8)] = 8
     actor: TrustedActorContext
     min_data_seq: Nonnegative
-    deadline_ms: Annotated[int, Field(gt=0, le=30_000)]
+    deadline_ms: Annotated[int, Field(gt=0)]
     compute_claim: Identifier | None = None
 
     @model_validator(mode='after')

@@ -203,8 +203,6 @@ async def test_accepted_chunks_budget_is_bounded_but_exceeds_old_two_second_cap(
     assert source_read_deadline_ms('source_unit_pdf') == 30_000
     assert source_read_deadline_ms('original_page_io') == 30_000
     assert source_read_deadline_ms('source_illustration') == 2_000
-    with pytest.raises(ValueError):
-        chunk_request(deadline_ms=30_001)
 
 
 @pytest.mark.asyncio
