@@ -331,7 +331,16 @@ class OriginalIntakeController:
         if receipt is None:raise OriginalIntakeError('original_verified_receipt_required')
         if batch_size!=1:raise OriginalIntakeError('original_one_page_batch_required')
         index,native_cursor=decode_page_cursor(cursor)
-        if index<0 or index>=receipt.page_count:raise OriginalIntakeError('original_page_cursor_invalid')
+        if index==receipt.page_count:
+            # The exact physical page_count is a valid EOF sentinel. Do not
+            # dispatch an impossible renderer request or turn EOF into a
+            # misleading native_original_page_unavailable error.
+            if native_cursor!=dict(block=0,offset=0,text=0):
+                raise OriginalIntakeError('original_page_cursor_invalid')
+            await self._authorize(context)
+            return RenderedPageBatch((),None)
+        if index<0 or index>receipt.page_count:
+            raise OriginalIntakeError('original_page_cursor_invalid')
         record=json.loads(row['acquisition_json'])
         record,page,data=await self._page_data(binding,record,index,native_cursor,
             restore=lambda prior:self._restore_handle(context,actor,binding,receipt,prior),page_read=page_read,

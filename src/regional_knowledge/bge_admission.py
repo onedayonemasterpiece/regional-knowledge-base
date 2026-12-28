@@ -1,7 +1,8 @@
 """Internal RAM admission owned by BgeQueue's existing WSS controller.
 
 No model, dispatcher, transport, or caller identity authority lives here. One
-document claim and up to eight read claims share the existing worker.
+document claim shares the existing worker with up to 22 local original-page
+reads and the existing eight ordinary read claims.
 """
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ from .kaggle_geo_contracts import GeoReadRequest, GeoReadResult
 from .kaggle_editorial_contracts import EditorialReadRequest, EditorialReadResult
 from .kaggle_source_graph_read import SourceGraphReadRequest, SourceGraphReadResult
 from .kaggle_acceptance_contracts import AcceptanceReadRequest,AcceptanceReadResult
+from .kaggle_compute_contract import (MAX_PARALLEL_ORIGINAL_PAGE_READS, MAX_PARALLEL_OTHER_READS,
+    MAX_PARALLEL_READS, MAX_PARALLEL_RESOURCE_RELEASES)
 from .read_authority import ReadAuthority, VerifiedReadAuthority
 from .participants import RequestAuthority
 
@@ -507,9 +510,22 @@ class SharedReadAdmission:
                             actor=None
                         authorized[doc['actor']]=actor==doc['actor']
                     if authorized[doc['actor']]:eligible.append(doc)
-            reserved={(w.dispatch_generation,w.resource.resource_id) for w,_ in self._read_work.values()}
-            reads=[r for key,r in self._reads.items() if r.dispatched is None and key not in reserved] \
-                if ready and len(self._read_work)<8 else []
+            active_reads=[work for work,_ in self._read_work.values()]
+            active_original_pages=sum(
+                type(work.query) is SourceReadRequest and work.query.operation=='original_page_io'
+                for work in active_reads)
+            active_other_reads=len(active_reads)-active_original_pages
+            reserved={(w.dispatch_generation,w.resource.resource_id) for w in active_reads}
+            reads=[]
+            if ready:
+                for key,read in self._reads.items():
+                    if read.dispatched is not None or key in reserved:
+                        continue
+                    original_page=(type(read.query) is SourceReadRequest
+                        and read.query.operation=='original_page_io')
+                    if (original_page and active_original_pages<MAX_PARALLEL_ORIGINAL_PAGE_READS
+                            or not original_page and active_other_reads<MAX_PARALLEL_OTHER_READS):
+                        reads.append(read)
             if not reads and not eligible:return None
             # Person first, then dialog. Many dialogs cannot multiply a
             # person's share. Forced document turn bounds continuous read runs.
@@ -678,7 +694,17 @@ class SharedReadAdmission:
             return result
 
     def status(self):
+        active=[work for work,_ in self._read_work.values()]
+        original_pages=sum(type(work.query) is SourceReadRequest and work.query.operation=='original_page_io'
+            for work in active)
         return {'state':self._state,'pending_reads':len(self._reads),
+                'queued_read_requests':sum(read.dispatched is None for read in self._reads.values()),
+                'active_read_claims':len(active),'active_original_page_claims':original_pages,
+                'active_other_read_claims':len(active)-original_pages,
+                'max_original_page_read_claims':MAX_PARALLEL_ORIGINAL_PAGE_READS,
+                'max_other_read_claims':MAX_PARALLEL_OTHER_READS,
+                'max_total_read_claims':MAX_PARALLEL_READS,
+                'max_resource_release_receipts':MAX_PARALLEL_RESOURCE_RELEASES,
                 'resource':self._work.resource if self._work else next((w.resource for w,_ in self._read_work.values()),None),
                 'document_result_pending':self._document_result is not None,
                 'document_contexts':len(self._documents),'command_contexts':len(self._commands)}

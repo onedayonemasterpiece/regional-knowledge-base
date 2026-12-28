@@ -26,6 +26,48 @@ CONFIG = {'run_id': 'fixture-run', 'token': 'synthetic-worker-token',
           'channel': 'wss://fixture.example/bge-worker/channel', 'launch_nonce': 'fixture-nonce'}
 
 
+def test_original_page_read_capacity_is_22_with_eight_ordinary_slots_and_31_release_receipts():
+    transport=module('bge_wss_transport')
+    worker=transport.BgeWssTransport(CONFIG,lambda:None,lambda:{})
+    original=[];ordinary=[]
+
+    def claim(index, *, original_page):
+        frame=dict(request_id=f"{'page' if original_page else 'query'}-{index:02d}",
+            compute_claim=f"claim-{'page' if original_page else 'query'}-{index:02d}",
+            connection_generation=1,type='SOURCE_READ' if original_page else 'QUERY')
+        if original_page:frame['operation']='original_page_io'
+        resource=worker._claim_resource(frame,'read')
+        worker.reads[worker._read_identity(frame)]=dict(
+            frame=frame,resource=resource,pending=None,cancelled=False,
+            discard=False,released=False,received_at=0.0)
+        return resource,frame
+
+    for index in range(22):
+        original.append(claim(index,original_page=True))
+    with pytest.raises(ValueError,match='worker read capacity busy'):
+        claim(22,original_page=True)
+
+    # Original page IO bypasses SQL/BGE forward capacity; preserve the eight
+    # ordinary read slots for indexed search and other PG-backed operations.
+    for index in range(8):
+        ordinary.append(claim(index,original_page=False))
+    with pytest.raises(ValueError,match='worker read capacity busy'):
+        claim(8,original_page=False)
+    assert len(worker.reads)==30
+
+    # A burst of 30 reads plus the separately advertised document resource
+    # can produce 31 release receipts before the next connection observes them.
+    for resource,_ in original:
+        worker._released(resource)
+    for resource,_ in ordinary:
+        worker._released(resource)
+    document=dict(compute_claim='document-claim')
+    worker._released(document)
+    assert len(worker.released)==31
+    assert {resource['compute_claim'] for resource,_ in original+ordinary
+            }|{document['compute_claim']} == set(worker.released)
+
+
 @pytest.mark.asyncio
 async def test_transport_failure_is_visible_before_native_drain_without_private_text(capsys):
     transport=module('bge_wss_transport')

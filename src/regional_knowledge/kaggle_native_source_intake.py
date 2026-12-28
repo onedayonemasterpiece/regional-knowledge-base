@@ -745,7 +745,15 @@ class NativeSourceIntake:
                 if cursor is not None:
                     return self._output(row,dict(state,phase='staging',read_completion_requested=0),
                         rejected_next_cursor=cursor)
-        if state.get('rejected_batch_index') is not None and state['phase']!='finalized':return None
+        if state.get('rejected_batch_index') is not None and state['phase']!='finalized':
+            # A rejected TEXT packet still needs its page retry (handled above),
+            # and a rejected optional SEM packet may still allow ordinary reading
+            # to continue while physical pages remain. Once every page has
+            # APPLIED TEXT, however, surface the actual SEM gaps below instead
+            # of falling back to an EOF cursor from the rejected packet.
+            receipt = receipt or await self.importer._receipt(access,row)
+            if receipt is None or unpublished_pages(published,receipt.page_count):
+                return None
         if state['packet_mode']:
             from .source_page_progress import read_enrichment_gaps
             missing = await asyncio.to_thread(read_enrichment_gaps, self.queue, row)

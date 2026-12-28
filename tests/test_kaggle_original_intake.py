@@ -98,6 +98,60 @@ async def acquire(n,s=None):
 
 
 @pytest.mark.asyncio
+async def test_original_page_render_locks_are_per_book_and_same_book_is_serialized(native):
+    from regional_knowledge.kaggle_snapshot_io import SnapshotIo
+
+    n=native
+    n.handler.snapshot_io=SnapshotIo(
+        factory=SimpleNamespace(_current=lambda binding:None,
+            limits=SimpleNamespace(timeout_seconds=10)),
+        tickets=None,transfer=None)
+    records={
+        "book-a":dict(sha256="a"*64,pages={},page_count=5),
+        "book-b":dict(sha256="b"*64,pages={},page_count=5),
+    }
+    n.handler._records.update(records)
+    entered=set();active={};max_active=0
+    two_books_running=asyncio.Event();release=asyncio.Event()
+
+    async def execute(frame_value):
+        nonlocal max_active
+        handle=frame_value["arguments"]["handle"]
+        active[handle]=active.get(handle,0)+1
+        max_active=max(max_active,sum(active.values()))
+        entered.add(handle)
+        if len(entered)==2 and all(active.values()):
+            two_books_running.set()
+        try:
+            await release.wait()
+            return {"physical_page_index":frame_value["arguments"]["index"]}
+        finally:
+            active[handle]-=1
+
+    n.handler._execute_logged=execute
+    jobs=[
+        frame("original_pages",dict(handle="book-a",original_sha256="a"*64,index=0),key="book-a-0"),
+        frame("original_pages",dict(handle="book-a",original_sha256="a"*64,index=1),key="book-a-1"),
+        frame("original_pages",dict(handle="book-b",original_sha256="b"*64,index=0),key="book-b-0"),
+    ]
+    handles=[n.handler._start_page(value,value["operation_key"])["handle"] for value in jobs]
+    try:
+        await asyncio.wait_for(two_books_running.wait(),1)
+        # One renderer per original: A and B run together, A's second page
+        # waits behind A's cache/file lock rather than serializing all books.
+        assert active=={"book-a":1,"book-b":1}
+        assert max_active==2
+        release.set()
+        await asyncio.gather(*(n.handler.snapshot_io.operations[h].task for h in handles))
+        assert [n.handler.snapshot_io.status(h,("run","inc",1))["value"]["physical_page_index"]
+                for h in handles]==[0,1,0]
+        assert max_active==2
+    finally:
+        release.set()
+        await n.handler.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('index',[0,1])
 @pytest.mark.parametrize('background',[False,True])
 async def test_original_pages_dispatch_uses_pinned_djvu_pixels_and_retains_same_page(

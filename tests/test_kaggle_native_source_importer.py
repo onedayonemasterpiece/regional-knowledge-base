@@ -546,6 +546,30 @@ async def test_optional_semantic_rejection_allows_the_reported_next_new_page(nat
 
 
 @pytest.mark.asyncio
+async def test_status_surfaces_semantic_gaps_after_physical_eof_with_rejected_semantic_packet(native_intake,monkeypatch):
+    import regional_knowledge.source_page_progress as progress
+
+    s=native_intake;book=await start(s)
+    await stage(s,book,batch(s,book,first=0,count=1))
+    await finish(s,book);await call(s,book,'status')  # stage
+    await finish(s,book);await call(s,book,'status')  # TEXT
+    pending_semantic=await pending(s,book)
+    batch_index=json.loads(pending_semantic.command.payload)['batch_index']
+    await finish(s,book,status='rejected_precondition')
+
+    page_count=s.originals.receipts[book.ingestion_id].page_count
+    monkeypatch.setattr(progress,'read_publication_progress',
+        lambda db,row:(set(range(page_count)),{batch_index}))
+    monkeypatch.setattr(progress,'read_enrichment_gaps',lambda db,row:{0})
+
+    before=operation_count(s)
+    result=await call(s,book,'status')
+    assert result.state=='needs_review'
+    assert result.next_action=='continue_pages' and result.next_cursor=='0'
+    assert operation_count(s)==before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('authored_cursor',[None,'4'])
 async def test_status_after_pause_returns_next_unaccepted_physical_page(native_intake,authored_cursor):
     s=native_intake
@@ -736,6 +760,32 @@ async def test_applied_page_status_needs_no_second_original_head(native_intake, 
     assert verified_calls==[book.ingestion_id]
     assert 'book_pages_original state=unavailable' in caplog.text
     assert 'reason=object_storage_head_unavailable' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_book_pages_returns_exact_verified_eof_and_rejects_larger_cursor(native_intake):
+    import json
+    from regional_knowledge.server import _book_page_tool_result
+
+    s=native_intake;book=await start(s)
+    page_count=s.originals.receipts[book.ingestion_id].page_count
+    async def exact_eof(self,context,ingestion_id,cursor=None,batch_size=1,**kwargs):
+        assert ingestion_id==book.ingestion_id and batch_size==1
+        if cursor==str(page_count):
+            return SimpleNamespace(pages=(),next_cursor=None)
+        raise OriginalIntakeError('original_page_cursor_invalid')
+    s.originals.pages=MethodType(exact_eof,s.originals)
+
+    result=await s.importer.book_pages(principal=s.principal,ingestion_id=book.ingestion_id,
+        cursor=str(page_count))
+    assert result.pages==() and result.next_cursor is None
+    wire=_book_page_tool_result(book.ingestion_id,result)
+    manifest=json.loads(wire.content[0].text)
+    assert manifest['source_eof'] is True and manifest['pages']==[] and manifest['next_cursor'] is None
+
+    with pytest.raises(ToolError,match='invalid_original_page_request'):
+        await s.importer.book_pages(principal=s.principal,ingestion_id=book.ingestion_id,
+            cursor=str(page_count+1))
 
 
 @pytest.mark.asyncio

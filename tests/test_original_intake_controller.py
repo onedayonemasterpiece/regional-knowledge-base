@@ -440,6 +440,12 @@ async def test_existing_queue_receipts_url_privacy_and_native_original_readback(
         batch=await controller.pages(e.auth.p.admin,INGEST)
         assert batch.pages[0].data==IMAGE and batch.pages[0].native_text=='actual fixture span'
         assert batch.next_cursor.startswith('pc1.') if continued else batch.next_cursor is None
+        # The exact verified page_count is a physical EOF sentinel, not a
+        # request to render one more page or an unavailable-original failure.
+        eof=await controller.pages(e.auth.p.admin,INGEST,cursor='1')
+        assert eof.pages==() and eof.next_cursor is None
+        with pytest.raises(OriginalIntakeError,match='original_page_cursor_invalid'):
+            await controller.pages(e.auth.p.admin,INGEST,cursor='2')
         assert bool(controller._page_chunks.get(INGEST))==continued
         # A first image is usable without fetching the rest of native text.
         # The metadata is durable across a controller restart and cannot mint
