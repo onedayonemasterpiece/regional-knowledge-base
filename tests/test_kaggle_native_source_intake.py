@@ -235,6 +235,30 @@ class NativeIntakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.spool.entries), 1)
 
 
+    async def test_status_recovers_exact_orphan_after_compact_pointer_write_busy(self):
+        self.packet_mode()
+        original_update=self.helper._update
+        failed={'once':False}
+        def busy_once(row, **changes):
+            if changes.get('pending_operation_key') and not failed['once']:
+                failed['once']=True
+                raise sqlite3.OperationalError('database is locked')
+            return original_update(row, **changes)
+        self.helper._update=busy_once
+        with self.assertRaises(sqlite3.OperationalError):
+            await self.stage()
+        self.helper._update=original_update
+        state=self.state()
+        self.assertIsNone(state['pending_operation_key'])
+        self.assertEqual(len(self.spool.entries),1)
+        key=next(iter(self.spool.entries))
+        self.assertEqual(key,self.helper._stage_key(self.row,state))
+        result=await self.helper.status(self.access,self.row)
+        self.assertEqual(self.state()['pending_operation_key'],key)
+        self.assertEqual(self.spool.seals[0][0],key)
+        self.assertEqual(self.enqueued,[key])
+        self.assertEqual(result.next_action,'wait')
+
     async def test_packet_status_exposes_computed_tail_and_finalize_does_not_drop_it(self):
         from uuid import UUID,uuid5
         self.packet_mode();await self.stage();self.finish()

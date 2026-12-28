@@ -155,7 +155,7 @@ class BgeQueue:
 
     @contextlib.contextmanager
     def connect(self, *, write=True):
-        db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             if not write:

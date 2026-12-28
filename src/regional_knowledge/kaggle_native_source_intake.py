@@ -788,7 +788,7 @@ class NativeSourceIntake:
                 warnings=['more_source_tails'] if value['has_more'] else [])
         return None
 
-    async def _recover_orphan(self, access, row, state, kind, key):
+    async def _recover_orphan(self, access, row, state, kind, key, *, drive=True):
         if state['pending_operation_key']: return await self._drive(access,row,state)
         entry=await self._entry(key)
         if entry is None: return state
@@ -796,8 +796,16 @@ class NativeSourceIntake:
         if (entry.command.person_id!=row['person_id'] or entry.command.ids!={'source_id':row['source_id']}
                 or entry.command.route!=expected_route):
             raise _failure('native_operation_identity_differs')
+        # Reconcile only the deterministic next key for this ingestion.
+        # The frozen command was already validated before its spool commit.
+        doc=json.loads(entry.command.payload)
+        if doc.get('ingestion_id')!=row['ingestion_id']:
+            raise _failure('native_orphan_operation_identity_differs')
+        if kind=='stage' and (doc.get('batch_index')!=state['batch_count']
+                or key!=self._stage_key(row,state)):
+            raise _failure('native_orphan_stage_ordinal_differs')
         state=await asyncio.to_thread(self._update,row,pending_operation_key=key,pending_kind=kind)
-        return await self._drive(access,row,state)
+        return await self._drive(access,row,state) if drive else state
 
     async def catalog_update(self, access, row, correction):
         """Separate exact catalog command on the existing owner-authorized stage path."""
@@ -1058,6 +1066,10 @@ class NativeSourceIntake:
                 'continue_pages' if receipt else 'wait',source_archive_status='verified' if receipt else 'pending')
         if state.get('read_completion_requested') and state['phase']!='finalized':
             return await self.finalize(access,row,receipt=original.receipt)
+        if not state['pending_operation_key'] and state['phase']=='staging':
+            # Resume the exact previously committed operation if its compact
+            # pending pointer was lost before the second SQLite write.
+            state=await self._recover_orphan(access,row,state,'stage',self._stage_key(row,state),drive=False)
         state=await self._drive(access,row,state)
         state=await self._packet_progress(access,row,state)
         tails=await self._tail_output(access,row,state,receipt=original.receipt)

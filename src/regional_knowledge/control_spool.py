@@ -341,7 +341,7 @@ class ControlSpool:
     def _db(self,*,write=False,immediate=True):
         # Same existing queue database, with FULL configured BEFORE beginning a
         # mutation transaction. No provider/model operation runs under this lock.
-        db=sqlite3.connect(self.queue.path,timeout=5,isolation_level=None)
+        db=sqlite3.connect(self.queue.path,timeout=30,isolation_level=None)
         db.row_factory=sqlite3.Row
         try:
             db.execute('PRAGMA synchronous=FULL' if write else 'PRAGMA query_only=ON')
