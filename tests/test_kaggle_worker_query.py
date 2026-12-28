@@ -237,3 +237,42 @@ async def test_contract_rechecked_before_each_callback_and_wrong_executor_identi
             status='unavailable', mode=None, reason='not_ready', observed_data_seq=None, observed_projection_seq=None)
     monkeypatch.setattr('regional_knowledge.kaggle_worker_query.execute_query', wrong_identity)
     assert (await handler(frame(), encode=forbidden_encode))['reason'] == 'internal_error'
+
+
+@pytest.mark.asyncio
+async def test_original_page_read_accepts_thirty_second_worker_budget():
+    from regional_knowledge.kaggle_source_read import SourceReadRequest
+    entered, finish = asyncio.Event(), asyncio.Event()
+    observed = {}
+
+    async def original_page(query, *, lease_current):
+        observed['deadline_ms'] = query.deadline_ms
+        assert lease_current()
+        entered.set()
+        await finish.wait()
+        return {'status': 'complete', 'value': {'original_sha256': 'a' * 64}}
+
+    request = SourceReadRequest.model_validate(dict(
+        request_id='original-read-thirty-seconds', connection_generation=4, turn_generation=9,
+        operation='original_page_io', source_id=SOURCE, page_start=0, limit=1,
+        original=dict(ingestion_id='11111111-1111-4111-8111-111111111111',
+            handle='retained-original', original_sha256='a' * 64,
+            cursor=dict(block=0, offset=0, text=0)),
+        actor=dict(person_id='verified-context-only', audience='personal', auth_epoch=2,
+            visibility_epoch=0, context_ref='owner-context'),
+        min_data_seq=0, deadline_ms=30_000, compute_claim='controller-claim'))
+    handler = KaggleWorkerQuery(acquire=forbidden_acquire, tokenizer=pinned(),
+        original_page=original_page)
+    task = asyncio.create_task(handler(json.loads(request.model_dump_json()),
+        encode=forbidden_encode, lease_current=lambda: True))
+    try:
+        await asyncio.wait_for(entered.wait(), .5)
+        await asyncio.sleep(2.05)
+        assert not task.done() and 29_900 < observed['deadline_ms'] <= 30_000
+        finish.set()
+        result = await task
+        assert result['status'] == 'ok' and result['records'][0]['status'] == 'complete'
+    finally:
+        finish.set()
+        if not task.done():
+            await task
