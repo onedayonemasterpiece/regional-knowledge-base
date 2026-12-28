@@ -15,10 +15,18 @@ def test_stage_c_tool_uses_one_persistent_v2_worker_and_direct_local_search():
     assert "ctx.tool.transform(" in source
     assert 'name: "rkb_search"' in source
     assert 'name: "rkb-pg-search"' not in source
-    assert "context.sessionID" in source
-    assert "context.messageID" in source
-    assert "context.id" in source
+    assert "context.sessionID" not in source
+    assert "context.messageID" not in source
+    assert "context.id" not in source
     assert "context.signal" in source
+    execute_body = source.split("async execute(input, context)", 1)[1]
+    request_body = execute_body.split("const request = JSON.stringify({", 1)[1].split("});", 1)[0]
+    assert "query: args.query" in request_body
+    assert "source_ids: args.source_ids ?? null" in request_body
+    assert "invocation_id: invocationId" in request_body
+    assert "opencode_session_id" not in request_body
+    assert "opencode_message_id" not in request_body
+    assert "opencode_tool_call_id" not in request_body
     assert 'if (!invocationId) {' in source
     assert 'failPending(new Error("RKB local CLI returned an uncorrelated response"));' in source
 
