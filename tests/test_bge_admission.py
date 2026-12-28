@@ -832,45 +832,64 @@ async def test_pdf_read_uses_existing_30s_admission_without_extending_other_read
 
 
 @pytest.mark.asyncio
-async def test_twenty_two_original_page_streams_wait_and_drain_through_eight_read_slots(state):
+async def test_twenty_two_original_page_streams_wait_and_drain_through_twenty_two_page_slots(state):
     from regional_knowledge.kaggle_source_read import SourceReadRequest, SourceReadResult
     s=state
+    actor=query(s.context,'actor').actor
 
-    # Fill the eight actual compute slots with live reads that have no
-    # consumer deadline. This models other currently executing worker work.
+    def page_request(prefix,index):
+        suffix=f'{index+1:011x}'
+        return SourceReadRequest(request_id=f'{prefix}-page-{index:02d}',
+            connection_generation=s.generation,turn_generation=0,
+            operation='original_page_io',
+            source_id=f'31111111-2222-4333-8444-{prefix}{suffix}',
+            page_start=0,limit=1,
+            original=dict(ingestion_id=f'41111111-2222-4333-8444-{prefix}{suffix}',
+                handle=f'retained-original-{prefix}-{index:02d}',original_sha256='a'*64,
+                cursor=dict(block=0,offset=0,text=0)),
+            actor=actor,min_data_seq=0,deadline_ms=30_000)
+
+    # Occupy all 22 page-render claims with independent books. The eight
+    # ordinary read claims remain a separate reserve for indexed search.
     occupied=[]
-    for i in range(8):
-        ticket=await s.a.begin_read(s.context,query(s.context,f'occupied-{i}'),
-            dialog_ref=f'occupied-{i}',deadline=None)
+    for i in range(22):
+        request=page_request('1',i)
+        ticket=await s.a.begin_read(s.context,request,dialog_ref='occupied-pages',
+            deadline=None)
         work=await s.q.next_channel_work(s.run,s.token,s.generation)
         assert work is not None and work.kind=='read'
         s.a.mark_work_sent(work)
         occupied.append((ticket,work))
-    assert len(s.a._read_work)==8
+    assert len(s.a._read_work)==22
 
-    # All 22 book streams enqueue their next original page while the worker
-    # is full. Their 30-second execution budget must not start in this wait.
+    # All 23 candidate books enqueue their next original page while page
+    # rendering is full. Their 30-second execution budget must not start yet.
     books=[]
-    actor=query(s.context,'actor').actor
-    for i in range(22):
-        suffix=f'{i+1:012x}'
-        request=SourceReadRequest(request_id=f'original-page-{i:02d}',
-            connection_generation=s.generation,turn_generation=0,
-            operation='original_page_io',
-            source_id=f'31111111-2222-4333-8444-{suffix}',
-            page_start=0,limit=1,
-            original=dict(ingestion_id=f'41111111-2222-4333-8444-{suffix}',
-                handle=f'retained-original-{i:02d}',original_sha256='a'*64,
-                cursor=dict(block=0,offset=0,text=0)),
-            actor=actor,min_data_seq=0,deadline_ms=30_000)
+    for i in range(23):
+        request=page_request('2',i)
         ticket=await s.a.begin_read(s.context,request,dialog_ref='owner-books',
             deadline=None)
         read=s.a._reads[(s.generation,request.request_id)]
         assert read.deadline==float('inf') and read.timer is None
         books.append((ticket,request))
 
-    # A transient readiness wobble must not discard the queued book reads
-    # while the same runtime generation is still owned.
+    # Normal source reads still have their original eight-slot reserve while
+    # all page slots are occupied.
+    normal=SourceReadRequest(request_id='ordinary-source-units',
+        connection_generation=s.generation,turn_generation=0,
+        operation='source_units',source_id='31111111-2222-4333-8444-555555555555',
+        min_data_seq=0,deadline_ms=30_000,actor=actor)
+    normal_ticket=await s.a.begin_read(s.context,normal,dialog_ref='ordinary-search',
+        deadline=None)
+    normal_work=await s.q.next_channel_work(s.run,s.token,s.generation)
+    assert normal_work is not None and normal_work.query.request_id==normal.request_id
+    s.a.mark_work_sent(normal_work)
+    assert await release(s,normal_work)
+    s.a.cancel_read(normal_ticket)
+    assert len(s.a._read_work)==22
+
+    # A transient readiness wobble must not discard queued book reads while
+    # the same runtime generation is still owned.
     s.q.heartbeat(s.run,s.token,ready=False,connection_generation=s.generation)
     assert await s.q.next_channel_work(s.run,s.token,s.generation) is None
     assert all(not ticket.result.done() for ticket,_ in books)
@@ -881,7 +900,8 @@ async def test_twenty_two_original_page_streams_wait_and_drain_through_eight_rea
     assert all(s.a._reads[(s.generation,request.request_id)].timer is None
                for _,request in books)
 
-    # Releasing real compute, not timing out queued consumers, opens capacity.
+    # Releasing real worker claims, not timing out queued consumers, opens all
+    # 22 page slots; the 23rd book remains queued until one is released.
     for ticket,work in occupied:
         assert await release(s,work)
         s.a.cancel_read(ticket)
@@ -912,11 +932,19 @@ async def test_twenty_two_original_page_streams_wait_and_drain_through_eight_rea
             assert (await ticket.result).status=='ok'
             assert await release(s,work)
 
-    # 8 + 8 + 6. Every stream is dispatched once, and each starts its own
-    # execution deadline only when it actually reaches the worker.
-    await settle_wave(await dispatch_wave(0,8))
-    await settle_wave(await dispatch_wave(8,16))
-    await settle_wave(await dispatch_wave(16,22))
+    first_wave=await dispatch_wave(0,22)
+    live=s.a.status()
+    assert live['active_read_claims']==22
+    assert live['active_original_page_claims']==22
+    assert live['active_other_read_claims']==0
+    assert live['queued_read_requests']==1
+    assert live['max_original_page_read_claims']==22
+    assert live['max_other_read_claims']==8
+    assert live['max_total_read_claims']==30
+    assert live['max_resource_release_receipts']==31
+    assert await s.q.next_channel_work(s.run,s.token,s.generation) is None
+    await settle_wave(first_wave)
+    await settle_wave(await dispatch_wave(22,23))
     assert all(ticket.result.done() and not ticket.result.cancelled()
                for ticket,_ in books)
     assert len(s.a._read_work)==0

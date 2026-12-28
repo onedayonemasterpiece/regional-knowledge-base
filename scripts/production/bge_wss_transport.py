@@ -15,7 +15,6 @@ import time
 import traceback
 from urllib.parse import urlsplit
 
-
 class BgeChannelStopped(RuntimeError):
     pass
 
@@ -145,9 +144,23 @@ class BgeWssTransport:
 
     def _claim_resource(self, frame, kind):
         if kind=='read':
+            # Import only after the existing target bundle has been unpacked
+            # and added to sys.path by the worker entrypoint.
+            from regional_knowledge.kaggle_compute_contract import (
+                MAX_PARALLEL_ORIGINAL_PAGE_READS, MAX_PARALLEL_OTHER_READS, MAX_PARALLEL_READS,
+                MAX_PARALLEL_RESOURCE_RELEASES,
+            )
             self.reads={k:r for k,r in self.reads.items()
                 if not r['released'] or r['pending'] is not None and not r['discard']}
-            if sum(not r['released'] for r in self.reads.values())>=8:raise ValueError('worker read capacity busy')
+            active=[read for read in self.reads.values() if not read['released']]
+            original_page=(frame.get('type')=='SOURCE_READ' and frame.get('operation')=='original_page_io')
+            class_limit=(MAX_PARALLEL_ORIGINAL_PAGE_READS if original_page else MAX_PARALLEL_OTHER_READS)
+            class_active=sum(
+                (read['frame'].get('type')=='SOURCE_READ'
+                    and read['frame'].get('operation')=='original_page_io')==original_page
+                for read in active)
+            if len(active)>=MAX_PARALLEL_READS or class_active>=class_limit:
+                raise ValueError('worker read capacity busy')
         elif self.resource is not None:raise ValueError('worker document resource busy')
         resource = {'resource_kind': kind,
             'resource_id': frame['request_id'] if kind == 'read' else frame['id'],
@@ -158,8 +171,11 @@ class BgeWssTransport:
         return resource
 
     def _released(self, resource):
+        # The WSS helper is embedded before the verified target bundle is
+        # unpacked, so resolve bundled limits only when shared transport is live.
+        from regional_knowledge.kaggle_compute_contract import MAX_PARALLEL_RESOURCE_RELEASES
         self.released[resource['compute_claim']]=resource
-        while len(self.released)>9:self.released.pop(next(iter(self.released)))
+        while len(self.released)>MAX_PARALLEL_RESOURCE_RELEASES:self.released.pop(next(iter(self.released)))
         self.changed.set()
 
     def _maybe_release(self):

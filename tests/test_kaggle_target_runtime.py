@@ -231,6 +231,8 @@ async def test_runtime_opens_once_keeps_loop_and_closes_pool_before_owned_pg(tmp
         from regional_knowledge import kaggle_original_native as original
         monkeypatch.setattr(original,'PRIVATE_ROOT',tmp_path)
         monkeypatch.setattr(original.importlib.metadata,'version',lambda _: '0.0')
+        monkeypatch.setattr(original.importlib.metadata,'distribution',
+            lambda _:SimpleNamespace(locate_file=lambda _:tmp_path))
         monkeypatch.setattr('regional_knowledge.kaggle_owned_pg.ensure_private_runtime_root',lambda:tmp_path)
         target=replace(target,dependency_packages=(*target.dependency_packages,'PyMuPDF'))
         target=replace(target,stage0=stage0(target),original_intake=original.OriginalIntakeConfig(
@@ -321,6 +323,8 @@ async def test_new_empty_prepare_before_configure_recovery_binds_same_warm_maint
         from regional_knowledge import kaggle_original_native as original_module
         monkeypatch.setattr(original_module,'PRIVATE_ROOT',tmp_path)
         monkeypatch.setattr(original_module.importlib.metadata,'version',lambda _: '0.0')
+        monkeypatch.setattr(original_module.importlib.metadata,'distribution',
+            lambda _:SimpleNamespace(locate_file=lambda _:tmp_path))
         monkeypatch.setattr('regional_knowledge.kaggle_owned_pg.ensure_private_runtime_root',lambda:tmp_path)
         launch=replace(launch,dependency_packages=(*launch.dependency_packages,'PyMuPDF'))
         launch=replace(launch,stage0=stage0(launch),original_intake=original_module.OriginalIntakeConfig(

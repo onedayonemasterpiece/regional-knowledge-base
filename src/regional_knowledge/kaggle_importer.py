@@ -1119,6 +1119,8 @@ class KaggleSourceImporter:
                 type(error).__name__, frame.tb_frame.f_code.co_name, frame.tb_lineno)
             raise failure('access_denied',status='denied') from None
         except OriginalIntakeError as error:
+            if str(error)=='original_page_cursor_invalid':
+                raise failure('invalid_original_page_request',status='invalid_query') from None
             _LOG.warning('book_pages_original state=unavailable ingestion_id=%.64s reason=%s',ingestion_id,error)
             raise failure('native_original_page_unavailable') from None
         except (ValueError,KeyError,TypeError):
@@ -1155,6 +1157,17 @@ class KaggleSourceImporter:
                     return result.records[0]
             batch = await self.originals.pages(access.context, row['ingestion_id'], cursor=cursor, batch_size=1,
                 **({'page_read':page_read} if getattr(self,'native_intake',None) is not None else {}))
+            if not batch.pages:
+                if batch.next_cursor is not None:
+                    raise failure('bounded_original_page_output_required')
+                # A zero-page result is valid only for the exact verified
+                # physical EOF cursor. Return an explicit source_eof manifest;
+                # no stage, text, SEM or finalize mutation is performed here.
+                from .server import _book_page_tool_result
+                async with self._access(principal) as delivery:
+                    delivery.binding=access.binding
+                    return await self._reply(delivery,batch,
+                        render=lambda value:_book_page_tool_result(ingestion_id,value,None))
             if len(batch.pages) != 1 or sum(len(page.data) for page in batch.pages) > MODEL_PAGE_BYTE_LIMIT:
                 raise failure('bounded_original_page_output_required')
             for page in batch.pages:

@@ -267,10 +267,12 @@ class NativeOriginalIntake:
         return self._receipt(frame,await self._execute_logged(frame))
 
     def _start_page(self,frame,key):
+        record=self._record(frame['arguments'])
+        page_lock=self._page_lock_for_record(record)
         async def render(operation):
             queued=time.monotonic()
-            async with self._lock:
-                _LOG.info('native_original_page stage=lock_acquired run_id=%s job_id=%s wait_ms=%.3f',
+            async with page_lock:
+                _LOG.info('native_original_page stage=book_lock_acquired run_id=%s job_id=%s wait_ms=%.3f',
                     self.identity[0],frame['id'],(time.monotonic()-queued)*1000)
                 value=await self._execute_logged(frame)
                 if value.get('error'):value['retryable']=True
@@ -296,7 +298,8 @@ class NativeOriginalIntake:
         if (record['spec']['source_id'],record['spec']['ingestion_id'])!=(request.source_id,selector.ingestion_id):
             raise OriginalIntakeError('original_owned_ingestion_required')
         if selector.image_offset is not None:
-            value=await read_page_image_piece(record,request.page_start,selector.image_offset)
+            async with self._page_lock_for_record(record):
+                value=await read_page_image_piece(record,request.page_start,selector.image_offset)
             if lease_current() is not True:raise OriginalIntakeError('original_current_binding_required')
             return value
         key=digest(canonical(dict(phase='original_pages',args=args)))
@@ -338,6 +341,16 @@ class NativeOriginalIntake:
         record=self._records.get(args['handle'])
         if record is None or args.get('original_sha256')!=record['sha256']:raise OriginalIntakeError('original_retained_bytes_unavailable')
         return record
+
+    @staticmethod
+    def _page_lock_for_record(record):
+        # One book owns one renderer lock. Different books can render in
+        # parallel; repeat reads for one book cannot race its page cache/files.
+        lock=record.get('page_lock')
+        if lock is None:
+            lock=asyncio.Lock()
+            record['page_lock']=lock
+        return lock
 
     async def _render_original_page(self,record,index):
         """Reuse the verified PDF/DjVu page decoder for intake and accepted PDF."""
@@ -455,7 +468,8 @@ class NativeOriginalIntake:
                     value['restored_from_receipt_sha256']=prior.receipt_sha256
                     value['native_restore_sha256']=digest(canonical(dict(original=prior.receipt_sha256,
                         sha256=downloaded.sha256,size=downloaded.size_bytes,parser_sha256=selected_pin)))
-                self._records[handle]=dict(value,path=downloaded.path,pages={},verified=prior.wire() if prior is not None else None,
+                self._records[handle]=dict(value,path=downloaded.path,pages={},page_lock=asyncio.Lock(),
+                    verified=prior.wire() if prior is not None else None,
                     telegram_locator=locator.wire() if locator is not None else None)
                 acquired=True
                 return value
@@ -581,6 +595,9 @@ class NativeOriginalIntake:
                 not self.current((self.identity[0],self.identity[2],self.generation))):
             raise SourceUnitPdfError('pdf_illustration_original_unavailable')
         async with self._lock:
+            if (self.closed or self.generation is None
+                    or not self.current((self.identity[0],self.identity[2],self.generation))):
+                raise SourceUnitPdfError('pdf_illustration_original_unavailable')
             matches=[record for record in self._records.values()
                 if record['spec']['source_id']==figure['source_id']
                 and record['spec']['ingestion_id']==figure['ingestion_id']
@@ -593,6 +610,9 @@ class NativeOriginalIntake:
             index=figure['physical_page_index']
             if not 0<=index<record['page_count']:
                 raise SourceUnitPdfError('pdf_illustration_original_unavailable')
+            page_lock=self._page_lock_for_record(record)
+            await page_lock.acquire()
+        try:
             if index in record['pages']:
                 return await _blocking(record['pages'][index]['path'].read_bytes)
             try:rendered=await self._render_original_page(record,index)
@@ -602,8 +622,22 @@ class NativeOriginalIntake:
             if not 1<=len(image)<=MODEL_PAGE_BYTE_LIMIT:
                 raise SourceUnitPdfError('pdf_illustration_original_unavailable')
             return image
+        finally:
+            page_lock.release()
 
     async def aclose(self):
-        if self.telegram_channel is not None:await self.telegram_channel.aclose()
         self.closed=True
-        async with self._lock:await _blocking(shutil.rmtree,self.root)
+        # SnapshotIo is shared with WorkerRecoveryPhases and is owned by
+        # TargetRuntime. Closing it here would double-close the shared
+        # recovery transport during the runtime's ordered shutdown.
+        if self.telegram_channel is not None:await self.telegram_channel.aclose()
+        async with self._lock:
+            locks=[self._page_lock_for_record(record) for record in self._records.values()]
+            acquired=[]
+            try:
+                for lock in locks:
+                    await lock.acquire()
+                    acquired.append(lock)
+                await _blocking(shutil.rmtree,self.root)
+            finally:
+                for lock in reversed(acquired):lock.release()
