@@ -20,7 +20,7 @@ from .kaggle_protocol import (
 from .kaggle_query import PinnedTokenizer, execute_query, execute_passage_read
 from .query_telemetry import NativeReadTelemetry
 from .kaggle_fact_contracts import FactReadRequest, FactReadResult
-from .kaggle_source_read import SourceReadRequest, SourceReadResult
+from .kaggle_source_read import SourceReadRequest, SourceReadResult, source_read_deadline_ms
 from .kaggle_case_contracts import CaseReadRequest, CaseReadResult
 from .kaggle_geo_contracts import GeoReadRequest, GeoReadResult
 from .kaggle_editorial_contracts import EditorialReadRequest, EditorialReadResult
@@ -144,7 +144,7 @@ class KaggleWorkerQuery:
             query = decode_envelope(raw)
             if (type(query) not in (Query, AcceptanceReadRequest, PassageReadRequest, StoryReadRequest, FactReadRequest, SourceReadRequest, CaseReadRequest, GeoReadRequest, EditorialReadRequest, SourceGraphReadRequest) or query.compute_claim is None
                     or len(query.compute_claim.encode('utf-8')) > 256
-                    or not 1 <= query.deadline_ms <= (30000 if type(query) is SourceReadRequest and query.operation in ('source_unit_pdf','original_page_io') else 2000)):
+                    or not 1 <= query.deadline_ms <= (source_read_deadline_ms(query.operation) if type(query) is SourceReadRequest else 2000)):
                 raise ValueError
         except (TypeError, ValueError, RecursionError, OverflowError):
             return _wire(failure('invalid_input', invalid=True))

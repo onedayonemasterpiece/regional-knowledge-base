@@ -5,7 +5,7 @@ from uuid import UUID
 import pytest
 
 from regional_knowledge.kaggle_protocol import decode_envelope,encode_envelope
-from regional_knowledge.kaggle_source_read import SourceReadRequest,execute_source_read
+from regional_knowledge.kaggle_source_read import SourceReadRequest,execute_source_read,source_read_deadline_ms
 from test_kaggle_fact_read import Native,SOURCE,FRONTIER
 
 
@@ -82,7 +82,7 @@ def chunk_request(**changes):
         operation='accepted_chunks',source_id=SOURCE,page_start=1,page_end=2,
         actor=dict(person_id='verified-person',audience='personal',auth_epoch=3,
             visibility_epoch=0,context_ref='trusted-context'),
-        min_data_seq=9,deadline_ms=2000)
+        min_data_seq=9,deadline_ms=source_read_deadline_ms('accepted_chunks'))
     values.update(changes)
     return SourceReadRequest.model_validate(values)
 
@@ -194,6 +194,33 @@ async def test_chunk_pages_exclude_unmatched_pages_and_never_return_pending_mate
     native.accepted=False
     empty=await execute_source_read(chunk_request(),acquire=native.acquire)
     assert empty.status=='ok' and not empty.records and empty.next_after_ordinal is None
+
+
+@pytest.mark.asyncio
+async def test_accepted_chunks_budget_is_bounded_but_exceeds_old_two_second_cap():
+    assert source_read_deadline_ms('accepted_chunks') == 10_000
+    assert source_read_deadline_ms('source_catalog') == 8_000
+    assert source_read_deadline_ms('source_unit_pdf') == 30_000
+    assert source_read_deadline_ms('original_page_io') == 30_000
+    assert source_read_deadline_ms('source_illustration') == 2_000
+    with pytest.raises(ValueError):
+        chunk_request(deadline_ms=30_001)
+
+
+@pytest.mark.asyncio
+async def test_accepted_chunk_read_can_complete_after_old_two_second_deadline():
+    from contextlib import asynccontextmanager
+    native=ChunkNative()
+
+    @asynccontextmanager
+    async def delayed_acquire():
+        await asyncio.sleep(2.15)
+        async with native.acquire() as connection:
+            yield connection
+
+    result=await execute_source_read(chunk_request(),acquire=delayed_acquire)
+    assert result.status=='ok',result.model_dump(mode='json')
+    assert [row['chunk_id'] for row in result.records]==[CHUNK_A,CHUNK_B]
 
 
 @pytest.mark.parametrize('kwargs', [

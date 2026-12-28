@@ -17,6 +17,21 @@ from .kaggle_query import ReadUnavailable, _frontier, _identity
 
 _LOG = logging.getLogger(__name__)
 
+# Exact SOURCE_READ operations are bounded independently. Accepted-chunk
+# review reads three small provenance projections in one read-only snapshot;
+# two seconds was below the observed native PG latency even for limit=1.
+# Keep unrelated exact reads on their existing budget.
+SOURCE_READ_DEADLINES_MS = {
+    'source_catalog': 8_000,
+    'accepted_chunks': 10_000,
+    'source_unit_pdf': 30_000,
+    'original_page_io': 30_000,
+}
+
+
+def source_read_deadline_ms(operation: str) -> int:
+    return SOURCE_READ_DEADLINES_MS.get(operation, 2_000)
+
 
 class OriginalPageSelector(Contract):
     ingestion_id: Annotated[str, Field(pattern=r'^[0-9a-f-]{36}$')]
@@ -45,7 +60,7 @@ class SourceReadRequest(ReadIdentity):
     limit: Annotated[int, Field(strict=True, ge=1, le=8)] = 8
     actor: TrustedActorContext
     min_data_seq: Nonnegative
-    deadline_ms: Annotated[int, Field(gt=0)]
+    deadline_ms: Annotated[int, Field(gt=0, le=30_000)]
     compute_claim: Identifier | None = None
 
     @model_validator(mode='after')
@@ -222,7 +237,7 @@ async def execute_source_read(request, *, acquire, illustration_page=None, origi
             status='ok' if value is not None else 'unavailable',records=(value,) if value is not None else (),
             reason=None if value is not None else 'not_ready',observed_data_seq=None,observed_projection_seq=None)
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + min(request.deadline_ms, 30000 if request.operation=='source_unit_pdf' else 2000)/1000
+    deadline = loop.time() + min(request.deadline_ms, source_read_deadline_ms(request.operation))/1000
     observed = {}
 
     def failed(reason):

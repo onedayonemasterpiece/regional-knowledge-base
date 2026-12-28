@@ -598,6 +598,7 @@ async def test_accepted_chunk_fetch_uses_existing_oauth_gate_admission_and_issua
     assert dispatched.query.operation=='accepted_chunks'
     assert (dispatched.query.source_id,dispatched.query.page_start,
             dispatched.query.page_end,dispatched.query.limit)==(source,1,2,1)
+    assert 9_000 <= dispatched.query.deadline_ms <= 10_000
     assert dispatched.query.actor.person_id==s.auth.p.other.subject
     dependency=SourceDependency(source_id=source,content_revision=1,eligibility_revision=7)
     result=SourceReadResult(request_id=dispatched.query.request_id,

@@ -64,6 +64,40 @@ Earlier user snapshots reporting `Exact native command pending apply and durable
 6. Resume only existing ingestions under the RKB recovery protocol; capture APPLIED receipts and SEM status.
 7. Measure a sustained 10-minute and longer throughput window; compare productive streams with the 22 target.
 
+
+## Additional production blocker — accepted-chunk fetch deadline (2026-12-28 22:01 UTC)
+An additional live ingestion demonstrates that accepted TEXT cannot currently be read back for semantic-tail repair, even though its archive and accepted page are intact.
+
+| Field | Authoritative value |
+|---|---|
+| ingestion_id | `d09145d6-2a4d-4e80-bcc9-828325e8b99c` |
+| document/source_id | `73494fd5-9287-49f9-9900-f6c5794c82ae` |
+| status | `needs_review` / `continue_tail` / cursor `92` |
+| archive | `verified` |
+| accepted source page | physical page `90`, page ID `96b6acc3-bca8-5210-bd91-0f44587cf046` |
+| unresolved accepted suffix refs | `r02`, `r01a`, `r03`, `r10` |
+
+RKB source search against the exact document succeeds and reports `main_state=ready`. Page-scoped `fetch` for physical page 90 fails at approximately 2 seconds with `deadline_exceeded` both at `limit=8` and `limit=1`; an exact-title `book_find` also expires at approximately 2 seconds. This is not evidence that the source archive or accepted page has disappeared. No accepted TEXT was replayed, no new page was staged and no finalize was sent.
+
+### Confirmed code root cause
+Four independent 2-second clamps existed for the same `SOURCE_READ` accepted-chunk operation: (1) MCP controller exact-read deadline, (2) `BgeSharedAdmission.begin_read` absolute-deadline validation, (3) `KaggleWorkerQuery` request validation and (4) native `execute_source_read` PostgreSQL execution deadline. Increasing only one limit would therefore leave the other layer to reject or time out the request. The catalogue operation also inherited the 2-second controller ceiling.
+
+### Worktree-only correction (not production acceptance)
+The current worktree implements one bounded operation-specific deadline map shared by all four layers: `accepted_chunks=10s`, `source_catalog=8s`, `source_unit_pdf=30s`, `original_page_io=30s`, other exact source reads 2s. MCP forwards only the remaining budget after authentication/binding; shared admission and worker apply the same ceiling; native PostgreSQL uses the same ceiling. The separate `SQL_HEALTH` 2-second SLA is unchanged. No SQL migration, new service, new queue or wider retry loop was added.
+
+Focused tests passed with exit code 0, including native source-read/provenance, controller OAuth/gate/admission/issuance, shared admission, a worker-adapter regression delayed beyond 2.15 seconds, and warm source-PDF bundle coverage (two skips). This is source/test evidence only. The accepted-chunk timeout patch has not yet been merged or deployed; the live warmed Kaggle handler SHA has not yet been read back or activated, and MCP has not yet been redeployed with these changes.
+
+### Required next acceptance gate
+Inspect the current same-run `read_handler_status`; build the source-reviewed warm bundle from the merged SHA; stage/activate it via the existing authenticated WSS maintenance flow; read back exact module SHA/generation; deploy the MCP/controller release via the guarded release path; then repeat page-scoped fetch and verify the four exact accepted suffix chunks and their page/region/offset provenance. Only then resume the same `d091…` ingestion and continue SEM-only tail repair. Do not stage page 90 again, do not create a replacement ingestion, and do not finalize while any SEM suffix remains open.
+
+Incident remains OPEN / SEV2. The earlier EOF repair is deployed and verified; this accepted-chunk read repair is a separate, still-undelivered fix.
+## Local verification and remaining release gate (2026-12-28 22:14 UTC)
+- The deadline repair is aligned across controller, shared admission, worker request validation and native PostgreSQL executor. The stateless warm builder also rebinds `source_read_deadline_ms` from `_warm_source_read` so a resident old helper cannot preserve the 2s limit.
+- Local non-PDF focused regression job `job_6af2014fe60fd2efc2cb9d12`, operation `op_ac81c042e9a6af04a3f83078`: `171 passed, 6 deselected`, exit code 0, 75.82 s. It covered all tests in `kaggle_public_backend`, `kaggle_source_read`, `kaggle_worker_query`, SourceReadGate, BGE admission and warm-handler bundle except the specifically deselected PDF-dependent cases.
+- A broader run without deselection had four failures, all `ModuleNotFoundError: pymupdf` in four variants of `test_pdf_cold_original_restores_only_after_accepted_unit_and_current_authority`. The two warm PDF-render variants use `pytest.importorskip('pymupdf')`. This local environment limitation is explicit; full PDF CI/production runtime remains required.
+- The no-PyMuPDF builder test verifies generated source rebinds both `source_read_deadline_ms` and `execute_source_read` from the isolated warm bundle. The actual live worker still needs loaded-SHA/generation readback and WSS stage→activate verification.
+- No accepted page was restaged, no new ingestion created, no `fetch` deadline patch deployed, and no finalize sent. Production remains at `cd3ca9ab338b9615aaefe22e16acfac4f013b54c` until the follow-up PR clears CI and the exact guarded deployment flow completes.
+
 ## Unknowns (must remain explicit until measured)
 - Exact rejected packet contents and which validator field failed for Bd.4/Bd.6.
 - Whether Bd.6 `native_original_page_unavailable` is a durable missing-object condition or a read-path/deadline/transport defect.

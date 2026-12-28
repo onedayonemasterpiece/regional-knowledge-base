@@ -206,9 +206,13 @@ class SharedReadAdmission:
     async def begin_read(self, authority, query, *, dialog_ref, deadline, on_dispatch=None):
         self._active();_identity(dialog_ref)
         now=self.clock()
+        if type(query) is SourceReadRequest:
+            from .kaggle_source_read import source_read_deadline_ms
+            operation_budget=source_read_deadline_ms(query.operation)/1000
+        else:
+            operation_budget=2
         if deadline is not None and (not isinstance(deadline,(float,int)) or isinstance(deadline,bool)
-                or not math.isfinite(deadline) or not now<deadline<=now+(
-                    30 if type(query) is SourceReadRequest and query.operation=='source_unit_pdf' else 2)):
+                or not math.isfinite(deadline) or not now<deadline<=now+operation_budget):
             raise ValueError('absolute read deadline exceeds its operation budget')
         if not isinstance(query,(Query,SqlHealthRequest,PassageReadRequest,StoryReadRequest,FactReadRequest,SourceReadRequest,CaseReadRequest,GeoReadRequest,EditorialReadRequest,SourceGraphReadRequest)) or not isinstance(authority,VerifiedReadAuthority):
             raise TypeError('typed query and verified authority required')
