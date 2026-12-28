@@ -226,6 +226,7 @@ async def test_modern_page_poll_renews_expired_outer_authority_but_denies_revoke
     async def begin(authority,query,**kwargs):
         await resolver.recheck(authority)
         assert authority.expires_at>resolver.clock() and query.operation=='original_page_io'
+        assert query.deadline_ms==30_000 and kwargs.get('deadline') is None
         seen.append(query)
         future=asyncio.get_running_loop().create_future()
         future.set_result(SourceReadResult(request_id=query.request_id,connection_generation=query.connection_generation,

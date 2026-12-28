@@ -57,6 +57,7 @@ MAX_STAGE_PASSAGES = 100
 MAX_BODY_BYTES = 65536
 MAX_CONTROL_BYTES = 8 * 1024 * 1024
 MAX_CONTROL_ROWS = 32
+ORIGINAL_PAGE_READ_DEADLINE_MS = 30_000
 
 
 def canonical(value):
@@ -1144,9 +1145,9 @@ class KaggleSourceImporter:
                             image_offset=args.get('image_offset')),
                         actor=TrustedActorContext(person_id=authority.person_id,audience=authority.destination.key,
                             auth_epoch=authority.auth_revision,visibility_epoch=0,context_ref=authority.context_ref),
-                        min_data_seq=0,deadline_ms=2000)
+                        min_data_seq=0,deadline_ms=ORIGINAL_PAGE_READ_DEADLINE_MS)
                     ticket=await self.queue.shared_reads.begin_read(authority,query,
-                        dialog_ref=authority.context_ref,deadline=time.monotonic()+2)
+                        dialog_ref=authority.context_ref,deadline=None)
                     result=await _await_original_page_read(ticket)
                     await self._check(authority,read.context,access.binding)
                     if result.status!='ok' or result.operation!=query.operation or len(result.records)!=1:

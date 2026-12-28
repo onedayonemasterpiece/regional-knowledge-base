@@ -50,11 +50,13 @@ writer. These checks do not establish real WSS/PG latency or deployment.
 ## Original-page queueing and execution deadline
 
 `original_page_io` is a private owner-book read on this same fair shared admission
-path. Its `deadline_ms=2000` is an execution budget for the worker operation, not
-a maximum queue wait. The absolute caller deadline therefore does not start an
-expiry timer while the request is waiting for one of the eight shared read
-execution slots. At `mark_work_sent`, the controller starts the two-second
-execution timer. If that execution budget expires, the consumer receives a
+path. Its `deadline_ms=30000` is a bounded worker-execution budget, not a maximum
+queue wait. The importer passes no absolute queue deadline, and admission keeps
+the waiter pending while it waits for one of the eight shared read execution
+slots. At `mark_work_sent`, the controller starts the 30-second execution timer.
+This deliberately separates backpressure from execution timeout: a saturated
+worker delays a book page instead of consuming its execution budget while queued.
+If the actual dispatched operation exceeds 30 seconds, the consumer receives a
 `SourceReadResult(status=unavailable, reason=deadline_exceeded)` rather than an
 unhandled `CancelledError`. The actual worker claim remains held until its exact
 terminal resource release. The importer distinguishes an internally cancelled
