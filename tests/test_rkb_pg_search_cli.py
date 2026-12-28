@@ -1,16 +1,24 @@
 import json
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-import scripts.production.rkb_pg_search_cli as cli
-from scripts.production.rkb_pg_search_cli import (
-    open_reader,
-    parse_request,
-    read_snapshot,
-    search_request,
-)
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI_PATH = ROOT / "scripts" / "production" / "rkb_pg_search_cli.py"
+CLI_SPEC = spec_from_file_location("rkb_pg_search_cli", CLI_PATH)
+if CLI_SPEC is None or CLI_SPEC.loader is None:
+    raise ImportError(f"Cannot load RKB CLI from {CLI_PATH}")
+cli = module_from_spec(CLI_SPEC)
+CLI_SPEC.loader.exec_module(cli)
+
+open_reader = cli.open_reader
+parse_request = cli.parse_request
+read_snapshot = cli.read_snapshot
+search_request = cli.search_request
 
 
 def request(**changes):
@@ -147,7 +155,7 @@ async def test_open_reader_accepts_read_only_dataset_database(monkeypatch):
         observed.update(kwargs)
         return connection
 
-    monkeypatch.setattr("scripts.production.rkb_pg_search_cli.AsyncConnection.connect", connect)
+    monkeypatch.setattr(cli.AsyncConnection, "connect", connect)
     result_connection, result_snapshot = await open_reader(
         socket_dir="/tmp/rkb-pg/socket",
         port=55439,
@@ -177,7 +185,7 @@ async def test_open_reader_rejects_non_rkb_or_non_read_only_database(monkeypatch
     async def connect(**kwargs):
         return connection
 
-    monkeypatch.setattr("scripts.production.rkb_pg_search_cli.AsyncConnection.connect", connect)
+    monkeypatch.setattr(cli.AsyncConnection, "connect", connect)
     with pytest.raises(RuntimeError, match="postgres_reader_unavailable"):
         await open_reader(
             socket_dir="/tmp/rkb-pg/socket",
