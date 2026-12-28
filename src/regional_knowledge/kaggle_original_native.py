@@ -627,7 +627,9 @@ class NativeOriginalIntake:
 
     async def aclose(self):
         self.closed=True
-        if self.snapshot_io is not None:await self.snapshot_io.aclose()
+        # SnapshotIo is shared with WorkerRecoveryPhases and is owned by
+        # TargetRuntime. Closing it here would double-close the shared
+        # recovery transport during the runtime's ordered shutdown.
         if self.telegram_channel is not None:await self.telegram_channel.aclose()
         async with self._lock:
             locks=[self._page_lock_for_record(record) for record in self._records.values()]

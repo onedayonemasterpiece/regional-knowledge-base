@@ -69,6 +69,9 @@ async def test_actual_query_admission_between_short_snapshot_jobs_while_io_is_bl
     original=original_native.handler
     original.database=db;original.identity=native.identity;original.current=lambda b:b==active
     original.attached(s.generation);original.snapshot_io=io
+    # This fixture enters the native page dispatcher directly, bypassing the
+    # normal read_page() lookup. Keep its original-handle ownership proof real.
+    original._records['retained-original']=dict(sha256='a'*64)
     async def pages(frame):
         effects.append('page');started.set();await finish_backup.wait()
         return dict(physical_page_index=0)
@@ -143,6 +146,9 @@ async def test_original_page_waiting_never_holds_compute_and_preserves_operation
     original=original_native.handler
     original.database=db;original.identity=identity;original.current=lambda b:b==active
     original.attached(s.generation);original.snapshot_io=io
+    # Direct dispatcher fixture: the runtime normally registers this record
+    # during original_acquire before any original_pages phase is admitted.
+    original._records['original']=dict(sha256='a'*64)
     started=[asyncio.Event() for _ in range(3)];finished=[asyncio.Event() for _ in range(3)];effects=[]
     running={'count':0,'peak':0}
     page_running={'count':0,'peak':0}
@@ -293,6 +299,7 @@ async def test_page_lock_timing_excludes_snapshot_attachment_wait(original_nativ
     factory.limits=NS(timeout_seconds=10)
     io=SnapshotIo(factory=factory,tickets=None,transfer=None)
     original=original_native.handler;original.snapshot_io=io
+    original._records['fixture']=dict(sha256='a'*64)
     async def execute(frame):return {'physical_page_index':0}
     monkeypatch.setattr(original,'_execute',execute)
     try:
@@ -304,7 +311,7 @@ async def test_page_lock_timing_excludes_snapshot_attachment_wait(original_nativ
         clock[0]=10.;active[0]=binding
         io.rebind(binding)
         await task
-        events=[r for r in caplog.records if 'native_original_page stage=lock_acquired' in r.message]
+        events=[r for r in caplog.records if 'native_original_page stage=book_lock_acquired' in r.message]
         assert len(events)==1 and events[0].args[-1]==0
     finally:await io.aclose()
 
