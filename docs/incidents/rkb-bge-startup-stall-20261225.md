@@ -1,9 +1,9 @@
 # Инцидент: длительный запуск RKB / остановка поиска и импорта
 
 **Статус:** открыт, критический.  
-**Последнее обновление:** 2026-12-25.  
+**Последнее обновление:** 2026-12-26.  
 **Сервис:** Regional Knowledge Base (RKB), BGE Kaggle worker, DevCoveer controller/broker, PostgreSQL snapshot restore.  
-**Production:** восстановление не подтверждено; пользователь сообщает, что поиск и импорт сейчас не работают.
+**Production:** повторяющийся цикл Kaggle BGE без подтверждённого сохранения нового checkpoint; пользовательский снимок на 2026-12-26: rkb-bge-m3-cpu #481 Failed, #482 Queued, при этом отдельный rkb-vk-comments-monitor #31 Successful. Это не доказывает готовность BGE/PG и требует проверки текущих provider/runtime receipts.
 
 **Документ — основная память расследования.** В новом окне сначала прочитать этот файл и сверить актуальные production/runtime receipts. Не пересказывать расследование с нуля и не считать этот документ доказательством состояния после даты последнего обновления.
 
@@ -1150,3 +1150,583 @@ PR description на момент проверки был устаревшим и
 - После записи 17.18.3 проведены ещё три exact `book_ingest(status)` для того же ingestion с выдержанными интервалами. Все три ответа снова вернули `processing / Target warming / next_cursor=null / next_action=wait / tail_refs=[] / indexing=null / source_archive_status=null`.
 - Итого в текущей сессии восемь успешных структурированных status-ответов одного состояния и одна промежуточная внутренняя ошибка инструмента. Готовность target не наблюдалась.
 - До появления authoritative `continue_pages` не выполнялись чтение страниц, stage, validate или finalize. Физические EOF/tail, archive receipt, source research completion, SEM backlog и finalized state остаются неподтверждёнными.
+
+
+## 18. Повторный цикл BGE: долгий restore → незавершённый checkpoint → следующий запуск — 2026-12-26
+
+Этот раздел дополняет §§3–7 и 16–17. Он не заменяет более ранние наблюдения #472–#475: запуск #480 и #481 нужно оценивать как продолжение той же декабрьской деградации, а не как два независимых новых инцидента. Все elapsed значения ниже относятся к конкретному Kaggle run и не суммируются между запусками.
+
+### 18.1. Текущий пользовательский симптом
+
+- На пользовательском снимке Kaggle UI: rkb-bge-m3-cpu version #481 Failed, следующая version #482 Queued; отдельно rkb-vk-comments-monitor version #31 Successful примерно за час до снимка.
+- Это подтверждает повторяемый цикл writer notebook и показывает, что в тот же период другой Kaggle notebook смог завершиться. Это аргумент против общей полной недоступности Kaggle, но не проверка доступа к тому же private Dataset, тому же runtime или BGE source path.
+- Контроллерное наблюдение для #481: run_id edbf6044-ef37-4b7a-8fb6-d228074f32a1; для #482 в журнале фигурирует run_id d339932b-303a-4a75-ac42-42506f320bad. Не приписывать #482 результат #481: в пользовательском снимке #482 только Queued.
+- Непосредственная продуктовая проблема — после нескольких многочасовых циклов нет доказанного продвижения latest verified Dataset checkpoint. Сам факт, что capture или upload-команда получила быстрый ACK, не является сохранением.
+
+### 18.2. Сквозная временная шкала: предыдущие и текущие запуски
+
+**Предыдущая линия #473–#475 (см. §§3 и 16):**
+- #473 (39bdb595-4705-4dc5-960c-e57586ad1173) имел около 457 секунд standby до activation и ещё 456.3 секунды от завершения model/tokenizer до запуска PostgreSQL process. Затем recovery/replay продолжался; позднее RKB действительно обслужил hybrid search. Это доказывает, что долгий запуск предшествовал #480/#481, а не возник впервые в последнем логе.
+- #474 был parked writer successor за #473; его длительное ожидание activation и provider RUNNING не означали, что он уже обслуживал запросы. #475 также не следует смешивать с active writer. Эти старые случаи уже разобраны в §16; не начинать их расследование с нуля.
+
+**Kaggle #480 — run_id b2f353cb-bf65-4853-862d-386d13886350:**
+- Notebook log: запуск около 2026-12-26 08:35 UTC; elapsed около 11,963 секунд в последнем прочитанном фрагменте.
+- Native PostgreSQL начал принимать connections примерно на elapsed 444.5 s. После этого recovery ожидала готовности RKB до elapsed 5,272.6 s; итоговая RKB readiness наблюдалась примерно на elapsed 5,283.5 s. Это не «быстрый старт после PG ready».
+- В replay было **3,196** завершённых native_recovery_phase_complete phase=apply; суммарное время apply **4,273.266 s** (71m13s), median 0.097 s, mean 1.337 s, p95 7.944 s, max 25.665 s. Время apply — сумма длительностей операций; это не равнозначно wall-clock всего запуска.
+- Capture начался только около elapsed 5,310.7 s, уже после RKB readiness. capture_upload вернул ACK примерно за 0.34 s; далее шёл snapshot_status polling. В сохранённом фрагменте нет доказанного dataset_verify, exact Dataset version READY, pointer promotion или dataset_checkpoint_verified перед последующим WSS close примерно на elapsed 5,755.9 s.
+- Следствие: даже если capture был начат, этот checkpoint не мог сократить replay в самом #480; он мог бы помочь только следующему запуску при полном успешном publish/verify/promote. Outcome публикации #480 в доступном фрагменте остаётся UNKNOWN; не утверждать его Failed или Saved без terminal receipt.
+
+**Kaggle #481 — run_id edbf6044-ef37-4b7a-8fb6-d228074f32a1:**
+- Run начался около 2026-12-26 11:58:47 UTC. Download PG archive завершился около elapsed 233.5 s, 70.463 s transfer, с digest_verified=true; размер архива **8,666,624,000 bytes**. PostgreSQL ready наблюдалась около elapsed 357.8 s; prepare overall около 194.8 s.
+- В первых 531.3 s было 136 завершённых apply с суммарной длительностью 124.214 s; это только ранний срез, а не итог всего replay.
+- В диапазоне примерно elapsed 5,736–6,380 s notebook неоднократно выдавал native_read_failed read_type=SOURCE_GRAPH_READ error_class=TimeoutError reason=deadline_exceeded. Одновременно psycopg сообщал another command is already in progress, rollback errors и discard AsyncConnection [BAD]. Это свидетельствует о сбоях/таймаутах read path и занятых/испорченных соединениях; первопричина пока не локализована.
+- capture_upload phase началась около elapsed 5,778.7 s и завершилась около 5,780.2 s (**1.475 s**). Это подтверждает обработку команды запуска capture upload через WSS, но **не** доказывает, что фоновый PUT отправил все bytes, что storage подтвердил upload receipt, что Kaggle создал Dataset version, что версия стала READY, что архив был прочитан назад или что указатель был promoted.
+- В notebook output затем продолжались snapshot_status polls и read failures. WSS переподключался; позднее наблюдались поколения соединения 2 и 3. На elapsed около 6,913.7 s сервер закрыл соединение с code **4403**, после чего worker завершился с BgeChannelStopped: server revoked worker authority.
+- Контроллер зафиксировал истечение lease для #481 при heartbeat_age_s=121.110 и useful_age_s=125.019; run age около 7,122.1 s, runtime age около 1,445.5 s. Затем owner был удержан с причиной terminal_receipt_missing; позднее exact provider terminal outcome стал ERROR. Следующий #482 был поставлен в QUEUED.
+- Worker heartbeat по текущему коду планируется примерно каждые 20 секунд, контроллерный lease — 120 секунд. Следовательно, 121-секундная задержка heartbeat — непосредственная причина local expiry/отзыва authority, но сама по себе не объясняет, почему не проходили около шести heartbeat-интервалов. Нужно различить worker event-loop stall, канал/relay delay, server-side frame processing и contention вокруг recovery/read requests.
+
+### 18.3. Общая картина и границы доказательства
+
+**Подтверждено:**
+- Долгая startup/recovery проблема существует минимум с #473 и продолжилась в #480/#481.
+- #480 потратил более 71 минуты суммарно на 3,196 apply; RKB readiness наступила намного позже PostgreSQL socket-ready.
+- В #480 capture начался после readiness; короткий capture_upload ACK и snapshot_status polls не доказывают publication.
+- В #481 PG archive был скачан и digest-verified; позже массово таймаутились SOURCE_GRAPH_READ, psycopg connection lifecycle выдавал another command is already in progress, а WSS authority была отозвана после heartbeat lease expiry.
+- Для #481 доступный notebook excerpt не показывает успешную полную цепочку Dataset publish → READY → readback verify → pointer promote. Поэтому считать #481 сохранённым нельзя.
+- После #481 controller не увидел terminal receipt в момент local expiry и удержал provider owner; это safety fence, а не доказательство, что compute уже остановился.
+
+**Пока UNKNOWN:**
+- Frozen target.json для #480/#481/#482: точная Dataset version, base_sequence, manifest SHA, archive SHA; используют ли #480 и #481 одну и ту же базу, и действительно ли #482 повторно использует тот же stale checkpoint.
+- Последнее содержимое rkb_dataset_recovery_store.latest_json, rkb_dataset_seed, provider version history и точные operation IDs: был ли для #480 какой-либо успешный upload/publish, есть ли версия между 1188 и #481, была ли последняя promotion.
+- Фактический результат фонового upload для #480/#481: ticket issue, байты PUT, HTTP/storage receipt, object generation, Dataset token reserve, Dataset version submission, READY и exact file metadata.
+- На каком слое пропадали heartbeat в #481: Kaggle worker scheduler/event loop, WSS transport, controller relay, broker/queue processing или storage/IO backpressure.
+- В SOURCE_GRAPH_READ: shared connection используется конкурентно, cancellation возвращает ещё занятое соединение в pool, или запросы реально блокируются на PG. another command is already in progress — симптом, не доказательство конкретного варианта.
+- Есть ли причинная связь между новым кодом release 9f879… и регрессией. Совпадение по времени и наличие изменений за последние сутки делают его кандидатом, но ещё не root cause.
+
+### 18.4. Изменения за сутки, заслуживающие точечной проверки
+
+- Production release SHA **9f879963396b2f069ecbda1695d3c42351283f26** был развернут 2026-12-25 (см. §16); и #480, и #481 стартовали уже после этого release. Следовательно, оба запуска проверяли одну и ту же новую production baseline, а не до-/после-патчевую пару.
+- В release изменились controller/worker standby и role maintenance, provider-owner retention до exact terminal receipt, queue retry handling, Dataset snapshot ticket lifetime (600 → bounded 900 s), native snapshot restore/recovery paths и их worker diagnostics. Это набор кандидатов; не приписывать весь эффект одной строке и не откатывать release вслепую.
+- Текущий production source SHA остаётся release 9f879…; проверенный здесь диагностический branch commit **b92e3556427f6f96f24cb1dce565bb7520659381** не является production deployment. Он добавляет существующему checkpoint path события для ticket issue, transfer progress/completion/failure, status polling, Dataset publication/reconciliation, archive readback и pointer promotion. Четыре затронутых тестовых модуля прошли локально (exit 0), но Kaggle live round-trip не запускался; live acceptance отсутствует.
+- В текущем diagnostic branch дополнительно не закрыта instrumentation gap для server-side heartbeat receive/ack и SOURCE_GRAPH_READ connection lease/cancellation. Поэтому один только merge текущего upload logging не ответит на все причины #481.
+- В версии Dataset 1188, которую пользователь ранее показал, journal-control.json был около **1.77 GB**, а PG archive около **8.67 GB**. Production code собирает journal-control целиком в BytesIO и readback также буферизует его целиком. Это реальный риск памяти/времени на publish/readback, но нет измерения heap/RSS или доказанного OOM на #480/#481. Это не повод городить тестовую матрицу размеров; сначала измерить один живой publish path.
+
+### 18.5. Рабочий круг гипотез: что подтверждать/опровергать
+
+| ID | Гипотеза | Текущая оценка | Различающее доказательство |
+|---|---|---|---|
+| H1 | Capture/upload не доходит до полноценного Dataset publish/verify/promote | Высокая: ACK есть, конечных receipts нет в извлечённых фрагментах | Один operation_id связать: ticket → bytes sent/receipt → Dataset version → READY/files → readback SHA → pointer CAS → dataset_checkpoint_verified |
+| H2 | SOURCE_GRAPH_READ конкурентно использует или преждевременно возвращает psycopg AsyncConnection | Средняя: повторяемые timeout + another command is already in progress + BAD connections | Read-only review acquire/release/cancellation пути и узкий regression test с параллельными timeout/cancel на том же pool; проверить отсутствие reuse до завершения command/rollback |
+| H3 | Heartbeat теряется из-за блокировки event loop/канала либо задержки server frame processing | Средняя как объяснение lease expiry, root cause UNKNOWN | Для одного run_id сопоставить worker heartbeat send, WSS receive, controller dispatch/ack, queue update и monotonic gap; добавить только отсутствующие точки в существующую цепочку |
+| H4 | Новые запуски закреплены за старым frozen Dataset target и повторяют большой apply tail | Средняя/высокая как объяснение повторного replay; точный pin UNKNOWN | Сравнить target.json #480/#481/#482 и verified latest_json по dataset ref/version, base_sequence и archive/manifest SHA |
+| H5 | Изменения release 9f879… создали регрессию в writer ownership/heartbeat/transfer | Кандидат по времени; причинность не установлена | Сравнить только изменённые call paths release vs parent c593… и сопоставить с точными event timestamps #480/#481; затем один минимальный rollback/patch test, не полный revert |
+| H6 | Большой monolithic journal-control payload тормозит/ломает publication | Средняя/низкая: размер 1.77 GB и BytesIO path известны, live RSS/outcome нет | Для одного capture измерить export bytes/hash/time/RSS и контрольный PUT/readback outcome; без искусственной матрицы размеров |
+
+### 18.6. Действия до следующего blind restart
+
+1. **Остановить анализ "с нуля" и сверить точные frozen inputs.** Read-only для #480/#481/#482: target.json, очередь, seed/recovery-store latest pointer, provider history. Вернуть только ref/version/base_sequence/manifest+archive SHA/operation IDs и outcome для каждого этапа. Не менять owner pointers, queue или Dataset.
+2. **Для текущего #482 сначала установить actual provider state/output** через штатный owner-authorized kaggle_RKB путь и exact run identity. QUEUED не доказывает, что session стартовала; не делать второй submit/cancel/stop, пока outcome UNKNOWN.
+3. **Выполнить один независимый peer review** release 9f879… vs parent c593…: проверить H2/H3/H5, найти контрпример гипотезе «потерялся heartbeat из-за read pool» и отдельно проверить, что owner fencing не даёт безопасно запускать дубликат до terminal receipt. Reviewer read-only: никаких Kaggle calls, deploy, source writes и import/PG mutations.
+4. **До следующего запуска закрыть наблюдаемость в существующем пути, не добавляя новую инфраструктуру:** использовать/довести diagnostic branch b92… для upload→publish→READY→verify→promote; отдельно добавить минимальные существующие log points для heartbeat send/receive/ack/queue update и acquire/execute/cancel/rollback/return-to-pool для SOURCE_GRAPH_READ. Логи должны включать run_id, operation/request_ref, connection generation, stage и elapsed_ms/queue_delay; без connection strings, ticket URLs, credentials или raw SQL.
+5. **Один targeted code review/test по H2.** Не менять connection pool или лимиты на основании симптома. Сначала подтвердить ownership/cancellation bug на source path; тест должен воспроизводить cancellation/timeout и доказывать, что connection не выдаётся другому task до завершения command/rollback.
+6. **Один publish/restore round-trip на реальном текущем target** после safe reconciliation: exact исходный PG archive → existing upload/publish path → exact Dataset version READY → readback size+SHA → pointer promotion. Без тестовой матрицы размеров и без BGE inference. Если получится — резервную приватную версию оставить, если такой provider side effect будет согласован с existing publication/retention rules.
+7. **Следующий Kaggle run — только один и с полными receipts.** Acceptance: новый verified checkpoint содержит base_sequence выше предыдущего; следующий старт берёт именно его и сокращает apply tail; worker heartbeat не пропадает; RKB READY + реальный search + продолжение импорта подтверждены. До этого общий status остаётся *not recovered*.
+
+### 18.7. Что считать результатом следующего окна
+
+Следующий анализ должен обновить эту же таблицу H1–H6, а не создавать новый список. Каждая гипотеза получает один из статусов confirmed, rejected, weakened, still UNKNOWN с точным evidence ref и run_id. Следующий log должен проверять пробелы, перечисленные в 18.5–18.6; повторный просмотр без новых сигналов не является progress.
+
+**Ограничение этой записи:** исходные длинные notebook stdout не приложены к GitHub; здесь сохранены агрегированные измерения и ключевые строки, переданные владельцем/прочитанные из production. Точные line ranges полного #480/#481 output, full target.json и provider file history должны быть приложены/связаны после безопасного read-only readback. Не выдумывать их и не считать этот summary заменой raw provider receipt.
+
+### 18.8. Новое controller readback: #482 preflight и отложенная ротация main — 2026-12-26 14:16 UTC
+
+Новый bounded journal search по exact run IDs дополнил картину:
+
+- Для #481 (run_id edbf6044-ef37-4b7a-8fb6-d228074f32a1, provider_version=481) controller journal теперь содержит bge_provider_session_terminal phase=ERROR с exact provider terminal contract. Это уже не UNKNOWN provider outcome: Kaggle/controller terminal proof зафиксирован. Ранее bge_run_expired/terminal_receipt_missing относились к более раннему моменту — тогда provider ещё наблюдался RUNNING. Затем exact terminal ERROR был получен и сохранён.
+- Для #482 (run_id d339932b-303a-4a75-ac42-42506f320bad, provider_version=482) журнал повторно показывает phase=QUEUED; в той же последовательности есть bge_dispatched и bge_dataset_preflight ready=true, dataset_count=2, file_count=4. Это подтверждает, что controller отправил provider submission и прошёл metadata preflight. Это не означает WSS attach, worker activation, PG restore, READY или checkpoint save.
+- #481 и #482 оба сопровождались main_rotation state=deferred error_type=RuntimeError. В deployed controller (scripts/production/bge_kaggle_controller.py) refresh_main_for_rotation() вызывается на существующей pre-launch границе, если активный release marker отличается от origin/main. Функция в scripts/production/deploy_story_registry.py ловит исключение и журналирует только тип; текст безопасно не раскрывается. Поэтому точная причина defer остаётся UNKNOWN.
+- Важный контрфакт для H5/H4: GitHub compare deployed release 9f879963396b2f069ecbda1695d3c42351283f26 → наблюдавшийся origin/main=3094559c08d260266079f854112a73fc498547aa показал 61 commit, но единственный changed path — incident markdown docs/incidents/rkb-bge-startup-stall-20261225.md (775 additions / 5 deletions в compare). Значит между этим release и main на момент проверки не было source-code diff; одна только запись incident могла инициировать попытку release rotation, хотя code tree оставался прежним. Это ослабляет версию, что непосредственно перед #481/#482 main содержал новый source-code/compiler regression.
+- В коде refresh_main_for_rotation() после materialize вызывает compiler_checkpoint_preflight(source). Этот preflight сравнивает materializer_fingerprint() текущего и кандидатного release. Только если fingerprints отличаются и latest_json/checkpoint_json.base_sequence < accepted_sequence, выполняется compatibility fallback packet_runtime_accepts(...); если он false, функция бросает RuntimeError("compiler changed: wait for the accepted prefix checkpoint before rollout"). Но поскольку GitHub compare показывает только doc-only change, конкретно для пары release→main эти compiler-fingerprint ветки должны совпасть при условии, что production checkout/working tree соответствует проверенным Git objects. Не утверждать, что именно checkpoint lag вызвал main_rotation deferred: controller пишет только error_type, а это source-level code path пока не сопоставлен с фактическим exception.
+- Уровень покрытия журнала bounded: последние примерно 25 минут; coverage_complete=false. Поиск событий checkpoint publication (dataset_checkpoint_verified, target_dataset_checkpoint, dataset_publication_response, snapshot_upload_ticket_failed, dataset_checkpoint_capture, dataset_checkpoint_promote) вернул 0 совпадений только в этом покрытом интервале. Это не доказывает отсутствие таких событий за все 24 часа или в notebook output.
+
+**Следующие exact checks (read-only):**
+1. В текущем owner-authorized runtime получить #482 точные session status/output и подтверждение WSS attach; QUEUED/metadata preflight не достаточны. Не submit/stop/cancel и не менять owner fence.
+2. Сверить frozen target.json для #480/#481/#482 и rkb_dataset_recovery_store.latest_json / rkb_dataset_seed: dataset ref/version, base_sequence, manifest SHA, archive SHA/size, operation ID. Это решающий тест H4.
+3. Для main_rotation получить только безопасный failure reason code/stage, не exception text/config/credentials; проверить, не является ли это просто doc-only release rotation. Не считать его причиной #481/#482, пока не связана с provider attach/target pin.
+4. Для H2 проверить source_graph connection acquire/cancellation/transaction rollback/return-to-pool на exact deployed implementation. execute_source_graph_read() использует отдельный async with acquire() lease, asyncio.timeout_at() с максимум 2s, REPEATABLE READ READ ONLY transaction и statement_timeout; целевой pool в TargetRuntime.prepare() настроен min_size=1/max_size=8/max_waiting=8/timeout=2. Вторичное another command is already in progress возникает в rollback cleanup после timeout, но без operation-stage/lease receipts нельзя заключить, что connection был повторно выдан другому запросу. Не менять pool limits или timeout по одному stack trace.
+
+
+### 18.9. Фактический Dataset upload TTL и почему ACK не измеряет PUT — 2026-12-26
+
+Source readback для deployed release 9f879… установил точную конфигурацию текущего transfer path:
+
+- SnapshotRecoveryConfig.seconds имеет default **900 s** и валидируется в диапазоне 1–900 s.
+- В DeferredRecoveryRuntime ticket channel создаётся с timeout_seconds=min(seconds, 600), то есть обычно **600 s** для WSS request/response обмена с контроллером.
+- В KaggleRestoreStartup._compose DatasetSnapshotTicketIssuer создаётся с ttl_seconds=self.config.seconds. Следовательно, для штатной Dataset recovery конфигурации ticket lifetime — **900 s** (а не default 600 s конструктора).
+- Там же NativeSnapshotTransfer создаётся с timeout_seconds=self.spec.seconds, то есть direct native PUT имеет общий timeout **900 s**.
+- Это важно разделять: фаза capture_upload ждёт выдачу билета и стартует background transfer task; после возврата {"status":"started"} она не ждёт завершения PUT. Поэтому 1.475 s в #481 — время обработки команды/старта фоновой операции, не upload duration.
+- Для PG archive #481 размером 8,666,624,000 bytes полный PUT за 900 s требует средней скорости не ниже примерно **9,629,582 bytes/s (~9.63 MB/s, ~9.18 MiB/s)**. Это необходимая скорость, а не наблюдавшаяся скорость.
+- Между capture_upload start на elapsed около 5,778.7 s и worker exit около 6,914 s прошло около 1,135 s, то есть больше 900 s. В доступном notebook output при этом нет upload byte progress, provider storage receipt, завершённого ticket/blob state или exact Dataset publish/readback. Это делает timeout/expiry возможной веткой H1, но не доказывает её: transfer мог завершиться раньше, а последующее ожидание/потеря authority могло происходить уже на другой стадии.
+- Историческая точка #480 ещё слабее: после capture_upload start около 5,559.1 s WSS worker закрылся примерно через 197 s. Из доступных сообщений нельзя определить, успел ли прямой PUT завершить 8.67 GB за этот интервал.
+- Изменение release 9f879… в DatasetSnapshotTicketIssuer заменило hard-coded 600 s на bounded ttl_seconds; фактическая wiring передаёт 900 s. Следовательно, этот diff сам по себе увеличил возможное время жизни билета и не является очевидным объяснением регрессии. Но upload остаётся ограниченным 900 s и не имеет deployed byte-progress receipt в #480/#481.
+
+**Минимальный различающий сигнал:** один и тот же operation_ref/run_id с upload ticket issue timestamp/expiry, bytes sent, PUT HTTP status + ETag/GCS generation, transfer elapsed, затем provider Dataset version/READY/files. Diagnostic commit b92… добавляет notebook-side PUT byte progress/completion/failure в существующий путь, но он не был развернут в #480/#481 и не покрывает ещё все server-side ticket/storage receipts. Не увеличивать timeout, пока не увидим реальную скорость и стадию истечения.
+
+
+### 18.10. WSS heartbeat queue: конкретный source-level bottleneck и минимальный patch — 2026-12-26
+
+Read-only review exact deployed source 9f879963396b2f069ecbda1695d3c42351283f26 уточнил H3 и нашёл лишний database round-trip:
+
+- Worker (scripts/production/bge_wss_transport.py) держит один asyncio.PriorityQueue(maxsize=4) и один writer task для всех outbound WSS frames. heartbeat() вызывает put({'type':'HEARTBEAT', ...}); для heartbeat используется default priority 0. SOURCE_COMMAND_RESULT/RECOVERY_PHASE_RESULT имеют priority 1, но другие control/read/vector frames используют default 0. Отправка сериализована через один await send(frame). Поэтому heartbeat не имеет эксклюзивного control slot; он может ждать за уже поставленными priority-0 frames или текущим websocket send. В #481 нет worker-side timestamps, позволяющих измерить такую задержку.
+- Server (src/regional_knowledge/bge_channel.py) принимает HEARTBEAT в socket receiver и ставит его через service_frames.put_nowait(frame) в обычную FIFO asyncio.Queue вместе с RECOVERY_PHASE_RESULT, SNAPSHOT_UPLOAD_INTENT, RKB1_BIND_REQUEST и SOURCE_COMMAND_RESULT. Отдельный receiver(service=True) обрабатывает эти frames последовательно. Перед любым service frame он делает channel_status через asyncio.to_thread; для HEARTBEAT после этого повторно вызывает queue.heartbeat через asyncio.to_thread.
+- Production BgeQueue.heartbeat() самостоятельно выполняет _shared_owner, _expire, _authorize(run_id, token), _dispatch_authorize(connection_generation), обновляет heartbeat и lease claim, и возвращает fresh _status. Значит, предварительный channel_status перед heartbeat избыточен: это отдельный SQLite read перед write в том же обработчике. Если service queue/back-end DB занят, этот дополнительный read удлиняет путь, не добавляя новой проверки безопасности.
+- Это конкретный механизм, согласующийся с 120s expiry и высокой активностью recovery/read paths, но не доказанный root cause #481: в старом output нет queue depth, service-frame wait или heartbeat send/receive/ACK timestamps. Текущий код worker также может задержать heartbeat до server receive; этот отдельный участок остаётся не измеренным.
+- Контрфакт для regressions H5: compare deployed release 9f879… с parent c593… не показывает изменений в src/regional_knowledge/bge_channel.py или scripts/production/bge_wss_transport.py. Значит этот FIFO/service-queue design существовал и до release 9f879; PR #971 — смягчение обнаруженного старого bottleneck, а не доказанный revert/repair конкретного нового diff. Возможная причинность #481 может заключаться в изменившейся нагрузке, SQLite/storage backpressure или другом изменённом компоненте; это остаётся UNKNOWN.
+
+**Минимальный кандидат patch:** draft PR [#971](https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/971), branch chatgpt/rkb-wss-heartbeat-priority-20261226, base main. Он меняет только bge_channel.py + tests/test_bge_channel.py:
+1. Существующая per-connection service_frames queue становится PriorityQueue: HEARTBEAT получает приоритет перед recovery/source result/service frames; FIFO сохраняется внутри каждого приоритета.
+2. Для HEARTBEAT пропускается отдельный предварительный channel_status; authorization + lease update + fresh provider status берутся из одной queue.heartbeat операции. Fallback на отдельный status есть только для fake/compat queue adapter, который не вернул dict.
+3. После ACK пишется безопасный bge_heartbeat_processed с queue wait / heartbeat DB update / ACK send timings.
+4. Добавлены tests: priority ordering и ACK provider version берётся из atomic heartbeat return, а не предыдущего status snapshot.
+
+**Safety/limits:** PR не меняет 120s lease, HEARTBEAT_SECONDS=20, terminal receipt/owner fencing, provider submission или STOP semantics. Не прерывает уже выполняющийся server handler и не гарантирует обход зависшего websocket send на worker side. CI Python 3.12/3.13 запущен на точном head; результат пока UNKNOWN. Не merge/deploy до terminal green CI и review. После deploy первый проверочный run должен показать регулярный bge_heartbeat_processed с низким queue_wait_ms и queue_update_ms; если lease снова пропадёт без этих событий, искать проблему до server receive (worker send/event loop/network), а не расширять DB pool/lease вслепую.
+
+
+### 18.11. Read-only target/pointer reconciliation: подтверждённый разрыв #481 → #482 — 2026-12-26
+
+Из controller state read-only (queue DB opened read-only/immutable; no DB writes) получены следующие значения:
+
+**Latest verified Dataset pointer:**
+- ref: `zigomaro/rkb-pg-checkpoints`, version **1188**.
+- `base_sequence=66843`.
+- PG archive: `pg-f804c16bc7bf6e73e969117f6a64d00fc5e342f502ad704af49d1a3cf20ff3dd.blob`, size **8,666,624,000**, SHA-256 `1e450aa26ae2079f14bbec019fbc297cec895eb718604890f9c5df7cc0bb863e`.
+- `base-manifest.json`: size 2,769; SHA-256 `f86aef0cca3d7edac7c7d7959f30ba0ad819e20f32ed83226d17e310f7e21f43`.
+- `journal-control.json`: size **1,769,038,278**; SHA-256 `44aca966549d2d17b2a319d089db100696a921ca71a0cc7cc2b730eba4cbfb51`.
+- `source-control.json`: size 17,798; SHA-256 `1914b01bff805d13976ef9e0ea23700bf90925b5a57e79eb8de3221f327b8cad`.
+- Manifest schema_version 49; PG17.11; pgvector0.8.4; database_generation `rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`.
+
+**#481 runtime readback:**
+- Exact run_id `edbf6044-ef37-4b7a-8fb6-d228074f32a1`.
+- Runtime proof from the same database_generation reports `applied_seq=projection_seq=70039`; expected base sequence remained 66843.
+- Difference from latest verified pointer base: **3,196 accepted sequence steps**. This independently matches the #480 replay count of 3,196 apply operations, although these are from different runs and must not be presented as the same event stream.
+
+**#482 frozen target fragment:**
+- Exact run_id `d339932b-303a-4a75-ac42-42506f320bad`.
+- Retrieved target metadata reports `min_data_seq=66843`, `schema_version=49`, the same database_generation, writer_generation equal to #482 run ID, PG17.11 and pgvector0.8.4.
+- The frozen target fragment therefore starts at the same minimum sequence as current verified pointer v1188, not at #481's observed runtime sequence 70039. This confirms the progress from #481 was not promoted into the latest verified checkpoint before #482 froze its target. #482 is set up to replay the same 3,196-step gap again if it uses the standard accepted-tail recovery path.
+- Exact frozen target JSON SHA and the explicit nested `dataset_version` field were not successfully emitted in the bounded output, so do **not** state that #482's target dataset version is definitively 1188 until that single field is read. The identity/base sequence and latest pointer evidence are sufficient to establish the checkpoint-progress gap, but not every target-file field.
+
+**#480/#481 target comparison remains partial:**
+- #480 target JSON values and #481 target JSON values were not both fully emitted in the captured bounded task output. Do not claim their dataset ref/version pins are identical until those exact frozen files are read.
+- The recovery-store `latest_json` was read successfully, but the subsequent seed-table inspection hit a schema mismatch (`rkb_dataset_seed` has `operation_key`, not a `run_id` column). An attempted broad JSON parse also hit a nullable field and was stopped; no database mutation occurred. Therefore exact mapping of every #480/#481 capture operation to a dataset seed/provider version remains UNKNOWN.
+- No new verified pointer above v1188 was found in the rows returned by the latest-pointer read. This statement is scoped to the retrieved current recovery-store row, not a claim about all Kaggle Dataset versions.
+
+**Revised H4:** <span>confirmed for #482 minimum base sequence</span> — #482's frozen target metadata is anchored at sequence66843 while #481 reached70039 in the same database generation, and the verified pointer remained v1188/base66843. This is the concrete reason the cycle can replay the same accepted tail. Exact #482 version pin and #480/#481 frozen version equality remain UNKNOWN.
+
+**Required next action:** repair the checkpoint chain so a completed capture is not considered useful until the direct PUT has a storage receipt, a Dataset version reaches READY with exact files, archive readback hash verifies, and the recovery-store pointer is promoted. The next launch target must then be frozen from that higher base_sequence. The WSS heartbeat PR #971 is a separate liveness mitigation; it cannot by itself advance the Dataset pointer or remove this replay gap.
+
+
+### 18.12. Диагностическое покрытие полного checkpoint-save path — candidate PR #971
+
+Candidate patch #971 now adds stage evidence to the **existing** save pipeline; it does not change the Saved boundary or any ticket/PUT deadline:
+
+1. **Native PG archive PUT:** local file SHA verification; ticket remaining time and configured timeout; bytes handed to aiohttp payload generator (progress every 32 MiB/30 s); HTTP response; final ETag or GCS generation receipt; sanitized failure. The byte counter is explicitly bytes_streamed, not a claim that the network peer independently confirmed each byte. Successful PUT receipt is the HTTP success plus accepted ETag/GCS generation; the later exact Dataset readback remains a separate proof.
+2. **Control-file PUTs:** base-manifest.json, source-control.json, journal-control.json each log ticket issue, expected size/SHA prefix, upload start, streamed bytes/progress (32 MiB/30 s), HTTP status and elapsed time. The signed URL and response body are not logged. HTTP 2xx is intermediate; exact SHA is established by subsequent readback during promotion.
+3. **Seed/publication intent:** operation hash, run ID, captured base_sequence, native archive receipt identity, journal-control export bytes/SHA/time, publication file count/total bytes and expected predecessor/version are logged. The queue intent is persisted before Dataset version creation.
+4. **Provider publication/reconciliation:** dataset_publication_start/submit/request_ack or unknown response; every read-only reconciliation reports provider current/expected version, READY status, page count, observed/expected file count, exact file metadata comparison, version-stability check and elapsed time. A published/READY version is explicitly labelled as intermediate; latest pointer remains unchanged.
+5. **Native readback:** checkpoint version/base/archive identity is logged before dataset_verify, then exact receipt keys and comparison to expected (dataset_ref,dataset_version,base_sequence,archive_sha256,archive_size). Failure is logged separately from publication success.
+6. **Pointer promotion:** dataset_checkpoint_promote_start, failure with elapsed time, and dataset_checkpoint_promote_complete pointer_verified=true. The existing subsequent dataset_checkpoint_verified remains the terminal save event after outcome settlement; no success event is emitted merely for capture_upload, GCS PUT ACK or Dataset published.
+7. **Heartbeat (separate liveness mitigation):** WSS service queue wait, server processing start, queue lease update time and ACK send time are recorded. Worker-side outbound queue/send delay remains a separate possible source and isn't inferred from the server timestamps.
+
+Focused regression assertions now cover: heartbeat service priority and the atomic queue heartbeat ACK contract; archive PUT event/receipt and signed-URL redaction; control PUT progress in the existing >64 MiB synthetic journal fixture; provider create with lost ACK reconciled without duplicate mutation; checkpoint publication + failed first readback + successful retry + pointer promotion. This is not a file-size test matrix and not a live Kaggle pass.
+
+**Status:** PR #971 is still a draft candidate; current exact head 7caddc6dda9f87f5d68934f8a5cc36c878e03b93 has the Python 3.12/3.13 full-test workflow queued at the last poll. No production deployment and no new Kaggle run have occurred. The current #482 must not be used as evidence for these logs until this exact tested code is deployed to the same stable production notebook bundle. First post-deploy run must show: archive PUT receipt; all three control PUT outcomes; provider READY + exact file listing; archive readback exact receipt; control readback; pointer promotion; and terminal dataset_checkpoint_verified with base_sequence above 66843. The next frozen target must then reference that promoted base. Without pointer promotion, restart will continue to replay from sequence66843 regardless of heartbeat success.
+
+
+### 18.13. Upload-grant state is not a storage receipt
+
+Read-only queue DB inspection found 1,842 rows in rkb_dataset_blob_upload at the time of the check: 1,841 state=reserved and one state=reserving. Source inspection of DatasetSnapshotTicketIssuer confirms these states describe the ticket grant lifecycle (reservation/issuance), not an independently verified GCS transfer. Do not count them as completed uploads and do not infer 1,841 successful objects from the aggregate.
+
+For the archive, the successful native SnapshotTransfer.upload result contains the provider ETag or GCS generation; this is then used by SnapshotIo to set BlobRef and later must reconcile with the private Dataset version. For control files, _put_control currently checks the HTTPS response status, while the subsequent DatasetRecoveryStore.promote reads back each exact control file and verifies the manifest/control hashes. Therefore the strongest completed-save chain remains: archive storage receipt + control upload responses → Dataset version READY + exact file listing → native archive readback exact receipt → control readbacks and sequence/manifest checks → pointer CAS/promotion. An upload grant, HTTP 2xx alone, or Dataset published state is not terminal Saved proof.
+
+
+### 18.14. Новый controller readback для #482: provider RUNNING без доказанного attach; transient SQLite BUSY — 2026-12-26 14:50 UTC
+
+Новый полный bounded journal search по exact run_id #482 (`d339932b-303a-4a75-ac42-42506f320bad`) показывает:
+
+- Более ранние события: provider_version=482 QUEUED, затем bge_dispatched и bge_dataset_preflight ready=true (2 datasets / 4 files), и main_rotation deferred / RuntimeError.
+- Последнее наблюдение теперь: provider phase **RUNNING**. Это подтверждает, что Kaggle создал/запустил provider execution, но не подтверждает WSS attach, connection_generation, worker activation, PG restore, RKB READY или работу recovery phases. В exact run-id matches за покрытый интервал нового attach/READY события нет; трактовать как «запустился» можно только в provider смысле.
+- В том же controller journal виден `bge_controller_queue_tick_failed` на stage `provider_reconciliation`, `sqlite_errorcode=5`, `sqlite_errorname=SQLITE_BUSY`; stack заканчивается в `provider_owned_run_ids → _provider_owner_ids`. Контроллер пропускает весь tick, затем пишет `bge_controller_queue_tick_recovered` с двумя consecutive failures и суммарным backoff 15s. Это доказывает реальный transient contention основной controller queue DB в том же окне.
+- Этот SQLite BUSY не доказывает причину SOURCE_GRAPH_READ psycopg timeouts и не равен WSS heartbeat miss; он может задержать controller-side reconciliation/lease updates и должен оставаться отдельным источником backpressure в H3/H5 review. На этом bounded slice виден один recovered episode, не постоянное зависание.
+
+**Next read-only discriminator:** для #482 продолжать связывать exact run_id с первым connection_generation/worker attach и recovery_phase receipts. Если provider остаётся RUNNING без attach, проблема на Kaggle kernel startup/standby/broker activation до PG restore. Если attach есть, но heartbeat queue_wait/DB update растёт, исследовать WSS server queue/SQLite. Если attach стабилен, но SOURCE_GRAPH_READ timeout и psycopg rollback errors продолжаются, изолировать native PG connection lease/cancellation. Не запускать второй notebook и не менять owner fence.
+
+
+### 18.15. Worker-side heartbeat timing added to candidate PR #971
+
+The remaining pre-server-receive gap is now instrumented in the same worker WSS transport (no new connection, scheduler or background service):
+
+- heartbeat diagnostics call: start + elapsed/failure around the existing asyncio.to_thread(self.diagnostics);
+- outbound enqueue: queue depth/capacity before put, enqueue wait, queue depth after put;
+- single writer: queue wait at dequeue, websocket send start, send completion duration or sanitized exception type.
+- Events carry exact run_id and connection_generation. No channel URL, token, payload diagnostics, or credential material is logged.
+
+This pairs with server-side bge_heartbeat_process_start / bge_heartbeat_processed. For one run, the combined timing chain distinguishes:
+1. diagnostics stalls before enqueue;
+2. outbound queue is full / enqueue blocks;
+3. writer waits behind existing frames;
+4. websocket send itself stalls/fails;
+5. server received the heartbeat but service queue wait/SQLite lease update/ACK is slow.
+
+Focused existing worker transport test now asserts diagnostics/enqueue/send events appear across reconnects and confirms no token/channel URL leaks. PR #971 changed 12 existing source/test files in the current draft; latest head `22317e2864d8e8010c511181bffb26d96f4bdf32` has the full Python3.12/3.13 matrix queued. This remains a candidate only; worker logs are not present in the already failed #480/#481 outputs and require an approved deployment before a new Kaggle run can emit them.
+
+
+
+### 18.16. Dataset checkpoint owner wiring: per-run target could be ignored by source service — 2026-12-26
+
+**Finding: confirmed code-path defect; production incidence on #483 not yet directly proven.**
+
+The worker and MCP source service derive their Dataset checkpoint owner from two different configuration inputs:
+
+- The Kaggle worker's `TargetRuntime.configure_recovery()` passes `target_runtime.dataset_checkpoint` from the frozen per-run `target.json` into its recovery worker.
+- The source service's `configured_source_service()` previously adopted `target.json.dataset_checkpoint` only when the long-lived `source-service.json` already contained `source_restore.dataset_checkpoint`.
+
+This was an unsafe gate. If the static source-service config predates Dataset checkpoint wiring, but the controller has created a valid Dataset-backed target for the current run, the worker can restore from the pinned Dataset while source-owner composition leaves `SourceRestoreConfig.dataset_checkpoint=None`. `compose_source_service()` then selects the S3-backed recovery store; `TargetServiceStartup` does not instantiate `SourceDatasetCheckpoints`, so its normal periodic checkpoint saver and Dataset publication path are absent. PG import/apply activity can continue while the versioned Dataset pointer never advances.
+
+The deployed production source at `9f879963396b2f069ecbda1695d3c42351283f26` contains this conditional gate. Current `main` is 61 commits ahead of that release, and the only changed file across those commits is this incident document; the production code path inspected is therefore unchanged on current `main`.
+
+**Important confidence boundary:** the exact private `RKB_KAGGLE_SOURCE_CONFIG` bytes for live run #483 were not readable from the host tools. Thus the missing marker in the live config remains UNKNOWN. The faulty gate and the silent S3-vs-Dataset owner split are proven from code; whether #483 actually took that branch still requires a production-safe config-presence/effective-owner observation. The bounded production journal slice contained no explicit `dataset_checkpoint` lifecycle event, but that absence alone does not prove that the owner was not created.
+
+**Fix candidate:** draft PR [#973](https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/973), branch `chatgpt/fix-dataset-checkpoint-owner-wiring-20261226`, head `277a425a879e5da55088a284b4a86804c98fe3fc`.
+
+Changes:
+1. Treat the current frozen per-run `target.json` as the authority whenever it exists for the current expected runtime, independently of whether the long-lived template contains an optional Dataset marker.
+2. When that target has a Dataset checkpoint, inject its exact pin into the source restore owner and therefore activate Dataset-backed recovery/checkpoint ownership.
+3. Fail closed if a Dataset-backed target has no source-restore owner config, or if a stale Dataset pin in source-service config conflicts with a non-Dataset current target. Do not silently fall back to S3.
+4. Add a regression to `tests/test_kaggle_restore_startup.py`: remove `dataset_checkpoint` from the static source-service template while keeping a Dataset-backed per-run target, then assert the restarted service constructs both the restorer and `SourceDatasetCheckpoints.store` from that frozen pin.
+
+This does not add a scheduler, increase timeouts, change the Saved boundary, or alter the Dataset publisher/readback/promotion protocol. Existing periodic maintenance remains the scheduler.
+
+**Validation at note time:** PR #973 is open as a draft. CI run `51992647004` for exact head `277a425a879e5da55088a284b4a86804c98fe3fc` is still in progress (Python 3.12, Python 3.13, actual-metadata checks); no test pass is claimed yet. No production deployment, controller mutation, kernel stop/restart, or new Dataset publication has been performed.
+
+**Acceptance after CI:** deploy only through the established reviewed release path; verify the exact active owner/store for the newly frozen run; then observe the complete existing save chain (native PG archive receipt, control-file writes, Dataset READY with exact file listing, exact archive/control readback, recovery-store pointer promotion, terminal `dataset_checkpoint_verified`). Require the promoted pointer's `base_sequence` to exceed 66843 and require the following frozen target to carry that higher pin. Kaggle kernel `RUNNING`, successful PG apply, an upload grant, or an isolated successful notebook backup do not satisfy this application checkpoint acceptance.
+
+**Separate evidence:** the owner-reported manual notebook backup `RKB PG Checkpoints Backup 2026-12-26` is a distinct successful control experiment (four original files, source hashes and independent remote readback). It supports that Kaggle Dataset persistence works in the notebook path, but it does not prove the RKB MCP checkpoint owner ran or promoted a pointer. Dataset `rkb-pg-backup-20261226` version #4 remains reported Failed and is not conflated with the successful backup experiment.
+
+**Cross-links:** checkpoint/startup discussion remains in the existing Slack thread in `#rkb-notebook-startup` (root `1798196580.003919`); OOM/restart issue remains separate under incident `inc_5f4e10379e99c863e550f9d6`.
+
+
+### 18.17. Release-base reconciliation and current production identity — 2026-12-26 19:13 UTC
+
+This section supersedes time-sensitive branch/release statements in §18.16; the causal finding and the UNKNOWN about the private live owner config are unchanged.
+
+**Exact current source identities:**
+- Production MCP service: active, MainPID **191075**, **NRestarts=1**, Started 2026-12-26 19:03:06 UTC, WorkingDirectory /home/dev/.local/share/regional-knowledge-base/releases/d7b95b14da44498efb07268217ad591ab5388f26/source.
+- Production BGE controller: active, MainPID **1403**, **NRestarts=0**, Started 2026-12-26 18:01:29 UTC, WorkingDirectory /home/dev/.local/share/regional-knowledge-base/releases/9f879963396b2f069ecbda1695d3c42351283f26/source.
+- Kaggle kernel zigomaro/rkb-bge-m3-cpu: official CLI status RUNNING at the latest observation. This is provider state only, not checkpoint acceptance.
+- The deployed MCP SHA d7b95b14da44498efb07268217ad591ab5388f26 is an ancestor of current main 6baac843d78c26001c670147131c5e77495e1aac (main is one commit ahead, zero changed files in compare). Thus this source-owner gate is still present in deployed MCP and main.
+- The older controller SHA 9f879963396b2f069ecbda1695d3c42351283f26 is an ancestor of main by 65 commits. Current main includes other recent importer/recovery-dispatch/original-intake changes; kaggle_source_owners.py remains unchanged and still has the unsafe marker gate. This checkpoint fix changes only MCP owner composition and its regression test; it does not require updating or restarting the controller.
+
+**Fix candidate moved to the current main base:**
+- PR #973 exact head is now 4442154109dff63d6d5cdb4379b76d21c6568c46, one commit ahead of current main 6baac843d78c26001c670147131c5e77495e1aac and zero commits behind.
+- The previous CI run on the older PR head 277a425a879e5da55088a284b4a86804c98fe3fc passed Python 3.12 and 3.13, but that is not used as the release gate after main advanced.
+- New exact-head CI run 51995012816 is running Python 3.12 and 3.13. Actual-metadata and first-book launch-envelope workflows have succeeded for this head. Do not merge/deploy until the exact-head CI matrix succeeds.
+
+**Release safety / acceptance:**
+- Use the existing versioned release mechanism; do not edit the checkout's existing unrelated dirty server.py or test file and do not switch/clean the checkout.
+- Only MCP service needs the new module. Keep the active BGE controller and stable Kaggle run untouched unless a separate exact-source requirement proves otherwise.
+- Before a controlled MCP release restart, preserve a receipt for the active import/control state and verify that the existing accepted-write recovery path can resume. The new release must be pinned by exact SHA, PYTHONPATH/CWD, and process environment; health alone is not source identity.
+- After startup, read back the effective configured_source_service() owner composition for the active frozen Dataset target (without exposing private config contents): verify a Dataset-backed DatasetRecoveryStore and a live SourceDatasetCheckpoints owner, not S3 fallback.
+- Then watch an actual checkpoint cycle end-to-end: native archive receipt; three control-file upload outcomes; Dataset READY plus exact file list; exact archive/control readback; pointer promotion; terminal dataset_checkpoint_verified. Require the verified base sequence to exceed 66843 and the following frozen target to carry the promoted pin.
+- Production remains **NOT FIXED** until these runtime and persistence readbacks pass. The code merge/deployment by itself is not product acceptance.
+
+
+### 18.18. Production deployment, API reconnect recovery and replacement run — 2026-12-26 19:53 UTC
+
+This section supersedes earlier live-state snapshots. It separates code deployment, app health, worker attachment and Dataset Saved acceptance.
+
+**First production release is deployed:**
+- PR #973 merged as `9a4ad94d45c62f9970d282895247c5dc9df53db2`.
+- Exact production release materialized at `/home/dev/.local/share/regional-knowledge-base/releases/9a4ad94d45c62f9970d282895247c5dc9df53db2/source`.
+- MCP service is active on that release; latest observed PID **307857**. It was first started as PID 296377 at 19:46:06 UTC, then exited with systemd result `75/TEMPFAIL` at 19:49:51 UTC and was restarted by the existing unit at 19:50:21 UTC. The controller was not restarted (PID **1403**, NRestarts=0).
+- The deployment's consistent SQLite backup is `/home/dev/.local/state/regional-knowledge-base/backups/story-registry/pre-story-20261226T194600Z-295519.sqlite3`, 114,794,496 bytes, SHA256 `42dd13241111930170a72f42475e039b221df0c97153276a693ad4b18ae526da`, `integrity_check=ok`, `foreign_key_check=ok`. Both local and public health checks passed.
+
+**Reconnect incident after first MCP restart:**
+- Existing Kaggle run `13082a44-b70e-454b-8835-b5ddfd7b75ff` reattached to the replacement MCP at WSS generation 2, but the channel rejected a recovery-phase `SOURCE_VECTOR_REQUEST` at `kaggle_source_vectors.py:27` with `recovery owner unavailable`. The process-local `RecoveryPhaseDispatch` had not yet been rebuilt by periodic startup maintenance. This closed the channel; `TargetServiceStartup` then continued to report `restore_current_attachment_unavailable` while the channel was absent.
+- The unchanged controller subsequently provisioned a replacement Kaggle kernel version **485**. Run `32010d9c-f2d6-4bfd-a715-bebda34aa430` attached to MCP PID 307857 at WSS generation 1, and its existing recovery owner successfully queued/issued the restore `prepare` phase: job `8ac061b5-9a72-42bc-aabb-7d60472a96a6`, 8,666,624,000-byte archive ticket, dispatch 19:52:33 UTC. Heartbeat ACKs at 19:52:47 and 19:53:07 UTC show the channel remained connected. The run was still `starting`, `ready_at=null`, and the prepare job was still claimed at the last queue readback. The Dataset pointer remained version 1188/base sequence 66843; accepted sequence remained 70039.
+
+**Reconnect hardening candidate (not yet in production):**
+- PR #976 head `3bff84a32242e15e59f4764d4b1d5213e54cbe34` adds a bounded 10-second wait for the existing `RecoveryPhaseDispatch` owner to be reconstructed before a recovery-phase vector request fails. It mirrors the already existing bounded owner wait on the channel's retained-result path; no scheduler, second queue, or retry owner is introduced.
+- Exact-release focused regression `test_restore_apply_waits_for_recovery_owner_after_api_restart` passed (pytest exit code 0). Exact-head full CI on Python 3.12 and 3.13 was still running at this timestamp.
+- Do not roll out this second MCP restart while the replacement run's 8.67 GB `prepare` job is actively claimed. First establish the restore/READY boundary; then deploy the tested reconnect hardening at a controlled boundary if still needed.
+
+**Acceptance remains open:**
+- The deployed SHA and HTTP health do not constitute Dataset acceptance.
+- Require the replacement run to remain attached, complete the native prepare/restore and reach verified READY; then require a fresh Dataset work-cycle checkpoint intent to progress through archive and control uploads, provider READY, exact file/readback, pointer promotion, and terminal `dataset_checkpoint_verified`.
+- Final saved base sequence must exceed 66843, and the next frozen target must carry the promoted pin. Until those readbacks exist, production product state is **NOT YET ACCEPTED**.
+
+
+### 18.19. Second MCP release and live suffix replay — 2026-12-26 20:11 UTC
+
+This section supersedes the deployment and candidate status in §18.18.
+
+**PR #976 is now merged and deployed:**
+- PR #976 exact head `3bff84a32242e15e59f4764d4b1d5213e54cbe34`; squash merge `3441feba821c7fcc050d36981e1ada22ff670c1c`.
+- Exact-head CI run `51999910334`: Python 3.12 **success**, Python 3.13 **success**; first-book launch-envelope and actual-metadata checks **success**. The focused reconnect regression passed on the materialized release; the complete `tests/test_kaggle_source_vectors.py` file passed **7/7**.
+- Production MCP now runs PID **355826**, NRestarts=0, CWD and PYTHONPATH pinned to `/home/dev/.local/share/regional-knowledge-base/releases/3441feba821c7fcc050d36981e1ada22ff670c1c/source`. Local and public health passed.
+- Second SQLite backup: `/home/dev/.local/state/regional-knowledge-base/backups/story-registry/pre-story-20261226T200532Z-355411.sqlite3`, **114,794,496 bytes**, `integrity_check=ok`, `foreign_key_check=ok`.
+- BGE controller remains PID **1403**, NRestarts=0, unchanged. No controller restart or direct Kaggle kernel restart was performed.
+
+**Reconnect observation (do not overstate the scope of PR #976):**
+- The replacement Kaggle kernel remains run `32010d9c-f2d6-4bfd-a715-bebda34aa430`, provider version **485**. After the second MCP rollout it reattached at generation 2, restored the same durable `prepare` job ID `8ac061b5-9a72-42bc-aabb-7d60472a96a6`, then the channel logged `bge_recovery_owner_wait` and rejected generation 2 with `invalid_frame / TimeoutError` at `timeouts.py:114` about 14 seconds later.
+- That event is distinct from the original immediate `recovery owner unavailable` failure in `SourceVectorCompute`. PR #976 adds the bounded wait specifically on the recovery-vector path; it does not change the separate channel-side bounded wait for a retained `RECOVERY_PHASE_RESULT`. Do not claim the entire reconnect path is fixed based on the merge alone.
+- The same run automatically reattached at generation **3**. At the latest readback it remained `channel_active=1`, heartbeat current, `status=starting`, `ready_at=null`; the generation-3 journal sample shows successive `RECOVERY_PHASE_RESULT` receipts and `RESULT_ACK accepted`, with no new channel rejection/close in that sample.
+- Native restore is making durable progress. Latest read-only queue summary: `prepare=done`; **431** unique `apply` phase jobs, **430 done / 1 claimed**, sequence range **66844–67274**, with no command decode errors. Routes: 267 `source.batch.v1`, 7 `source.catalog.v1`, 157 `source.stage.v1`. The control spool accepted boundary is still **70039**, so replay has not yet reached the end of the frozen suffix.
+
+**Dataset Saved is still not accepted:**
+- Dataset pointer remains version **1188**, base sequence **66843**.
+- The exact checkpoint operation for the current accepted prefix remains `pending`, with `package_json=NULL` and no provider version. No new archive/control upload, Dataset READY/readback, pointer promotion or `dataset_checkpoint_verified` receipt is recorded yet.
+- Accepted operations still include an APPLIED/NOT_SENT suffix through sequence **70039**; the next Dataset Saved must cover this suffix and settle the corresponding outcomes.
+- The next gate is to finish the existing replay to the frozen accepted boundary, observe `ready_at` and open target routing, then confirm a fresh checkpoint intent proceeds through native archive, three control uploads, provider READY, exact readback and pointer promotion. The following frozen target must carry that promoted pin.
+
+Production code for both PRs is deployed, and the same Kaggle run is now progressing through replay on generation 3. Product acceptance remains **NOT YET ACCEPTED** until restore reaches READY and a Dataset checkpoint with base sequence greater than 66843 is verified.
+
+
+### 18.20. Retained-result wait hardening merged; third deployment deliberately held — 2026-12-26 20:33 UTC
+
+**PR #978 is merged, but is not yet in production:**
+- PR #978 exact tested head `d3f393dfd1ae32d183927fd2b837abacc0fb1037`; squash merge/current main `ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041`.
+- Exact-head CI run `52002571250`: Python 3.12 **success**, Python 3.13 **success**, actual-metadata **success**, first-book launch-envelope **success**.
+- Exact-release focused test `test_actual_asgi_runs_maintenance_before_ready_and_persists_receipt[True]` passed with a **10.2-second** deferred-owner reconstruction delay. This crosses the former 10-second WSS receiver limit and passes with the new 30-second bounded wait.
+- Production release preflight for `ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041` passed and materialized at `/home/dev/.local/share/regional-knowledge-base/releases/ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041/source`. Only `regional-knowledge-base.service` is planned for restart.
+- Do **not** apply this release while run `32010d9c-f2d6-4bfd-a715-bebda34aa430` is actively replaying. A third API restart would deliberately interrupt its current generation; hold the preflighted candidate for the next safe restore/READY boundary.
+
+**Current production remains PR #976 release:**
+- MCP PID **355826**, NRestarts=0, CWD release `3441feba821c7fcc050d36981e1ada22ff670c1c`.
+- Controller PID **1403**, NRestarts=0, unchanged. Kaggle kernel version **485** and run `32010d9c-f2d6-4bfd-a715-bebda34aa430` are unchanged.
+- Generation **3** remains attached and active. A fresh 15-minute journal sample contained 57 recovery/ACK events and **zero** new channel rejects, failures, closes or `restore_current_attachment_unavailable` warnings.
+
+**Native replay progress (read-only SQLite, 20:32:44 UTC):**
+- The `prepare` phase is `done`.
+- **1,096** unique `apply` phase jobs cover sequence **66844–67939**; **1,095 done / 1 claimed**, zero command decode errors. Routes: 695 `source.batch.v1`, 12 `source.catalog.v1`, 2 `source.finish.v1`, 387 `source.stage.v1`.
+- Frozen accepted boundary remains **70039**, so **2,100** sequence values remain beyond the latest replayed sequence.
+- Run still `status=starting`, `ready_at=null`; target routing has not been accepted as READY.
+- Dataset pointer remains version **1188 / base 66843**. The current checkpoint intent remains `pending`, `package_json=NULL`, no publication version.
+
+Both reconnect waits now have separately tested code fixes merged, but only the first two are deployed. Generation 3 has remained stable and is replaying durable work. Do not equate that with product acceptance: require replay through 70039, verified READY, then a newly published/read-back/promoted Dataset checkpoint with base sequence greater than 66843 and the promoted pin in the next frozen target.
+
+
+### 18.21. Later restore queue readback — 2026-12-26 20:34 UTC
+
+This is a later append-only queue snapshot; it supersedes the numeric replay count in §18.20 but does not change the acceptance criteria.
+
+- Same current run `32010d9c-f2d6-4bfd-a715-bebda34aa430`, provider version **485**, generation **3**, `channel_active=1`, heartbeat current.
+- `prepare=done`. Recovery `apply` queue: **1,185 unique jobs**, **1,184 done / 1 claimed**, sequence range **66844–68028**, zero decode errors. Routes: 750 `source.batch.v1`, 15 `source.catalog.v1`, 2 `source.finish.v1`, 418 `source.stage.v1`.
+- Accepted boundary remains **70039**; the replay has not yet reached it. Run remains `starting`, `ready_at=null`.
+- Dataset pointer remains version **1188 / base 66843**. Current checkpoint intent still has `state=pending`, `package_json=NULL`, no version.
+- PR #978 (`ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041`) is merged and exact-head CI is green on Python 3.12 and 3.13, but its release is only materialized/preflighted; it is not deployed. Keep the current generation alive and defer that third restart until a safe boundary.
+
+
+### 18.22. Generation-3 replay progress — 2026-12-26 21:01 UTC
+
+This is a later append-only queue snapshot; it supersedes the replay counters in §18.21.
+
+- Current run remains `32010d9c-f2d6-4bfd-a715-bebda34aa430`, provider kernel version **485**, WSS generation **3**, `channel_active=1`, heartbeat and claimed-job lease fresh.
+- `prepare=done`. Recovery `apply` queue: **2,150 unique jobs**, **2,149 done / 1 claimed**, sequence range **66844–68993**, zero decode errors. Routes: 1,355 `source.batch.v1`, 32 `source.catalog.v1`, 3 `source.finish.v1`, 760 `source.stage.v1`.
+- Frozen accepted boundary remains **70039**, so at least 1,046 sequence positions remain after the latest applied sequence.
+- Run still `status=starting`, `ready_at=null`; target routing is not yet READY.
+- Dataset pointer remains version **1188 / base 66843**. The latest Dataset checkpoint intent is still `pending`, with no publication package or provider version.
+- Latest 10-minute MCP journal sample: 56 retained recovery/ACK events, **zero** `bge_channel_rejected`, `bge_channel_failed`, `bge_channel_closed`, `TimeoutError` or `restore_current_attachment_unavailable` events.
+- PR #978 (`ec8bb825211a0d644b8a4ee90bbbc2ce7b1ec041`) remains merged and full CI green; its versioned production release is materialized/preflighted but intentionally not deployed while generation 3 is replaying.
+
+Production contains the first two reconnect fixes (#973 and #976). Product acceptance remains open: require replay through 70039, verified READY, and a new Dataset checkpoint promotion beyond base 66843; only then should the next frozen target carry the promoted pin.
+
+
+### 18.23. Checkpoint journal publication memory bound — 2026-12-26 23:35 UTC
+
+This append records the current repair candidate. It does **not** close the Dataset checkpoint incident.
+
+**Failure boundary carried forward from the last checkpoint readback (not re-observed as a new receipt in this section):**
+- Native PostgreSQL physical snapshot had completed and produced an **8,899,655,680-byte** archive receipt with `applied_sequence=70039`; the recorded PostgreSQL/runtime versions matched the expected target versions.
+- The corresponding `rkb_dataset_seed` row remained `state=pending`, `package_json=NULL`; the Dataset recovery pointer remained **v1188 / base_sequence=66843**. There was no `dataset_checkpoint_verified` receipt, no new Dataset version, and no pointer promotion.
+- The successful manually-triggered backup Dataset experiment is a separate control case. It does not prove that the RKB MCP owner completed the same publication lifecycle.
+
+**Source-level checkpoint-path finding:**
+- In the previous `SourceDatasetSeed._journal_control()`, the publisher first accumulated all S3 object keys in a Python list, then all records including base64 copies of each object's data, then produced a final canonical JSON byte string. Those representations coexisted in MCP memory.
+- `capture_once()` calls this method after the physical PG capture receipt is returned and before uploading `journal-control.json`, before writing `package_json`, and before Dataset finalization. Thus the allocation-heavy serializer is on the exact code path between the completed PG archive and the missing publication intent.
+- The observed production MCP OOM-kills are real and recurring: systemd recorded OOM-kills on 2026-12-26 at **22:55:10 UTC** and **23:11:08 UTC**, with recorded process peaks around **1.6 GiB RAM** plus swap. At **23:30:09 UTC**, the production MCP service was in `auto-restart`, `NRestarts=22`, on release `3441feba821c7fcc050d36981e1ada22ff670c1c`; its immediately preceding process had been SIGKILLed at 23:29:47 UTC.
+- These facts make the in-memory journal serializer a strong, directly located checkpoint-path memory-amplification candidate. They do **not** yet prove that this exact method caused any one recorded OOM kill; other unbounded MCP import/read state remains tracked separately in OOM incident `inc_5f4e10379e99c863e550f9d6`. Do not merge the two RCAs.
+
+**Repair candidate — PR #979:**
+- PR: https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/979
+- Branch: `chatgpt/fix-dataset-checkpoint-oom-20261227`
+- Exact head: `6a1d4fdafaf527ec46a13b1146ebef11e866cb9a`
+- `journal-control.json` is now constructed incrementally in a private disk-backed spool. Memory held by the serializer is bounded to one object/record plus a 1 MiB spool threshold; byte count and SHA-256 are calculated as chunks are written.
+- S3-compatible listing order is **not assumed**. A disk-backed SQLite index preserves the old canonical `sorted(keys)` ordering across and within pages; object data is read and serialized in that order. This avoids relying on AWS-specific ordering semantics from the configured generic S3-compatible endpoint.
+- The existing signed control-file upload now streams the prepared spool in 1 MiB chunks. Its precomputed size/SHA must match the upload grant. The spool is closed in a `finally` block around the complete control-upload sequence, before `package_json` is persisted.
+- The existing bytes compatibility path remains; hashing it is kept off the asyncio event loop. No new scheduler, queue, service, timeout, controller state, or recovery protocol has been added.
+- The regression tests feed reverse-ordered S3 keys, exercise pagination beyond 10,000 objects, and compare the resulting journal bytes to the old canonical `encode()` format.
+
+**Local verification on the exact candidate worktree:**
+- `test_kaggle_dataset_seed.py`, `test_kaggle_dataset_checkpoint.py`, `test_kaggle_dataset_publisher.py`, `test_kaggle_dataset_tickets.py`, `test_dataset_recovery_store.py`: **91 passed**.
+- `test_recovery_s3.py`, `test_kaggle_source_owners.py`, `test_kaggle_snapshot_startup.py`: **47 passed**.
+- `test_kaggle_snapshot_io.py`, `test_pg_snapshot_recovery.py`, `test_kaggle_restore_startup.py`: **57 passed**.
+- A separate local `test_kaggle_target_runtime.py` subset had three failures because this host's isolated Python 3.14 environment lacks `psycopg` and `PyMuPDF`; the failure traces are missing dependency imports, not assertions in the changed checkpoint code. This is recorded as an environment limitation, not a pass.
+- Exact-head GitHub Actions for PR #979 were still pending at the last read: CI run **52025325782** (Python 3.12 and 3.13 jobs queued) and the companion actual-metadata / launch-envelope checks were in progress. No merge or deployment is claimed.
+
+**Production state and safety:**
+- This candidate has **not** been merged or deployed. Production MCP still reports release `3441feba821c7fcc050d36981e1ada22ff670c1c`; the active service restart loop remains a separate operational risk. BGE controller was not restarted by this work.
+- No Kaggle kernel was stopped, cancelled, pushed, or restarted by this repair attempt. Keep the existing run and its durable replay state; do not cancel it to deploy this MCP-only change.
+- Last known Dataset pointer remains v1188 / base sequence 66843. A newer pointer/readback has not been demonstrated by this section.
+
+**Next discriminating steps:**
+1. Require exact-head PR #979 CI success on Python 3.12 and 3.13; resolve only failures attributable to this patch, not unrelated missing dependencies in the local Python 3.14 environment.
+2. Run the existing versioned MCP release preflight and deploy only the MCP service at a safe existing lifecycle boundary. Verify exact release SHA, PID/CWD/PYTHONPATH, owner composition, and that the current Kaggle WSS generation reattaches without restarting the notebook/controller.
+3. Observe one full checkpoint attempt on the same live target. Require all three control uploads, `package_json` persisted, Dataset READY, exact archive/control file listing and remote byte/SHA readback, pointer promotion above base_sequence 66843, and terminal `dataset_checkpoint_verified`. Require the next frozen target to carry the promoted pin.
+
+Until those readbacks exist, production checkpoint status remains **NOT FIXED / NOT ACCEPTED**.
+
+
+### 18.24. Async SQLite index refinement and exact-head CI restart — 2026-12-26 23:36 UTC
+
+This append supersedes only the candidate commit/test/CI status in §18.23. It does not change production acceptance status or claim a root cause for any individual OOM kill.
+
+- A final code review found that SQLite key-index insert/commit/fetch operations in the disk-backed journal serializer were still synchronous on the asyncio event loop. They are now executed via `asyncio.to_thread`; operations remain serialized and awaited sequentially.
+- Final branch head: `f4bce0005dc4abad62503ac645a4fc04a469bec8` (second PR commit after `6a1d4fd...`); PR #979 remains open, draft and mergeable. Scope remains three files.
+- Re-ran the 5 checkpoint/publisher/recovery-store modules on the latest source: **91 passed**.
+- Re-ran six recovery-S3/source-owner/snapshot-startup/snapshot-I/O/PG-recovery/restore-startup modules on the latest source: **pytest exit 0**.
+- Exact-head GitHub Actions for `f4bce000...`: Python 3.12 and 3.13 tests in progress; actual-metadata succeeded. The launch-envelope workflow is also running. Prior SHA checks are not valid for this head.
+- Latest host observation in this continuation: MCP active/running at PID **788468**, `NRestarts=23`, still on old release `3441feba821c7fcc050d36981e1ada22ff670c1c`. Same Kaggle run `32010d9c-f2d6-4bfd-a715-bebda34aa430` was exchanging accepted recovery receipts on WSS generation **26**. BGE controller remained active PID **1403**, `NRestarts=0`. These are service/runtime observations, not checkpoint acceptance.
+- No production release, Kaggle kernel push/cancel/restart, Dataset publication or pointer mutation was performed in this continuation.
+
+Production remains **NOT FIXED / NOT ACCEPTED**. Keep the existing worker run alive. Require exact-head CI, then existing versioned MCP-only rollout, followed by Dataset READY, exact remote archive/control readback, pointer promotion above base_sequence 66843, terminal `dataset_checkpoint_verified`, and the next target carrying the promoted pin.
+
+
+### 18.25. Verify actual streamed control-file bytes — 2026-12-26 23:42 UTC
+
+This append supersedes only the repair candidate SHA and local test status in §§18.23–18.24.
+
+- Final candidate head is now `648e0cc4e32b6cb20606b6a13aa144fad338c9e3` (third commit in PR #979).
+- Review added a second integrity check on the disk-backed path: `_put_control()` now re-computes size and SHA-256 from the actual spool chunks as they are consumed by the HTTP upload generator. It rejects a truncated, extended, or altered spool even when the prepared-file metadata still matches the signed grant. This preserves the prior exact-byte validation without reading the full journal into RAM.
+- A regression test deliberately changes the spool bytes after metadata creation; the streaming upload generator rejects the mismatch and closes the connection.
+- Re-ran core checkpoint/publisher/recovery-store modules on this head: **91 passed**.
+- Re-ran six recovery-S3/source-owner/snapshot-startup/snapshot-I/O/PG-recovery/restore-startup modules on this head: **pytest exit 0**.
+- GitHub CI has restarted on exact head `648e0cc4...`: Python 3.12 and 3.13 tests are in progress; actual-metadata and first-book launch-envelope succeeded. No checks from older PR heads count toward this head.
+- PR #979 remains open, draft, unmerged; PR #970 remains the documentation handoff. No production deploy occurred; the live service is still on the previous MCP release.
+- No Kaggle kernel was stopped, cancelled, pushed, or restarted. The last host observation still showed the existing restore run accepting recovery receipts, and the controller was active. No new Dataset version, remote readback, pointer promotion or `dataset_checkpoint_verified` has been observed.
+
+Production checkpoint remains **NOT FIXED / NOT ACCEPTED** until the full post-deploy Dataset publication/readback/pointer/pin gates are satisfied.
+
+
+### 18.26. Periodic WorkCycle still bypasses the merged streaming seed fix — 2026-12-27 00:09 UTC
+
+This append records a newly confirmed source-level bypass and a local regression fix candidate. It supersedes the PR #979 status in §18.25, but it does not mark the production Dataset checkpoint accepted.
+
+**PR #979 merge and the remaining production path:**
+- PR #979 was merged into main on 2026-12-26; merge commit **`b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`**. Its exact source head remains **`648e0cc4e32b6cb20606b6a13aa144fad338c9e3`**. The previously reported Python 3.12 and 3.13 CI checks on that exact PR head succeeded.
+- PR #979 improved the base `SourceDatasetSeed._journal_control()` path. A separate production path remained: `SourceDatasetCheckpoints → _WorkCycleCapture`. `_WorkCycleCapture._journal_control()` overrides the base method and still called `DatasetRecoveryStore.export_control()` directly.
+- The pre-fix `DatasetRecoveryStore.export_control()` built the entire canonical `rkb.dataset-journal.v1` document in `BytesIO`, including base64 copies of each row, and then returned the final full `bytes` value. Consequently, the periodic work-cycle publisher did not inherit the bounded disk-spool implementation merged in PR #979.
+- This is a **confirmed source-level bypass** of the merged fix. It is strongly aligned with the observed PG-snapshot-complete / Dataset-seed-pending boundary, but this section does not claim that it is the sole cause of a particular process kill or that a live request was observed entering this exact method.
+
+**New local repair candidate (not yet committed or deployed at this observation):**
+- Worktree branch: `chatgpt/fix-dataset-checkpoint-oom-20261227`, base/head before this additional change: `648e0cc4e32b6cb20606b6a13aa144fad338c9e3`.
+- `DatasetRecoveryStore.prepare_control()` now writes the same canonical ordered JSON stream into a private `SpooledTemporaryFile`, fetching one SQLite row at a time and calculating exact byte count and SHA-256 incrementally. The existing `export_control()` bytes API remains for compatibility.
+- `_WorkCycleCapture._journal_control()` now selects `prepare_control()`, so the periodic production path returns the existing `PreparedControlFile` abstraction. The inherited `capture_once()` cleanup closes that prepared file after the existing upload lifecycle; no new queue, scheduler, service, timeout or protocol was added.
+- The new regression creates a recovery journal larger than 8 MiB and asserts disk rollover, byte-for-byte equality with the old canonical JSON encoding, exact SHA-256/size, and peak Python allocations below 4 MiB. The existing work-cycle upload fixtures now consume `PreparedControlFile.chunks()` as the real upload path does.
+- Local focused verification on the source worktree passed with pytest exit code 0 for `tests/test_kaggle_dataset_checkpoint.py`, `tests/test_dataset_recovery_store.py`, `tests/test_checkpoint_memory.py`, and `tests/test_kaggle_dataset_seed.py`. This was the host Python 3.14 environment. Full exact-head Python 3.12/3.13 CI has not yet been run for this additional change.
+
+**Fresh read-only production observations (2026-12-27 00:08–00:09 UTC):**
+- The existing Kaggle run remains `32010d9c-f2d6-4bfd-a715-bebda34aa430`. Its recovery `snapshot_status` job `81cb2b9c-9cbe-4806-8b22-298d1c4a399c` is terminal `done` with `status=complete`, `applied_sequence=70039`, and the same `database_generation=rkb-v4-587309a3-a972-4084-89c3-f0f7ef54fe50`. The corresponding capture job `bbe74575-5ed2-4806-9f03-d765a34874d0` is terminal at the job layer but its returned value is still `status=pending`.
+- Read-only `queue.sqlite` reconciliation shows `rkb_control_spool_meta.sequence=70040`, `accepted_sequence=70039`; the three most recent `dataset-checkpoint:…` seed intents still have `state=pending`. This confirms the current saved boundary has not advanced from the pending seed state; this probe did not reread `package_json` contents or the provider's current latest pointer.
+- Latest previously verified pointer in §18.25 remains **v1188 / base_sequence=66843**; a newer Dataset READY/readback/promotion receipt was not present in the new read-only evidence.
+- At **00:09:02 UTC**, the MCP user service was `activating / auto-restart`, `MainPID=0`, `NRestarts=2`. Its latest configured CWD and `PYTHONPATH` point to the merged main release `b2fad8dc…`; the previous process started at 00:04:57 UTC and systemd reported `code=killed, status=9/KILL` at 00:08:44 UTC. The service had not returned to a stable running state at the probe.
+- The BGE controller remained active, PID **1403**, `NRestarts=0`, on release `9f879963…`. The MCP journal through 00:08:21 UTC shows continued `SOURCE_READ` traffic for the same run on WSS generation **38**; cumulative read telemetry at that point reported **11,615 emitted / 86 dropped / 0 failed**.
+- Host memory at 00:09:08 UTC showed approximately **817 MB MemAvailable** and **464 MB SwapFree**. The MCP process exit is an exact SIGKILL observation, but no kernel/cgroup OOM-kill receipt was available in this read plane. Do not label this specific kill an OOM as proven. Keep the broader MCP memory-retention investigation separate (incident `inc_5f4e10379e99c863e550f9d6`).
+
+**Unknowns / current acceptance:**
+- It remains UNKNOWN whether the live capture request reached `_WorkCycleCapture._journal_control()` before the MCP process was killed; no per-call receipt for that method was present in the observed journal.
+- Exact current `package_json` value, latest provider Dataset version/file inventory, exact archive/control readback hashes, recovery pointer promotion, and `dataset_checkpoint_verified` remain unobserved in this readback.
+- The local repair candidate is **not yet committed, PR-reviewed, CI-verified on Python 3.12/3.13, merged, or deployed**. The MCP service is currently unstable on the merged PR #979 release, so a further rollout must wait for a stable and safe lifecycle boundary; do not restart/cancel the existing Kaggle notebook as a shortcut.
+
+**Next gates (unchanged Saved contract):**
+1. Commit and open a separate PR for the periodic `_WorkCycleCapture → prepare_control()` fix; run exact-head CI on Python 3.12 and 3.13 and review the complete diff.
+2. Reconcile and stabilize the current MCP service / active run without deleting pending seed intent or interrupting the existing Kaggle writer.
+3. At an approved existing lifecycle boundary, use the normal versioned MCP release preflight/deploy and verify exact serving release SHA, PID/CWD/PYTHONPATH, owner composition and WSS reconnect.
+4. Observe the same live target complete archive upload, all three control uploads, `package_json` persistence, provider Dataset READY, exact remote file listing and byte/SHA readback, pointer promotion above base_sequence 66843, and terminal `dataset_checkpoint_verified`.
+5. Verify the following frozen target actually carries the newly promoted Dataset pin.
+
+Until those readbacks exist, production checkpoint status remains **NOT FIXED / NOT ACCEPTED**.
+
+
+### 18.27. WorkCycle bypass repair is now a separate PR — 2026-12-27 00:20 UTC
+
+- The source fix described in §18.26 is now committed in draft PR [#980](https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/980), branch `chatgpt/fix-workcycle-dataset-checkpoint-20261227`, exact head **`e523b14c9a826a81ea3f91c0a114eb95801ccb3e`**.
+- The branch is based directly on current main **`b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`**. GitHub compare reports three commits ahead, zero behind, and exactly three changed files: `dataset_recovery_store.py`, `kaggle_dataset_checkpoint.py`, and `test_kaggle_dataset_checkpoint.py`. The branch therefore does not re-submit the already merged PR #979 changes.
+- Local focused verification remains pytest exit 0 for the four modules listed in §18.26. Exact-head GitHub Actions were started for commit `e523b14c...`: CI run **52030571335** has Python 3.12 job **160875783880** and Python 3.13 job **160875783550**; launch-envelope / actual-metadata run **52030571371** job **160875783138**. At the latest check all three jobs were **in_progress**; there is no green CI result yet.
+- PR #980 remains draft and unmerged. No production deployment or Kaggle kernel mutation has been made by this repair.
+- Last production service observation remains the one in §18.26: MCP was in `auto-restart` with `MainPID=0`, `NRestarts=2`, last process `status=9/KILL`; BGE controller was active. Cause of that SIGKILL is still not established by a kernel/cgroup OOM receipt.
+- Next action: wait for terminal exact-head CI, resolve any test regression, review the three-file diff, and only then proceed to the existing safe rollout procedure after the live MCP/Kaggle boundary is stable. Keep the saved Dataset acceptance gates unchanged.
+
+
+### 18.28. PR #980 is canonical; duplicate candidate closed — 2026-12-27 00:23 UTC
+
+This append records delivery bookkeeping after §18.27. It does not change production acceptance.
+
+- The periodic WorkCycle fix is tracked by **PR #980**, branch `chatgpt/fix-workcycle-dataset-checkpoint-20261227`, exact head `e523b14c9a826a81ea3f91c0a114eb95801ccb3e`, base `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`.
+- A second branch/PR #981 was created during parallel continuation with the same three-file functional fix plus an additional spool log marker. The diff was equivalent in the core behaviour; to avoid competing implementations and duplicate CI, **PR #981 was closed as duplicate**. PR #980 remains the sole candidate.
+- Exact-head CI for PR #980: run **52030571335**. Python 3.12 job **160875783880** and Python 3.13 job **160875783550** are still `in_progress`; `actual-metadata` run **52030571371** is `success`; `rkb-first-book-launch-envelope` is `success`. No full-matrix pass is claimed yet.
+- Production release remains the merged PR #979 SHA `b2fad8dc0ae90043463631a7a281c2c9ddb9a73e`, which still has the periodic `_WorkCycleCapture → export_control() → BytesIO` bypass. No deploy of the WorkCycle fix has occurred.
+- The DevCoveer tunnel client stopped polling and then reported not seen for 300 seconds. This prevents a fresh production host/service probe and any safe versioned MCP rollout from this continuation. It is an operations connectivity blocker, not evidence that the Kaggle notebook stopped or that a deployment succeeded.
+- Keep the existing Kaggle worker and controller untouched. Do not retry a host action without first restoring the tunnel and reconciling operation state.
+
+**Next gates:** exact-head Python 3.12/3.13 CI success on PR #980 → merge → restore and verify DevCoveer host/tunnel operations → versioned MCP-only preflight/deploy and exact PID/CWD/PYTHONPATH/release-marker readback → same Kaggle run WSS reconnect → observe `dataset_recovery_control_spooled` → all three control uploads and `package_json` → Dataset READY and exact archive/control file/hash readback → pointer promotion above base_sequence 66843 → `dataset_checkpoint_verified` → next frozen target carries the promoted pin.
+
+Until those readbacks exist, production checkpoint remains **NOT FIXED / NOT ACCEPTED**.
+
+
+### 18.29. Architecture review: Dataset upload path and recovery-journal necessity — 2026-12-27 morning
+
+This review was prompted by the owner questioning whether the monolithic `journal-control.json` needs to be streamed at all, whether it can be attached directly through the Kaggle Dataset API, or whether the journal should live in a separate Dataset. No production architecture or data contract was changed by this review.
+
+**Exact current CI status for the narrow WorkCycle repair:**
+- PR #980 exact head remains `e523b14c9a826a81ea3f91c0a114eb95801ccb3e`.
+- GitHub Actions run **52030571335** completed **success**: Python 3.12 job **160875783880** and Python 3.13 job **160875783550** both terminal success.
+- Launch-envelope / actual-metadata run **52030571371** also completed **success**.
+- PR #980 remains draft/unmerged/undeployed. Green CI proves this exact source head passed the configured CI; it does not prove production Dataset publication or a new saved checkpoint.
+
+**What actually moves, and where:**
+1. The large PG physical archive is produced by the Kaggle worker. The existing `DatasetSnapshotTicketIssuer.issue_upload()` obtains a signed Kaggle blob upload grant. `NativeSnapshotTransfer.upload()` streams the local PG archive from the notebook directly to its signed provider-storage URL in 1 MiB chunks, checking exact local size/SHA and the provider response receipt. It is not routed through MCP RAM and is not streamed back into the notebook.
+2. `journal-control.json` is constructed on the RKB MCP/controller side from the private local SQLite-backed `DatasetRecoveryStore`. The control-file grant is reserved via the Kaggle SDK, then `_put_control()` streams the prepared file directly to its signed Kaggle/GCS storage URL. The journal file is not sent to the notebook as an upload input.
+3. `KaggleDatasetPublisher.finalize()` then calls the official Kaggle `create_dataset_version` endpoint with the pre-uploaded blob tokens and descriptions. The PG archive, base manifest, source control and journal control are attached to one immutable Dataset version, which keeps the PG base and its recovery state atomically bound.
+
+**Why the journal file exists — it is not disposable upload metadata:**
+- On a fresh control host, `DatasetRecoveryStore.__init__()` reads the exact pinned `checkpoint.journal` file from the published Dataset version with `publisher.read_control()`.
+- `DatasetRecoveryStore._import()` validates the journal codec, manifest/control bindings, object keys, per-object size and tokens, then reconstructs `rkb_dataset_recovery_objects` in the new host's private SQLite queue.
+- This is how the RKB recovery/control state is reconstructed after loss/replacement of the local control disk. Removing the journal artifact without replacing that durability source would lose operation/outcome/control state on a new host.
+- The current operational contract says Kaggle Dataset is the primary versioned PG/recovery baseline and Yandex is the independent weekly backup; the historical S3 snapshot/recovery path is a legacy adapter, not permission to silently move the primary recovery journal back to online S3. Weekly Yandex is not an adequate replacement for the current Dataset checkpoint boundary.
+
+**Why the obvious “just add the file through the API” shortcut is not a free bypass:**
+- Kaggle's current API exposes `create_dataset_version` with file `content` bytes, while the supported CLI version command takes a local folder containing the updated files and metadata. References: [Kaggle API Dataset methods](https://www.kaggle.com/docs/mcp) and [official Kaggle CLI Dataset commands](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets.md).
+- RKB already uses the direct official SDK `create_dataset_version` path. It first uploads large bytes to Kaggle's signed blob URL and then attaches the returned opaque tokens. Using inline content bytes would still transfer the same bytes to Kaggle and may materialize them in the MCP/API request; it does not eliminate the data movement. Using the CLI would require the files to exist in a local upload directory and must not cause the 8.9 GB PG archive to be downloaded from the notebook to MCP merely to re-upload it.
+- A separate Dataset is possible, but it would split one currently atomic recovery checkpoint into two provider resources. A safe design would need a composite pin `(pg_dataset_ref, pg_version, journal_dataset_ref, journal_version, journal_manifest_sha)`; publish and read back the journal version first, publish the PG version referencing that exact journal version second, and only promote the composite pointer after both are READY and exact-readback verified. Crashes can leave orphan journal versions (safe but requiring retention), and mismatched pins must never be treated as Saved. A separate Dataset does not by itself reduce bytes or memory; it only helps if journal and PG checkpoint lifecycles are deliberately decoupled.
+- Therefore, the preferred immediate consistency model remains **one Dataset version per saved checkpoint**, unless measured size/cadence demonstrates a compelling reason to split it.
+
+**A further memory issue found beyond PR #980:**
+- `KaggleDatasetPublisher.read_control()` downloads a complete control file into `BytesIO` and returns `getvalue()`.
+- Fresh-host `DatasetRecoveryStore.__init__()` then holds the complete journal bytes and `_import()` uses `json.loads()` and builds an in-memory object dictionary before inserting into SQLite.
+- The promotion path also calls `read_control(checkpoint.journal)` for the whole file and parses/inspects its contents before advancing the local recovery pointer.
+- Consequently, PR #980 fixes the periodic writer's bypass of the original streaming serializer, but it does not yet establish a bounded-memory guarantee for the complete lifecycle `build → upload → Dataset version → readback → import/promote`. It must remain a narrow fix candidate, not be labelled full production repair.
+
+**Recommended architecture direction for the next implementation:**
+1. Keep one atomic Dataset version binding the PG archive, base manifest, source control and recovery state.
+2. Replace the monolithic JSON recovery export with a streamable, disk-backed recovery artifact: first candidate is a minimal standalone SQLite snapshot (or bounded framed/chunked records) containing only the exact recovery objects/tokens needed for the pinned checkpoint. Do not copy the whole live RKB control DB.
+3. Build that artifact row-by-row from the existing SQLite queue; stream upload to the existing signed Kaggle blob URL; read it back to a private temp file with incremental size/SHA verification; validate schema/integrity; import into the destination SQLite queue with bounded batches/transactions. Promotion must compare exact rows/tokens/coverage without `BytesIO`, `json.loads(whole_file)`, or building a second full in-memory dictionary.
+4. Keep the existing immutable checkpoint identity, exact PG sequence/generation binding, writer fencing, publication intent, remote readback and pointer promotion. A format change must be versioned and backward-compatible with existing `rkb.dataset-journal.v1` checkpoints.
+5. Consider immutable delta/segment files or a separate journal Dataset only after measuring real journal bytes, row count, growth rate, upload/readback time and peak RSS. Any delta chain must have a bounded compaction/recovery path and exact pinned predecessor chain; any separate Dataset needs the composite two-resource promotion described above.
+
+**What is still UNKNOWN / not measured:**
+- The current live journal-control file's actual size, object count and per-object size distribution were not obtained in this review. A direct Kaggle `datasets.get` call was denied by the connected Kaggle app (`datasets.get` permission); the DevCoveer host tunnel also remained unavailable from the preceding window. Do not invent a current file size or claim the local queue is measured.
+- We have not run a real Kaggle proof that file-only Dataset version updates preserve untouched files across versions; do not rely on that assumption for a delta-file design until verified with a disposable private test Dataset and exact file listing/readback.
+- No production code, Dataset version, recovery pointer, Kaggle notebook, controller or live run was changed by this architecture review.
+
+**Decision for the immediate work:** keep PR #980 open as a tested narrow WorkCycle writer fix, but leave it draft and do not deploy it as the whole solution. The next code change should target the complete bounded journal artifact lifecycle, after obtaining the missing size/cadence inventory from the restored host. Production remains **NOT FIXED / NOT ACCEPTED** until the same-run Dataset version is READY, its exact archive and recovery artifact bytes/SHA are read back, the recovery pointer is promoted beyond base_sequence 66843, `dataset_checkpoint_verified` is emitted, and the next frozen target uses that promoted pin.
