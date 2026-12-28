@@ -23,7 +23,7 @@ from .contracts import EvidenceSearchOutput, FetchOutput, ReadTrace, SearchOutpu
 from .kaggle_protocol import Query, QueryFilters, TrustedActorContext, PassageContinuation, PassageReadRequest, StoryReadRequest
 from .kaggle_fact_contracts import FactReadRequest
 from .kaggle_source_graph_read import SourceGraphReadRequest
-from .kaggle_source_read import SourceReadRequest
+from .kaggle_source_read import SourceReadRequest, source_read_deadline_ms
 from .query_telemetry import ReadRuntime
 from .read_authority import TrustedReadDestination, VerifiedReadAuthority
 from .kaggle_editorial_contracts import EditorialReadRequest,EditorialReadResult,editorial_cursor,parse_editorial_cursor
@@ -510,7 +510,12 @@ class KaggleSourceBackend:
         illustration=catalog_request is not None and catalog_request.get('operation')=='source_illustration'
         pdf=catalog_request is not None and catalog_request.get('operation')=='source_unit_pdf'
         exact=exact_locator is not None or story_request is not None or fact_request is not None or catalog_request is not None or graph_request is not None
-        deadline = time.monotonic()+(30 if pdf else 2) if exact else math.inf
+        # The controller and native SOURCE_READ worker share one operation-
+        # specific budget. A page-scoped accepted-chunk fetch needs three
+        # bounded PG reads and final provenance issuance; 2s was too short.
+        request_timeout_ms=(source_read_deadline_ms(catalog_request.get('operation','source_catalog'))
+            if catalog_request is not None else 2_000)
+        deadline = time.monotonic()+request_timeout_ms/1000 if exact else math.inf
         if trusted is not None and exact:
             deadline = min(deadline,trusted['deadline'])
         telemetry = self.read_telemetry
@@ -600,7 +605,7 @@ class KaggleSourceBackend:
                         min_data_seq=max(binding.min_data_seq,trusted['min_data_seq']) if trusted else binding.min_data_seq,
                         actor=TrustedActorContext(person_id=authority.person_id, audience=authority.destination.key,
                             auth_epoch=authority.auth_revision, visibility_epoch=0, context_ref=authority.context_ref),
-                        deadline_ms=(30000 if pdf else 2000) if math.isinf(deadline) else min(30000 if pdf else 2000,max(1,int((deadline-time.monotonic())*1000))))
+                        deadline_ms=request_timeout_ms if math.isinf(deadline) else min(request_timeout_ms,max(1,int((deadline-time.monotonic())*1000))))
                     request = (SourceGraphReadRequest(**graph_request,**identity) if graph_request is not None else
                         SourceReadRequest(**catalog_request,**identity) if catalog_request is not None else
                         FactReadRequest(**fact_request,**identity) if fact_request is not None else
@@ -620,7 +625,7 @@ class KaggleSourceBackend:
                         runtime=ReadRuntime(resource.run_id, resource.runtime_incarnation),
                         connection_generation=resource.dispatch_generation,
                         turn_generation=request.turn_generation)
-                admission_deadline=None if math.isinf(deadline) else min(deadline,time.monotonic()+(30 if pdf else 2))
+                admission_deadline=None if math.isinf(deadline) else min(deadline,time.monotonic()+request_timeout_ms/1000)
                 ticket = await self.worker_queue.shared_reads.begin_read(authority, permit.query,
                     dialog_ref=destination.key, deadline=admission_deadline, on_dispatch=dispatched)
                 result = await asyncio.shield(ticket.result)

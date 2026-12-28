@@ -24,3 +24,28 @@ The native catalogue lookup reports `source_format` from the original receipt
 inside the accepted manifest for the current source revision. Only the format
 leaves PostgreSQL; the receipt stays there. Sources without that manifest report
 an unknown format (`null`) rather than an assumed PDF.
+## Bounded read deadlines
+
+`SOURCE_READ` has operation-specific ceilings shared by the MCP controller,
+`BgeSharedAdmission`, `KaggleWorkerQuery` and the native PostgreSQL executor:
+
+| Operation | Maximum |
+|---|---:|
+| `accepted_chunks` | 10 seconds |
+| `source_catalog` | 8 seconds |
+| `source_unit_pdf` | 30 seconds |
+| `original_page_io` | 30 seconds |
+| Other exact source reads (including illustrations) | 2 seconds |
+
+The controller passes the remaining time after authentication/binding work;
+the worker receives that remainder, and the PostgreSQL executor clamps it to
+the same operation ceiling. The limit includes bounded query, result validation
+and provenance issuance; it is not an unlimited retry. The separate `SQL_HEALTH`
+probe intentionally remains at 2 seconds.
+
+The old implementation had independent 2-second caps in the MCP controller,
+shared admission, worker adapter and native executor. A one-chunk request still
+timed out because the caps applied before/around the database call, not because
+the result was too large. Regression coverage: `tests/test_kaggle_source_read.py`,
+`tests/test_kaggle_worker_query.py`, `tests/test_kaggle_public_backend.py` and
+`tests/test_source_read_gate.py`.

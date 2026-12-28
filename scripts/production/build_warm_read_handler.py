@@ -108,6 +108,7 @@ def bundle(query_source,graph_source,baseline_graph_source,executor_source=None,
             f"exec(compile({ast.unparse(read)!r}, '<warm-source-read>', 'exec'), _warm_source_read)\n")
     query=ast.parse(query_source)
     if source_prefix:
+        query=rebind(query,'kaggle_source_read','source_read_deadline_ms','_warm_source_read')
         query=rebind(query,'kaggle_source_read','execute_source_read','_warm_source_read')
     replaced=0
     class IsolateGraph(ast.NodeTransformer):

@@ -10,14 +10,15 @@ Restore reliable native original-page reads, correct TEXT packet acceptance and 
 - Tool-addressable checkout: `rkb-original-page-deadline-wt2`
 - Physical path: `/home/dev/projects/rkb-original-page-deadline-wt2`
 - Branch: `chatgpt/rkb-import-eof-and-page-diagnostics-20261228`
-- HEAD: `1c56408a9b492077394f17c280c0bdc6c39a7a59`
-- Last observed tracked digest: `9dc85185e36bb137bffb5abeed8127fdd4e068608466a69aca94e3f2a98474f0`
-- This worktree is dirty by design. Modified paths: `scripts/production/bge_wss_transport.py`, `src/regional_knowledge/bge_admission.py`, `src/regional_knowledge/kaggle_compute_contract.py`, `src/regional_knowledge/kaggle_importer.py`, `src/regional_knowledge/kaggle_native_source_intake.py`, `src/regional_knowledge/kaggle_original_native.py`, `src/regional_knowledge/original_intake_controller.py`, `src/regional_knowledge/server.py`, and related tests. Numerous untracked `scripts/production/diag_*` files contain prior diagnostic work. Preserve all of it.
+- HEAD: `f984116f80c8abcab88d9219676d8ad4febd1504`
+- Last observed tracked digest: `9f8d2c39ffdfc8c0b3d685d7f9214a8f890ce818e1da4c835f2ffd48d6c405a3` (refresh with `git_state` before any guarded write; later handoff edits change this digest).
+- PR #992 contains the accepted-chunk deadline repair at `f984116f80c8abcab88d9219676d8ad4febd1504`. A one-line CI assertion correction is pending in `tests/test_bge_wss_worker.py`. Parallel dirty edits in `kaggle_source_read.py`, `projects_hub_reader.py`, their tests, and `kaggle_dataset_checkpoint.py` plus its tests are outside PR #992 and must be preserved/excluded. Numerous untracked `scripts/production/diag_*` and `.devcoveer/runtime-tmp` artifacts are retained and must not be deleted.
 
 ## Current truth
 - Incident `inc_1f6a2a96d6532556259f36a1` is OPEN SEV2. Do not close.
 - Related `inc_5f4e10379e99c863e550f9d6` (RKB MCP OOM during mass import/read load) is also OPEN.
-- Production release `1c56408...` was deployed previously and improved some write-recovery cases. It did not establish mass-import resolution.
+- Production release `cd3ca9ab338b9615aaefe22e16acfac4f013b54c` is deployed (PR #991); exact physical EOF returned `source_eof=true` in production. It does not contain the accepted-chunk fetch timeout repair below, and it did not establish mass-import resolution.
+- Accepted-chunk fetch fix is committed in PR #992 (`https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/992`). First CI run had 1 assertion failure (`4632 passed, 42 skipped`); test-only correction is being pushed. Not merged, not deployed to MCP, and no live warm-handler activation/readback yet. Do not treat local focused tests as production acceptance.
 - The old report `Exact native command pending apply and durable outcome` is not the current status for the four IDs below; the live status snapshots now show packet validation and semantic issues.
 
 ## Existing blocked ingestions — continue these exact IDs
@@ -45,8 +46,15 @@ Restore reliable native original-page reads, correct TEXT packet acceptance and 
 - No accepted-page replay, no new ingestion, no cursor skipping, no fabricated text, no premature finalize.
 - Keep the incident open until actual production acceptance.
 
+## Additional confirmed fetch blocker — d09145d6-2a4d-4e80-bcc9-828325e8b99c (2026-12-28 22:01 UTC)
+- The exact existing ingestion is `needs_review`, `next_action=continue_tail`, `next_cursor=92`, archive `verified`. Source/document UUID: `73494fd5-9287-49f9-9900-f6c5794c82ae`. Four accepted suffix refs on physical page 90 remain: `r02`, `r01a`, `r03`, `r10`. No new page was staged and no accepted TEXT was replayed.
+- RKB search for the exact source succeeds at data/projection sequence 76552. `fetch(page_start=90,page_end=90,limit=8)` and the same request with `limit=1` both hit ~2s deadline; exact-title `book_find` also hit ~2s. This is a bounded accepted-chunk/catalogue read failure, not proof that the verified archive is missing.
+- Four independent 2s caps were found: MCP controller exact-read deadline, shared admission deadline validation, worker `KaggleWorkerQuery` request validation and `execute_source_read` native PG deadline. Source-only patch gives `accepted_chunks=10s`, `source_catalog=8s`, keeps `source_unit_pdf` and `original_page_io` at 30s and leaves other exact reads/`SQL_HEALTH` bounded at 2s.
+- Final local non-PDF focused suite: `171 passed, 6 deselected`, exit code 0, 75.82 s. It covered the complete `kaggle_public_backend`, `kaggle_source_read`, `kaggle_worker_query`, `source_read_gate`, `bge_admission`, and `warm_read_handler_bundle` suites. Six deselected: four PDF-cold param cases and two PDF-render cases, because this local interpreter has no `pymupdf`; earlier broad run showed only those four direct imports failing with `ModuleNotFoundError: pymupdf`. A no-PyMuPDF builder test verifies helper rebinding. Full PDF cases still require CI/deployed runtime verification. Current implementation is still in the worktree only. It has not been merged, installed in the running Kaggle worker, deployed to MCP, or verified against the live `fetch` yet.
+- Existing warm read-handler mechanism is the intended Kaggle update route: inspect current `read_handler_status`; build a source-reviewed `build_warm_read_handler.py` artifact from merged SHA; use same-run authenticated WSS stage/activate/readback; then deploy MCP side through guarded release. Do not push a new notebook or restart the BGE worker as a shortcut.
+- Continue exact ingestion `d09145d6-2a4d-4e80-bcc9-828325e8b99c` only after a live fetch returns accepted chunks and exact `region_id/page_id/start/end` provenance. The source has already been archived/verified; never transcribe from web search, replay accepted TEXT or finalize before every SEM suffix is closed.
+
 ## Last known focused test evidence
-- `tests/test_bge_admission.py`: 38/38 passed.
-- `tests/test_bge_wss_worker.py`: 25/25 passed.
-- `tests/test_kaggle_original_intake.py`: 22/22 passed.
-- Combined importer/controller run was interrupted before completion; no green claim. Re-run only the necessary bounded tests after reviewing the current diff.
+- Historical workstream checks: `tests/test_bge_admission.py` 38/38, `tests/test_bge_wss_worker.py` 25/25, `tests/test_kaggle_original_intake.py` 22/22.
+- Accepted-chunk deadline repair: 171 passed, 6 deliberately deselected due missing local `pymupdf`; exact job in the canonical Worklog. GitHub CI must verify the PDF subset with project dependencies before merge.
+- The earlier combined importer/controller run was interrupted; no green claim for that old broad run.

@@ -44,6 +44,19 @@ async def execute_source_graph_read(query,*,acquire):
     assert resident.execute_source_graph_read is forbidden
 
 
+def test_warm_source_bundle_rebinds_deadline_helper_from_isolated_module():
+    worker, graph = sources()
+    folder = ROOT / 'src/regional_knowledge'
+    read = lambda name: (folder / (name + '.py')).read_text()
+    source = builder.bundle(worker, graph, graph,
+        source_read_source=read('kaggle_source_read'),
+        baseline_source_read_source=read('kaggle_source_read'),
+        source_export_source=read('source_unit_export'),
+        source_pdf_source=read('source_unit_pdf'),
+        baseline_source_pdf_source=read('source_unit_pdf'))
+    assert "source_read_deadline_ms = _warm_source_read['source_read_deadline_ms']" in source
+    assert "execute_source_read = _warm_source_read['execute_source_read']" in source
+
 def test_wire_abi_change_is_not_a_stateless_patch():
     query,graph=sources()
     with pytest.raises(ValueError,match='abi_changed'):
@@ -199,6 +212,9 @@ async def test_warm_source_pdf_uses_reviewed_folio_with_old_resident_renderer(mo
         return result
 
     monkeypatch.setattr(resident_read, '_frontier', frontier)
+    # The currently running worker may still have the old resident source-read module.
+    # A reviewed bundle must supply the new deadline helper from its isolated module.
+    monkeypatch.setattr(resident_read, 'source_read_deadline_ms', lambda operation: 2_000)
     old = compiled(builder.bundle(*common, case_source=case))
     # The older installed renderer is still resident even when reviewed sources are current.
     old_result = await run(old)
@@ -215,6 +231,8 @@ async def test_warm_source_pdf_uses_reviewed_folio_with_old_resident_renderer(mo
     assert reviewed._warm_source_read['SourceReadResult'] is resident_read.SourceReadResult
     assert reviewed._warm_source_pdf['SourceUnitPdfError'] is resident_pdf.SourceUnitPdfError
     assert reviewed._warm_source_read['execute_source_read'] is not resident_read.execute_source_read
+    assert reviewed._warm_source_read['source_read_deadline_ms']('accepted_chunks') == 10_000
+    assert reviewed.source_read_deadline_ms is reviewed._warm_source_read['source_read_deadline_ms']
     assert reviewed._warm_source_export['render_accepted_source_pdf'] is not resident_export.render_accepted_source_pdf
     assert reviewed._warm_source_export['render_source_unit_pdf'] is reviewed._warm_source_pdf['render_source_unit_pdf']
     reviewed._warm_source_read['_frontier'] = frontier

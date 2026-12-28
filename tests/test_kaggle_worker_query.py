@@ -240,6 +240,25 @@ async def test_contract_rechecked_before_each_callback_and_wrong_executor_identi
 
 
 @pytest.mark.asyncio
+async def test_worker_accepts_ten_second_accepted_chunk_read_after_old_two_second_cap():
+    from test_kaggle_source_read import ChunkNative, chunk_request, CHUNK_A, CHUNK_B
+
+    native=ChunkNative()
+
+    @asynccontextmanager
+    async def delayed_acquire():
+        await asyncio.sleep(2.15)
+        async with native.acquire() as connection:
+            yield connection
+
+    request=chunk_request(compute_claim='synthetic-accepted-chunk-claim')
+    handler=KaggleWorkerQuery(acquire=delayed_acquire,tokenizer=pinned())
+    result=await handler(request.model_dump(mode='json'),encode=forbidden_encode)
+    assert result['status']=='ok',result
+    assert [row['chunk_id'] for row in result['records']]==[CHUNK_A,CHUNK_B]
+
+
+@pytest.mark.asyncio
 async def test_original_page_read_accepts_thirty_second_worker_budget():
     from regional_knowledge.kaggle_source_read import SourceReadRequest
     entered, finish = asyncio.Event(), asyncio.Event()
