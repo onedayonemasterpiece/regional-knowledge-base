@@ -619,6 +619,20 @@ class NativeSourceIntake:
         await self._check(access)
         return state
 
+    async def _accepted_model_page(self, row, physical_index):
+        from .source_page_progress import read_accepted_model_page
+        spool=getattr(self,'spool',None)
+        if spool is not None:
+            return await read_accepted_model_page(self.queue,row,physical_index,spool)
+        # Lightweight reader fixtures may construct this handler without the
+        # production spool. Their SQLite rows retain command_bytes; production
+        # always uses the durable journal path above after raw retirement.
+        from .source_page_progress import accepted_model_page
+        def read_local():
+            with self.queue.connect(write=False) as db:
+                return accepted_model_page(db,row,physical_index)
+        return await asyncio.to_thread(read_local)
+
     async def applied_page_cursor(self, access, row, *, rejected_batch=None):
         # A rejected packet is retried from its own first page: its stage may
         # be APPLIED while a later text/semantic phase of the packet rejected.
@@ -648,11 +662,9 @@ class NativeSourceIntake:
                 model=doc['model_payload']
                 graph=model.get('entity_candidates') or {}
                 if model.get('story_candidates') or any(graph.get(k) for k in ('entities','relations','entity_refs')):
-                    from .source_page_progress import read_accepted_model_page
                     async def same_accepted_regions():
                         for page in pages:
-                            accepted=await read_accepted_model_page(
-                                self.queue,row,page['physical_page_index'],self.spool)
+                            accepted=await self._accepted_model_page(row,page['physical_page_index'])
                             if not accepted or accepted['page']['regions']!=page['regions']:
                                 return False
                         return True
@@ -924,7 +936,6 @@ class NativeSourceIntake:
         if selected & published and not (retry_semantic and selected<=published):
             raise _failure('native_stage_mixed_published_pages',status='invalid_query')
         if selected and selected<=missing:
-            from .source_page_progress import read_accepted_model_page
             from .source_batch_context import chunk_pages
             async def reuses_chunks():
                 def selection(chunk):
@@ -932,7 +943,7 @@ class NativeSourceIntake:
                                               for ref in chunk.get(field,[])))
                                  for field in ('region_refs','span_refs','footnote_refs'))
                 for physical in selected:
-                    accepted=await read_accepted_model_page(self.queue,row,physical,self.spool)
+                    accepted=await self._accepted_model_page(row,physical)
                     page=next(p for p in payload['pages'] if p['physical_page_index']==physical)
                     if (accepted and accepted['chunks']
                             and page['regions']==accepted['page']['regions']):
