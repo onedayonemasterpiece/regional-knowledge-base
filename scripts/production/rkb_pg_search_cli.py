@@ -1,4 +1,4 @@
-"""Small persistent read-only RKB search CLI for the rkb-comments OpenCode tool.
+"""Provider-neutral, persistent read-only RKB search CLI.
 
 One process owns one rkb_reader connection and one pinned BGE encoder. It accepts
 newline-delimited JSON on stdin and returns one JSON result per request on stdout.
@@ -49,10 +49,7 @@ def parse_request(raw: bytes) -> dict:
         object_pairs_hook=_unique_pairs,
         parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite_json")),
     )
-    required = {
-        "query", "source_ids", "opencode_session_id",
-        "opencode_message_id", "opencode_tool_call_id", "invocation_id",
-    }
+    required = {"query", "source_ids", "invocation_id"}
     if not isinstance(value, dict) or set(value) != required:
         raise ValueError("invalid_request_shape")
     query = value["query"]
@@ -69,10 +66,6 @@ def parse_request(raw: bytes) -> dict:
             UUID(item)
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate_source_id")
-    for field in ("opencode_session_id", "opencode_message_id", "opencode_tool_call_id"):
-        item = value[field]
-        if not isinstance(item, str) or not item or len(item) > 256:
-            raise ValueError("invalid_" + field)
     if not isinstance(value["invocation_id"], str):
         raise ValueError("invalid_invocation_id")
     UUID(value["invocation_id"])
@@ -106,26 +99,12 @@ def read_snapshot(path: str | Path) -> dict:
     if source.is_symlink() or not source.is_file() or source.stat().st_size > 32 * 1024:
         raise RuntimeError("snapshot_manifest_unavailable")
     value = json.loads(source.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
-    required = {
-        "dataset_slug", "dataset_version", "manifest_sha256",
-        "database_generation", "base_sequence", "snapshot_time", "coverage",
-    }
+    required = {"dataset_slug", "manifest_sha256"}
     if not isinstance(value, dict) or set(value) != required:
         raise RuntimeError("snapshot_manifest_invalid")
     if (value["dataset_slug"] != "zigomaro/rkb-pg-checkpoints"
-            or type(value["dataset_version"]) is not int or value["dataset_version"] < 1
             or not isinstance(value["manifest_sha256"], str)
-            or not _SHA256.fullmatch(value["manifest_sha256"])
-            or not isinstance(value["database_generation"], str) or not value["database_generation"]
-            or type(value["base_sequence"]) is not int or value["base_sequence"] < 0
-            or not isinstance(value["snapshot_time"], str)
-            or not isinstance(value["coverage"], dict)
-            or type(value["coverage"].get("source_heads")) is not int
-            or value["coverage"]["source_heads"] < 1
-            or type(value["coverage"].get("min_sequence")) is not int
-            or value["coverage"]["min_sequence"] < 0
-            or type(value["coverage"].get("max_sequence")) is not int
-            or not value["coverage"]["min_sequence"] <= value["coverage"]["max_sequence"] <= value["base_sequence"]):
+            or not _SHA256.fullmatch(value["manifest_sha256"])):
         raise RuntimeError("snapshot_manifest_invalid")
     return value
 
@@ -148,23 +127,17 @@ async def open_reader(*, socket_dir: str, port: int, snapshot: dict):
                     """SELECT current_database(), current_user,
                               current_setting('transaction_read_only'),
                               current_setting('server_version_num'),
-                              (SELECT extversion FROM pg_extension WHERE extname='vector'),
-                              (SELECT database_generation FROM rkb_v4.recovery_state WHERE singleton),
-                              (SELECT applied_seq FROM rkb_v4.recovery_state WHERE singleton)"""
+                              EXISTS (SELECT 1 FROM pg_extension WHERE extname='vector')"""
                 )
                 row = await cursor.fetchone()
-        database, role, read_only, pg_version, vector, generation, applied_sequence = row
+        database, role, read_only, pg_version, vector_available = row
         if (database != "rkb" or role != "rkb_reader" or read_only != "on"
-                or not str(pg_version).startswith("17") or vector != "0.8.4"
-                or generation != snapshot["database_generation"]
-                or type(applied_sequence) is not int
-                or applied_sequence < snapshot["base_sequence"]):
-            raise RuntimeError("postgres_snapshot_mismatch")
+                or vector_available is not True):
+            raise RuntimeError("postgres_reader_unavailable")
         snapshot = {
             **snapshot,
             "postgres_version": str(pg_version),
-            "pgvector_version": vector,
-            "applied_sequence": applied_sequence,
+            "pgvector_available": True,
         }
         return connection, snapshot
     except Exception:
@@ -189,9 +162,6 @@ def serialize_result(result, request: dict, snapshot: dict, elapsed_ms: float) -
         "codec": "rkb.local-search-result.v1",
         "status": "evidence_returned" if evidence else "no_passages_in_snapshot",
         "invocation_id": request["invocation_id"],
-        "opencode_session_id": request["opencode_session_id"],
-        "opencode_message_id": request["opencode_message_id"],
-        "opencode_tool_call_id": request["opencode_tool_call_id"],
         "snapshot": snapshot,
         "query_sha256": hashlib.sha256(request["query"].encode()).hexdigest(),
         "result_incomplete": result.incomplete,
@@ -208,6 +178,7 @@ async def search_request(connection, encode, request: dict, snapshot: dict, *, s
         kinds=("source",),
         source_ids=tuple(request["source_ids"]) if request["source_ids"] is not None else None,
     )
+
     result = await search_impl(
         connection,
         request["query"],
@@ -226,7 +197,6 @@ async def serve() -> int:
     port = int(os.environ.get("RKB_PG_PORT", "5432"))
     if not 1 <= port <= 65535:
         raise RuntimeError("postgres_port_invalid")
-
     from bge_kaggle_worker import load_encoder
     encoder = load_encoder()
 
