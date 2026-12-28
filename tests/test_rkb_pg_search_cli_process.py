@@ -13,11 +13,11 @@ SOURCE_ID = "3b415103-a921-4008-b5d6-b0d418b06588"
 PASSAGE_ID = "c44b4edc-c544-5fe9-9d42-ad578af43485"
 
 
-def _request(invocation_id: str, *, query: str = "Königsberg old town") -> str:
+def _request(invocation_id: str, *, query: str = "Königsberg old town", source_ids=None) -> str:
     return json.dumps(
         {
             "query": query,
-            "source_ids": None,
+            "source_ids": source_ids,
             "invocation_id": invocation_id,
         },
         ensure_ascii=False,
@@ -42,9 +42,9 @@ def test_cli_persistent_child_process_handles_error_and_next_request(tmp_path):
     second_id = str(uuid.uuid4())
     input_jsonl = "\n".join(
         [
-            _request(first_id),
+            _request(first_id, query="торговля шерстью и сахарные рафинадные заводы Кёнигсберга", source_ids=[SOURCE_ID]),
             _request(malformed_id, query=" "),
-            _request(second_id, query="Königsberg wool trade"),
+            _request(second_id, query="торговля шерстью и сахарные рафинадные заводы Кёнигсберга", source_ids=[SOURCE_ID]),
             "",
         ]
     )
@@ -113,18 +113,30 @@ class QueryFilters:
     def __init__(self, *, kinds, source_ids):
         self.kinds = kinds
         self.source_ids = source_ids
+
+SOURCE_ID = "3b415103-a921-4008-b5d6-b0d418b06588"
+PASSAGE_ID = "c44b4edc-c544-5fe9-9d42-ad578af43485"
+EXPECTED_QUERY = "торговля шерстью и сахарные рафинадные заводы Кёнигсберга"
+EXPECTED_BODY = "Siebenter Abſchnitt. Handel und Gewerbe in Königsberg. Der Wollhandel in Königsberg hat in ſeinem Junitermin in den vier Jahren 1837 bis 1840 durchſchnittlich ſchon über 9000 Zentner jährlich zu Markte geſtellt und mindeſtens im jährlichen Durchſchnitt 540,000 Thaler in Umlauf geſetzt. Die Induſtrie der Zuckerraffinerien hat in gleicher Zeit einen grö-ßeren Abſatz an dieſer Colonialwaare für Königsbergs Land-handel erworben und demnach die Einfuhr von Rohzucker beträchtlich verſtärkt. –"
 protocol.QueryFilters = QueryFilters
 sys.modules[protocol.__name__] = protocol
 
 search = types.ModuleType("regional_knowledge.kaggle_search")
 async def fused_search(connection, query, **kwargs):
+    assert query == EXPECTED_QUERY
+    assert kwargs["filters"].source_ids == (SOURCE_ID,)
+    assert kwargs["top_k"] == 3
+    assert kwargs["candidate_budget"] == 100
+    assert kwargs["timeout_seconds"] == 2.0
     evidence = types.SimpleNamespace(
-        passage_id="c44b4edc-c544-5fe9-9d42-ad578af43485",
-        source_id="3b415103-a921-4008-b5d6-b0d418b06588",
-        revision=1,
-        locator="p. 309",
-        body="Fixture passage about historical wool trade in Königsberg.",
-        bibliography="Karl Faber, Die Haupt- und Residenz-Stadt Königsberg in Preußen (1840)",
+        passage_id=PASSAGE_ID,
+        source_id=SOURCE_ID,
+        # Revision and source-provided raw locator were not retained in the real capture.
+        revision=None,
+        # Human-readable normalization from the saved printed-page metadata, not a raw CLI locator.
+        locator="pp. 309, 317",
+        body=EXPECTED_BODY,
+        bibliography="",
         source_provenance={"title": "Die Haupt- und Residenz-Stadt Königsberg in Preußen"},
     )
     return types.SimpleNamespace(
@@ -173,7 +185,11 @@ runpy.run_path(str(cli_path), run_name="__main__")
     assert first["invocation_id"] == first_id
     assert first["evidence"][0]["source_id"] == SOURCE_ID
     assert first["evidence"][0]["passage_id"] == PASSAGE_ID
-    assert first["evidence"][0]["locator"] == "p. 309"
+    assert first["evidence"][0]["locator"] == "pp. 309, 317"
+    assert first["evidence"][0]["title"] == "Die Haupt- und Residenz-Stadt Königsberg in Preußen"
+    assert first["evidence"][0]["body"] == "Siebenter Abſchnitt. Handel und Gewerbe in Königsberg. Der Wollhandel in Königsberg hat in ſeinem Junitermin in den vier Jahren 1837 bis 1840 durchſchnittlich ſchon über 9000 Zentner jährlich zu Markte geſtellt und mindeſtens im jährlichen Durchſchnitt 540,000 Thaler in Umlauf geſetzt. Die Induſtrie der Zuckerraffinerien hat in gleicher Zeit einen grö-ßeren Abſatz an dieſer Colonialwaare für Königsbergs Land-handel erworben und demnach die Einfuhr von Rohzucker beträchtlich verſtärkt. –"
+    assert first["evidence"][0]["revision"] is None
+    assert first["evidence"][0]["bibliography"] == ""
 
     assert malformed["status"] == "unavailable"
     assert malformed["invocation_id"] == malformed_id
@@ -183,3 +199,4 @@ runpy.run_path(str(cli_path), run_name="__main__")
     assert second["invocation_id"] == second_id
     assert second["evidence"][0]["source_id"] == SOURCE_ID
     assert second["evidence"][0]["passage_id"] == PASSAGE_ID
+    assert second["evidence"][0]["body"] == "Siebenter Abſchnitt. Handel und Gewerbe in Königsberg. Der Wollhandel in Königsberg hat in ſeinem Junitermin in den vier Jahren 1837 bis 1840 durchſchnittlich ſchon über 9000 Zentner jährlich zu Markte geſtellt und mindeſtens im jährlichen Durchſchnitt 540,000 Thaler in Umlauf geſetzt. Die Induſtrie der Zuckerraffinerien hat in gleicher Zeit einen grö-ßeren Abſatz an dieſer Colonialwaare für Königsbergs Land-handel erworben und demnach die Einfuhr von Rohzucker beträchtlich verſtärkt. –"
