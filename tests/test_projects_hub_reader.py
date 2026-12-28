@@ -124,6 +124,19 @@ async def test_final_service_revocation_withholds_actual_http_evidence(target):
         await release(s,dispatched)
 
 
+def test_exact_page_fetch_accepts_shared_bounded_ten_second_deadline(target):
+    s=target
+    reader,app,body,headers=setup(s)
+    body.pop('query')
+    body.update(codec='rkb.knowledge-query.v3',operation='fetch',
+        source_id='00000000-0000-0000-0000-000000000001',page_start=90,page_end=90)
+    body['deadline_monotonic']=time.monotonic()+9.8
+    context=reader._query(body)
+    assert context.deadline_monotonic-time.monotonic()>9.0
+    body['deadline_monotonic']=time.monotonic()+10.5
+    with pytest.raises(ValueError,match='invalid query'):
+        reader._query(body)
+
 @pytest.mark.asyncio
 async def test_exact_fetch_deadline_failure_is_typed_and_no_query_dispatch(target):
     s=target;reader,app,body,headers=setup(s);body['deadline_monotonic']=time.monotonic()-1

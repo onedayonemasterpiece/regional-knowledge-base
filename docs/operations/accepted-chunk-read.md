@@ -49,3 +49,7 @@ timed out because the caps applied before/around the database call, not because
 the result was too large. Regression coverage: `tests/test_kaggle_source_read.py`,
 `tests/test_kaggle_worker_query.py`, `tests/test_kaggle_public_backend.py` and
 `tests/test_source_read_gate.py`.
+### Optional Projects Hub and expert-reader callers
+The same backend is also reached through the optional `ProjectsHubReader` / expert-evidence receiver. For its `knowledge-query.v3` exact fetch contract, a physical-page selector (`source_id`, `page_start`, `page_end`) may carry the bounded `accepted_chunks` budget of 10 seconds plus 50 ms transport tolerance. A passage-ID selector remains at 2 seconds. The Projects Hub reader forwards the remaining trusted monotonic deadline into the same MCP backend, admission and native executor. Its body-ingress guard stays at 2 seconds because that guard only reads the small HTTP envelope, not the database result.
+
+Regression: `tests/test_projects_hub_reader.py::test_exact_page_fetch_accepts_shared_bounded_ten_second_deadline` validates a 9.8-second page-fetch deadline and rejects 10.5 seconds.

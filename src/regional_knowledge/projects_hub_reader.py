@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse
 from .read_authority import TrustedReadDestination
 from .read_issuance import capture_read_output, bind_json_output
 from .kaggle_public_backend import parse_passage_fetch_id
+from .kaggle_source_read import source_read_deadline_ms
 
 CODEC = 'rkb.knowledge-search.v2'
 PATH = '/internal/projects-hub/knowledge-search'
@@ -245,7 +246,9 @@ class ProjectsHubReader:
                 or any(type(value[k]) is not int or not 0 <= value[k] < 2**63 for k in ('turn_generation','min_data_seq'))
                 or type(value['max_evidence']) is not int or not 1 <= value['max_evidence'] <= 5
                 or type(value['deadline_monotonic']) not in (int,float) or not math.isfinite(value['deadline_monotonic'])
-                or (operation == 'fetch' and value['deadline_monotonic'] > time.monotonic() + 2.05)):
+                or (operation == 'fetch' and value['deadline_monotonic'] > time.monotonic() + (
+                    source_read_deadline_ms('accepted_chunks') / 1000 + 0.05
+                    if 'source_id' in value else 2.05))):
             raise ValueError('invalid query')
         expected = self.bindings.get((value['actor_sub'],value['workspace_id']))
         if (value['provider_tenant'] != self.tenant or expected is None
