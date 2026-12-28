@@ -619,6 +619,20 @@ class NativeSourceIntake:
         await self._check(access)
         return state
 
+    async def _accepted_model_page(self, row, physical_index):
+        from .source_page_progress import read_accepted_model_page
+        spool=getattr(self,'spool',None)
+        if spool is not None:
+            return await read_accepted_model_page(self.queue,row,physical_index,spool)
+        # Lightweight reader fixtures may construct this handler without the
+        # production spool. Their SQLite rows retain command_bytes; production
+        # always uses the durable journal path above after raw retirement.
+        from .source_page_progress import accepted_model_page
+        def read_local():
+            with self.queue.connect(write=False) as db:
+                return accepted_model_page(db,row,physical_index)
+        return await asyncio.to_thread(read_local)
+
     async def applied_page_cursor(self, access, row, *, rejected_batch=None):
         # A rejected packet is retried from its own first page: its stage may
         # be APPLIED while a later text/semantic phase of the packet rejected.
@@ -648,15 +662,13 @@ class NativeSourceIntake:
                 model=doc['model_payload']
                 graph=model.get('entity_candidates') or {}
                 if model.get('story_candidates') or any(graph.get(k) for k in ('entities','relations','entity_refs')):
-                    from .source_page_progress import accepted_model_page
-                    def same_accepted_regions():
-                        with self.queue.connect(write=False) as db:
-                            for page in pages:
-                                accepted=accepted_model_page(db,row,page['physical_page_index'])
-                                if not accepted or accepted['page']['regions']!=page['regions']:
-                                    return False
+                    async def same_accepted_regions():
+                        for page in pages:
+                            accepted=await self._accepted_model_page(row,page['physical_page_index'])
+                            if not accepted or accepted['page']['regions']!=page['regions']:
+                                return False
                         return True
-                    same=await asyncio.to_thread(same_accepted_regions)
+                    same=await same_accepted_regions()
                     await self._check(access,row)
                     if same:return first
             return next_unaccepted(first,published) if all(p['physical_page_index'] in published for p in pages) else first
@@ -788,7 +800,7 @@ class NativeSourceIntake:
                 warnings=['more_source_tails'] if value['has_more'] else [])
         return None
 
-    async def _recover_orphan(self, access, row, state, kind, key):
+    async def _recover_orphan(self, access, row, state, kind, key, *, drive=True):
         if state['pending_operation_key']: return await self._drive(access,row,state)
         entry=await self._entry(key)
         if entry is None: return state
@@ -796,8 +808,16 @@ class NativeSourceIntake:
         if (entry.command.person_id!=row['person_id'] or entry.command.ids!={'source_id':row['source_id']}
                 or entry.command.route!=expected_route):
             raise _failure('native_operation_identity_differs')
+        # Reconcile only the deterministic next key for this ingestion.
+        # The frozen command was already validated before its spool commit.
+        doc=json.loads(entry.command.payload)
+        if doc.get('ingestion_id')!=row['ingestion_id']:
+            raise _failure('native_orphan_operation_identity_differs')
+        if kind=='stage' and (doc.get('batch_index')!=state['batch_count']
+                or key!=self._stage_key(row,state)):
+            raise _failure('native_orphan_stage_ordinal_differs')
         state=await asyncio.to_thread(self._update,row,pending_operation_key=key,pending_kind=kind)
-        return await self._drive(access,row,state)
+        return await self._drive(access,row,state) if drive else state
 
     async def catalog_update(self, access, row, correction):
         """Separate exact catalog command on the existing owner-authorized stage path."""
@@ -916,28 +936,26 @@ class NativeSourceIntake:
         if selected & published and not (retry_semantic and selected<=published):
             raise _failure('native_stage_mixed_published_pages',status='invalid_query')
         if selected and selected<=missing:
-            from .source_page_progress import accepted_model_page
             from .source_batch_context import chunk_pages
-            def reuses_chunks():
+            async def reuses_chunks():
                 def selection(chunk):
                     return tuple((field,tuple(tuple(ref.get(k) for k in ('page_id','region_key','start','end'))
                                               for ref in chunk.get(field,[])))
                                  for field in ('region_refs','span_refs','footnote_refs'))
-                with self.queue.connect(write=False) as db:
-                    for physical in selected:
-                        accepted=accepted_model_page(db,row,physical)
-                        page=next(p for p in payload['pages'] if p['physical_page_index']==physical)
-                        if (accepted and accepted['chunks']
-                                and page['regions']==accepted['page']['regions']):
-                            keys={c['chunk_key'] for c in accepted['chunks']}
-                            selections={selection(c) for c in accepted['chunks']}
-                            if any(c['chunk_key'] not in keys
-                                   and selection(c) in selections
-                                   for c in payload.get('chunks',[])
-                                   if accepted['page']['page_id'] in chunk_pages(c,text_only=True)):
-                                return False
+                for physical in selected:
+                    accepted=await self._accepted_model_page(row,physical)
+                    page=next(p for p in payload['pages'] if p['physical_page_index']==physical)
+                    if (accepted and accepted['chunks']
+                            and page['regions']==accepted['page']['regions']):
+                        keys={c['chunk_key'] for c in accepted['chunks']}
+                        selections={selection(c) for c in accepted['chunks']}
+                        if any(c['chunk_key'] not in keys
+                               and selection(c) in selections
+                               for c in payload.get('chunks',[])
+                               if accepted['page']['page_id'] in chunk_pages(c,text_only=True)):
+                            return False
                 return True
-            if not await asyncio.to_thread(reuses_chunks):
+            if not await reuses_chunks():
                 raise _failure('semantic_retry_requires_accepted_chunks',status='invalid_query')
         if not retry_semantic and retry_cursor is not None and str(payload['pages'][0]['physical_page_index'])!=retry_cursor:
             return await self._tail_output(access,row,state) or self._output(row,state,rejected_next_cursor=retry_cursor)
@@ -1058,6 +1076,10 @@ class NativeSourceIntake:
                 'continue_pages' if receipt else 'wait',source_archive_status='verified' if receipt else 'pending')
         if state.get('read_completion_requested') and state['phase']!='finalized':
             return await self.finalize(access,row,receipt=original.receipt)
+        if not state['pending_operation_key'] and state['phase']=='staging':
+            # Resume the exact previously committed operation if its compact
+            # pending pointer was lost before the second SQLite write.
+            state=await self._recover_orphan(access,row,state,'stage',self._stage_key(row,state),drive=False)
         state=await self._drive(access,row,state)
         state=await self._packet_progress(access,row,state)
         tails=await self._tail_output(access,row,state,receipt=original.receipt)
