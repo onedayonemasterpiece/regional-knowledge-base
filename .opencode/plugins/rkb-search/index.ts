@@ -169,9 +169,6 @@ export default Plugin.define({
           const request = JSON.stringify({
             query: args.query,
             source_ids: args.source_ids ?? null,
-            opencode_session_id: context.sessionID,
-            opencode_message_id: context.messageID,
-            opencode_tool_call_id: context.id,
             invocation_id: invocationId,
           });
 
