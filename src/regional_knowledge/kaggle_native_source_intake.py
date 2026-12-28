@@ -648,15 +648,15 @@ class NativeSourceIntake:
                 model=doc['model_payload']
                 graph=model.get('entity_candidates') or {}
                 if model.get('story_candidates') or any(graph.get(k) for k in ('entities','relations','entity_refs')):
-                    from .source_page_progress import accepted_model_page
-                    def same_accepted_regions():
-                        with self.queue.connect(write=False) as db:
-                            for page in pages:
-                                accepted=accepted_model_page(db,row,page['physical_page_index'])
-                                if not accepted or accepted['page']['regions']!=page['regions']:
-                                    return False
+                    from .source_page_progress import read_accepted_model_page
+                    async def same_accepted_regions():
+                        for page in pages:
+                            accepted=await read_accepted_model_page(
+                                self.queue,row,page['physical_page_index'],self.spool)
+                            if not accepted or accepted['page']['regions']!=page['regions']:
+                                return False
                         return True
-                    same=await asyncio.to_thread(same_accepted_regions)
+                    same=await same_accepted_regions()
                     await self._check(access,row)
                     if same:return first
             return next_unaccepted(first,published) if all(p['physical_page_index'] in published for p in pages) else first
@@ -924,28 +924,27 @@ class NativeSourceIntake:
         if selected & published and not (retry_semantic and selected<=published):
             raise _failure('native_stage_mixed_published_pages',status='invalid_query')
         if selected and selected<=missing:
-            from .source_page_progress import accepted_model_page
+            from .source_page_progress import read_accepted_model_page
             from .source_batch_context import chunk_pages
-            def reuses_chunks():
+            async def reuses_chunks():
                 def selection(chunk):
                     return tuple((field,tuple(tuple(ref.get(k) for k in ('page_id','region_key','start','end'))
                                               for ref in chunk.get(field,[])))
                                  for field in ('region_refs','span_refs','footnote_refs'))
-                with self.queue.connect(write=False) as db:
-                    for physical in selected:
-                        accepted=accepted_model_page(db,row,physical)
-                        page=next(p for p in payload['pages'] if p['physical_page_index']==physical)
-                        if (accepted and accepted['chunks']
-                                and page['regions']==accepted['page']['regions']):
-                            keys={c['chunk_key'] for c in accepted['chunks']}
-                            selections={selection(c) for c in accepted['chunks']}
-                            if any(c['chunk_key'] not in keys
-                                   and selection(c) in selections
-                                   for c in payload.get('chunks',[])
-                                   if accepted['page']['page_id'] in chunk_pages(c,text_only=True)):
-                                return False
+                for physical in selected:
+                    accepted=await read_accepted_model_page(self.queue,row,physical,self.spool)
+                    page=next(p for p in payload['pages'] if p['physical_page_index']==physical)
+                    if (accepted and accepted['chunks']
+                            and page['regions']==accepted['page']['regions']):
+                        keys={c['chunk_key'] for c in accepted['chunks']}
+                        selections={selection(c) for c in accepted['chunks']}
+                        if any(c['chunk_key'] not in keys
+                               and selection(c) in selections
+                               for c in payload.get('chunks',[])
+                               if accepted['page']['page_id'] in chunk_pages(c,text_only=True)):
+                            return False
                 return True
-            if not await asyncio.to_thread(reuses_chunks):
+            if not await reuses_chunks():
                 raise _failure('semantic_retry_requires_accepted_chunks',status='invalid_query')
         if not retry_semantic and retry_cursor is not None and str(payload['pages'][0]['physical_page_index'])!=retry_cursor:
             return await self._tail_output(access,row,state) or self._output(row,state,rejected_next_cursor=retry_cursor)
