@@ -439,7 +439,7 @@ class SharedReadAdmission:
                 raise StaleAttachment('stale or unknown resource release')
             if self._state!='unknown':
                 self._state='busy' if self._work or self._read_work else 'idle'
-            self._last_release=(*self._last_release[-8:],descriptor)
+            self._last_release=(*self._last_release[-(MAX_PARALLEL_RESOURCE_RELEASES-1):],descriptor)
             self._remember_document_result(descriptor,resumed)
             self._changed_slot()
             _LOG.info('bge_resource_released run_id=%s generation=%s dispatch_generation=%s kind=%s',run_id,connection_generation,dispatch_generation,resource_kind)
