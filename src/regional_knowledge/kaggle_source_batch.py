@@ -32,6 +32,7 @@ async def materialize_packet(worker, command, *, acquire, database):
     from . import kaggle_source_batch_legacy as legacy
     if d['materializer_sha256'] in legacy.previous_packet_fingerprints():
         return await legacy.materialize_packet(worker, command, acquire=acquire, database=database)
+    historical_graph = d['materializer_sha256'] in legacy.historical_graph_packet_fingerprints()
     worker._current(); started = time.monotonic()
     async with acquire() as connection:
         async with connection.transaction():
@@ -55,11 +56,12 @@ async def materialize_packet(worker, command, *, acquire, database):
     # An already applied historical command is an idempotent no-op. Do not
     # recompute it under the new compiler; only new/unapplied commands require
     # the exact current immutable materializer fingerprint.
-    if d['materializer_sha256'] != materializer_fingerprint():
+    if d['materializer_sha256'] != materializer_fingerprint() and not historical_graph:
         raise failure('accepted_native_materializer_unavailable')
     worker._current()
     if prepared is None:
-        compiler = NativeSourceCompiler(count=worker.count,current=worker.current)
+        compiler_type = legacy.HistoricalGraphCompiler if historical_graph else NativeSourceCompiler
+        compiler = compiler_type(count=worker.count,current=worker.current)
         knowledge, media = await compiler.compile_current(raw,view,source_id=source,
             person_id=command.person_id,text_only=part=='text')
         raw = knowledge_bytes(knowledge)

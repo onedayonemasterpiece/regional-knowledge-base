@@ -50,11 +50,16 @@ async def materialize_packet(worker, command, *, acquire, database):
     # An already applied historical command is an idempotent no-op. Do not
     # recompute it under the new compiler; only new/unapplied commands require
     # the exact current immutable materializer fingerprint.
-    if d['materializer_sha256'] not in previous_packet_fingerprints():
-        raise PermissionError('accepted_native_materializer_unavailable')
+    historical_graph = d['materializer_sha256'] in historical_graph_packet_fingerprints()
+    if (d['materializer_sha256'] not in previous_packet_fingerprints()
+            and not historical_graph):
+        raise failure('accepted_native_materializer_unavailable')
     worker._current()
     if prepared is None:
-        compiler_type = LegacyChunkKeyCompiler if d['materializer_sha256'] == OLD_CHUNK_KEY_PIN else NativeSourceCompiler
+        if historical_graph:
+            compiler_type = HistoricalGraphCompiler
+        else:
+            compiler_type = LegacyChunkKeyCompiler if d['materializer_sha256'] == OLD_CHUNK_KEY_PIN else NativeSourceCompiler
         compiler = compiler_type(count=worker.count,current=worker.current)
         knowledge, media = await compiler.compile_current(raw,view,source_id=source,
             person_id=command.person_id,text_only=part=='text')
@@ -114,6 +119,14 @@ PREVIOUS_PACKET_PINS = frozenset(['58348699a2843c1d1a5083e4979841f17705c732bf783
 OLD_CHUNK_KEY_PIN = '72a3dbabc54882ab171c73ee7ff884b6f23d66546885bf2534b62f3e763d6b84'
 
 from .kaggle_source_materializer import NativeSourceCompiler
+from .source_graph_native_legacy import resolve_native_source_graph as resolve_legacy_source_graph
+
+
+class HistoricalGraphCompiler(NativeSourceCompiler):
+    """Replay the exact graph-v1 lowering used by the 2026-12-28 packet pin."""
+    def __init__(self, *, count, current):
+        super().__init__(count=count, current=current, graph_resolver=resolve_legacy_source_graph)
+
 
 class LegacyChunkKeyCompiler(NativeSourceCompiler):
     @staticmethod
@@ -141,3 +154,39 @@ def previous_packet_fingerprints():
             for name, expected in LOWERING_HASHES.items()):
         return PREVIOUS_PACKET_PINS
     return frozenset()
+
+
+# Exact, separately admitted 2026-12-28 native packet. Its accepted graph used
+# graph-v1 and predates the 2026-12-29 graph-v2 resolver. This compatibility
+# path is enabled only when the old resolver, its stable lowering dependencies,
+# and the narrowly extended current materializer all match reviewed SHA-256s.
+HISTORICAL_GRAPH_PACKET_PIN = 'a7e16d59ec4503047669ab68a0c9d68cc08803ef73fa0b00a60214febe9e2792'
+HISTORICAL_GRAPH_RESOLVER_SHA256 = 'be7866eddabf0d6f1eb9c089b30e7a2bdfac449d300ae8c2784fddd8a2574d0e'
+HISTORICAL_MATERIALIZER_COMPAT_SHA256 = '5e2b56314f5438166d8629c26521378279c5b31551afcf7c08efa4df95a0b4ea'
+HISTORICAL_SUPPORT_HASHES = {
+    'contracts.py': 'ec96465ef61feb962587b850041b20c5e01afc439a2be2750497fe589d165727',
+    'kaggle_import_contracts.py': 'd4aab8f6de8688e4a4fd7ff7898d040fd3299bea765a7f196e046457508da6ec',
+    'original_intake.py': '780cb0480249962107ea879a29f6cfc6891ea666121427739dc26a394186de0d',
+    'story_contracts.py': '60f045e0a87d2dfff52fb504bd699091f9c6eb53991ff1bf317f44f225c5e8a7',
+    'geo_migration.py': '4f55d26ee7416f7286210547635f1581c9b46099e9fecae23178b6c8b27e8f34',
+    'source_import.py': '42b17a36985298448e166a2b71b7e753acc4942d54ea3170aa24c361c57f700c',
+    'source_batch.py': 'f7a387d616401775faabc396a9df08ef93190c2132f339808964f220204b173f',
+    'kaggle_source_batch.py': 'dd5be74834c7624f9d49704b8bd1e9da8a9c9ec2d7f27650adcb23869b0d50f1',
+}
+
+
+def historical_graph_packet_fingerprints():
+    import hashlib
+    from pathlib import Path
+    root = Path(__file__).parent
+    stable = {name: expected for name, expected in LOWERING_HASHES.items()
+              if name not in ('kaggle_source_materializer.py', 'source_graph_native.py')}
+    stable.update(HISTORICAL_SUPPORT_HASHES)
+    if not all(hashlib.sha256((root/name).read_bytes()).hexdigest() == expected
+               for name, expected in stable.items()):
+        return frozenset()
+    if hashlib.sha256((root/'source_graph_native_legacy.py').read_bytes()).hexdigest() != HISTORICAL_GRAPH_RESOLVER_SHA256:
+        return frozenset()
+    if hashlib.sha256((root/'kaggle_source_materializer.py').read_bytes()).hexdigest() != HISTORICAL_MATERIALIZER_COMPAT_SHA256:
+        return frozenset()
+    return frozenset({HISTORICAL_GRAPH_PACKET_PIN})
