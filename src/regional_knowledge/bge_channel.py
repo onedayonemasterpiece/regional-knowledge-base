@@ -149,6 +149,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
             service_frames = asyncio.Queue()
             sequence = count()
             probe_nonce = None
+            probe_dirty = False
             cancelled_work = set()
             ready = False
             promoted = False
@@ -429,7 +430,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                     await asyncio.sleep(RECONCILE_SECONDS)
 
             async def receiver(service=False):
-                nonlocal ready, promoted, probe_nonce, runtime_readiness, runtime_blocked, telegram_inflight, telegram_challenge
+                nonlocal ready, promoted, probe_nonce, probe_dirty, runtime_readiness, runtime_blocked, telegram_inflight, telegram_challenge
                 nonlocal stop_checkpoint
                 while True:
                     message = await (service_frames.get() if service else socket.receive())
@@ -464,25 +465,42 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                             continue
                         if 'probe_nonce' in frame and frame['probe_nonce'] != probe_nonce:
                             continue  # An earlier exact-slot challenge was superseded.
+                        if 'probe_nonce' in frame and probe_dirty:
+                            # RESOURCE_RELEASED frames are ordered before the
+                            # worker's RESOURCE_STATE response. Coalesce the
+                            # whole release burst into one fresh slot challenge;
+                            # issuing a nonce per release supersedes each
+                            # preceding response and creates an unbounded
+                            # RESOURCE_PROBE feedback loop.
+                            probe_nonce = await shared.begin_resource_probe(run_id, token, generation)
+                            probe_dirty = False
+                            logger.info(json.dumps({'event':'bge_resource_probe_coalesced',
+                                'run_id':run_id,'connection_generation':generation}))
+                            await send('RESOURCE_PROBE', probe_nonce=probe_nonce)
+                            continue
                         await shared.resource_state(run_id, token, generation,
                             runtime_incarnation=hello['runtime_incarnation'],
                             **{key:value for key,value in frame.items() if key not in common})
                         if 'probe_nonce' in frame:
                             probe_nonce = None
+                            probe_dirty = False
                     elif shared is not None and frame['type'] == 'RESOURCE_RELEASED':
                         _fields(frame, (*common, 'resource_kind', 'resource_id',
                                         'compute_claim', 'dispatch_generation'))
                         changed = await shared.resource_released(run_id, token, generation,
                             runtime_incarnation=hello['runtime_incarnation'],
                             **{key:value for key,value in frame.items() if key not in common})
-                        if changed and (probe_nonce is not None or shared.status()['state'] == 'unknown'):
-                            # A retained release changes the slot version and
-                            # invalidates any outstanding challenge. Preserve
-                            # that re-probe, and also recover when a reconnect
-                            # busy response consumed the previous nonce while
-                            # aggregate debt deliberately remained unknown.
-                            probe_nonce = await shared.begin_resource_probe(run_id, token, generation)
-                            await send('RESOURCE_PROBE', probe_nonce=probe_nonce)
+                        if changed:
+                            if probe_nonce is not None:
+                                # The current challenge is now stale because the
+                                # slot version changed. Wait for its ordered
+                                # RESOURCE_STATE response, then issue one fresh
+                                # challenge for the complete release batch.
+                                probe_dirty = True
+                            elif shared.status()['state'] == 'unknown':
+                                probe_nonce = await shared.begin_resource_probe(run_id, token, generation)
+                                probe_dirty = False
+                                await send('RESOURCE_PROBE', probe_nonce=probe_nonce)
                     elif shared is not None and frame['type'] in ('QUERY_RESULT','SQL_HEALTH_RESULT','PASSAGE_READ_RESULT','STORY_READ_RESULT','FACT_READ_RESULT','SOURCE_READ_RESULT','CASE_READ_RESULT','GEO_READ_RESULT','EDITORIAL_READ_RESULT','SOURCE_GRAPH_READ_RESULT','ACCEPTANCE_READ_RESULT'):
                         events=frame.pop('read_events',None)
                         result = decode_envelope(json.dumps(frame, allow_nan=False,

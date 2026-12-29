@@ -414,6 +414,43 @@ def test_retained_document_release_precedes_probe_idle_and_preserves_result_debt
             assert db.execute('SELECT attempt FROM jobs WHERE id=?', (p.document,)).fetchone()[0] == 1
 
 
+def test_retained_read_release_burst_coalesces_to_one_followup_probe(peer):
+    p = peer
+    reads = []
+    with connect(p) as first:
+        old = attach(p, first)
+        ready(first, old)
+        # Keep several distinct compute claims unresolved while their read
+        # consumers receive their results. The worker's exact release receipts
+        # will be replayed together on the next attachment.
+        for index in range(3):
+            ticket = begin(p, old, f'retained-release-{index}')
+            frame = receive_expected(first, 'QUERY')
+            first.send_json(answer(frame))
+
+            async def delivered(ticket=ticket):
+                return await ticket.result
+
+            assert p.client.portal.call(delivered).mode == 'hybrid'
+            reads.append(frame)
+        assert p.client.portal.call(p.a.status)['state'] == 'busy'
+
+    with connect(p) as second:
+        generation = attach(p, second)
+        challenge = receive_expected(second, 'RESOURCE_PROBE')
+        for frame in reads:
+            release(second, generation, frame)
+        # The old response arrives after the complete release batch. Exactly
+        # one replacement probe must be emitted for the new aggregate slot.
+        send(second, generation, 'RESOURCE_STATE', state='idle',
+            probe_nonce=challenge['probe_nonce'])
+        fresh = receive_expected(second, 'RESOURCE_PROBE')
+        assert fresh['probe_nonce'] != challenge['probe_nonce']
+        ready(second, generation, probe_nonce=fresh['probe_nonce'])
+        assert p.client.portal.call(p.a.status)['state'] == 'idle'
+        heartbeat(second, generation)
+
+
 @pytest.mark.parametrize('bad',[False,True])
 def test_native_diagnostics_use_same_result_and_nonblocking_sink_without_payload(peer,bad):
     from hashlib import sha256
@@ -600,15 +637,24 @@ def test_unknown_aggregate_debt_blocks_stop_until_fresh_idle(peer,monkeypatch):
         begin(p,old,'old-aggregate');frame=receive_expected(first,'QUERY')
     with connect(p) as second:
         generation=attach(p,second)
-        assert second.receive_json()['type']=='RESOURCE_PROBE'
-        release(second,generation,frame)
         challenge=second.receive_json()
         assert challenge['type']=='RESOURCE_PROBE'
+        release(second,generation,frame)
         state=p.client.portal.call(p.a.status)
-        assert state['state']=='unknown' and state['resource'] is None
+        # The aggregate is unknown until a fresh inventory arrives; retain
+        # the previous claim as diagnostic debt rather than reporting idle.
+        assert state['state']=='unknown' and state['resource'].resource_id=='old-aggregate'
         drain['enabled']=True
         heartbeat(second,generation) # No STOP while other native work is unobserved.
-        ready(second,generation,probe_nonce=challenge['probe_nonce'])
+        # The retained release invalidates the first aggregate challenge.
+        # Answer it in order; the server must issue one fresh challenge for
+        # the changed slot, rather than issuing a new nonce for every release.
+        send(second,generation,'RESOURCE_STATE',state='idle',
+            probe_nonce=challenge['probe_nonce'])
+        fresh=second.receive_json()
+        assert fresh['type']=='RESOURCE_PROBE'
+        assert fresh['probe_nonce']!=challenge['probe_nonce']
+        ready(second,generation,probe_nonce=fresh['probe_nonce'])
         stop=second.receive_json()
         assert stop['type']=='STOP' and stop['connection_generation']==generation
 
