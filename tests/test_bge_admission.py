@@ -1,5 +1,6 @@
 """Synthetic existing SQLite identities and an actual-compute stub, no providers."""
 import asyncio
+import json
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
@@ -69,6 +70,75 @@ async def begin(s,name,*,context=None,dialog='dialog-a',generation=None,min_seq=
     context=context or s.context
     return await s.a.begin_read(context,query(context,name,generation or s.generation,min_seq=min_seq),
         dialog_ref=dialog,deadline=time.monotonic()+1.9)
+
+
+class _SourceDispatchStub:
+    def __init__(self,state):
+        self.state=state
+
+    def maintenance_blocks_dispatch(self):
+        return False
+
+    async def authorize_job(self,context,job):
+        return job['actor']
+
+    async def dispatch_payload(self,job_id,*,run_id,token,generation):
+        with self.state.q.connect(write=False) as db:
+            job=db.execute('SELECT id,claim,state,run_id FROM jobs WHERE id=?',(job_id,)).fetchone()
+        assert job is not None and job['state']=='claimed' and job['run_id']==run_id
+        return dict(id=job['id'],claim=job['claim'],kind='source_command',texts=[])
+
+
+def _insert_source_command(s,writer_generation,writer_run_id):
+    actor=s.context.person_id
+    with s.q.connect() as db:
+        db.execute('''CREATE TABLE rkb_writer_generations(
+            writer_generation TEXT PRIMARY KEY,database_generation TEXT NOT NULL,run_id TEXT NOT NULL,
+            stream TEXT NOT NULL,revision INTEGER NOT NULL,retired INTEGER NOT NULL)''')
+        db.execute('INSERT INTO rkb_writer_generations VALUES(?,?,?,?,?,0)',
+            (writer_generation,'database-current',writer_run_id,'source',1))
+        identity=json.dumps(dict(operation_key='accepted-source-op',command_sha256='a'*64,
+            database_generation='database-current',writer_generation=writer_generation,sequence=1))
+        db.execute('''INSERT INTO jobs(id,actor,idempotency,kind,texts,identity,state,created,updated)
+            VALUES('accepted-source-job',?,'accepted-source-job','source_command','[]',?,'pending',1000,1000)''',
+            (actor,identity))
+    s.q._source_commands=_SourceDispatchStub(s)
+    s.a._commands[actor]=object()
+
+
+@pytest.mark.asyncio
+async def test_draining_owner_dispatches_only_its_current_writer_source_command(state):
+    s=state
+    ticket=await begin(s,'search-must-wait')
+    _insert_source_command(s,'writer-current',s.run)
+    with s.q.connect() as db:
+        db.execute("UPDATE runs SET status='draining' WHERE id=?",(s.run,))
+
+    work=await s.q.next_channel_work(s.run,s.token,s.generation)
+    assert work is not None and work.kind=='document'
+    assert work.document_payload['kind']=='source_command'
+    assert not ticket.result.done()  # Search/read serving stays closed during drain.
+    s.a.mark_work_sent(work)
+    with s.q.connect(write=False) as db:
+        row=db.execute("SELECT state,attempt,run_id FROM jobs WHERE id='accepted-source-job'").fetchone()
+    assert tuple(row)==('claimed',1,s.run)
+    assert s.a.status()['pending_reads']==1
+    assert await release(s,work)
+
+
+@pytest.mark.asyncio
+async def test_draining_owner_does_not_dispatch_another_runs_writer_source_command(state):
+    s=state
+    ticket=await begin(s,'search-stays-queued')
+    _insert_source_command(s,'writer-old','old-run')
+    with s.q.connect() as db:
+        db.execute("UPDATE runs SET status='draining' WHERE id=?",(s.run,))
+
+    assert await s.q.next_channel_work(s.run,s.token,s.generation) is None
+    with s.q.connect(write=False) as db:
+        row=db.execute("SELECT state,attempt,run_id FROM jobs WHERE id='accepted-source-job'").fetchone()
+    assert tuple(row)==('pending',0,None)
+    assert not ticket.result.done()
 
 
 @pytest.mark.asyncio

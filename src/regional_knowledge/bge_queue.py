@@ -207,19 +207,44 @@ class BgeQueue:
             AND actor IN (SELECT 'maintenance:'||id FROM runs WHERE status IN ('expired','failed'))""",(now,))
 
     @staticmethod
-    def _dispatch_backlog_pending(db,run_id):
-        """Keep the live native channel while durable source work awaits dispatch.
+    def _source_command_matches_run(db,job,run_id):
+        """Bind drain-only source dispatch to the persisted, non-retired writer."""
+        try:
+            writer_generation=json.loads(job['identity']).get('writer_generation')
+        except (KeyError,TypeError,ValueError):
+            return False
+        if not isinstance(writer_generation,str) or not writer_generation:
+            return False
+        table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rkb_writer_generations'").fetchone()
+        if table is None:
+            return False
+        return db.execute("SELECT 1 FROM rkb_writer_generations WHERE writer_generation=? "
+                          "AND run_id=? AND retired=0 LIMIT 1",(writer_generation,run_id)).fetchone() is not None
 
-        Shared commands and maintenance recovery phases are intentionally not
-        assigned a provider run until the shared-resource admission grants a
-        claim. They therefore cannot be found by the historical run_id fence.
+    @staticmethod
+    def _dispatch_backlog_pending(db,run_id):
+        """Keep this writer's live channel while durable native work awaits dispatch.
+
+        Shared commands have no jobs.run_id until admission claims them. Resolve
+        their exact writer_generation through the existing writer-owner table;
+        stale/retired generations must not hold an unrelated runtime open.
         """
         actor='maintenance:'+run_id
-        if db.execute("SELECT 1 FROM jobs WHERE kind='source_command' "
-                      "AND state IN ('pending','claimed') LIMIT 1").fetchone():
+        writer_table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rkb_writer_generations'").fetchone()
+        if writer_table is not None and db.execute("""SELECT 1 FROM jobs j
+            JOIN rkb_writer_generations w
+              ON w.writer_generation=CASE WHEN json_valid(j.identity)
+                    THEN json_extract(j.identity,'$.writer_generation') END
+            WHERE j.kind='source_command' AND j.state IN ('pending','claimed')
+              AND w.run_id=? AND w.retired=0 LIMIT 1""",(run_id,)).fetchone():
             return True
         return db.execute("SELECT 1 FROM jobs WHERE actor=? AND kind='recovery_phase' "
                           "AND state IN ('pending','claimed') LIMIT 1",(actor,)).fetchone() is not None
+
+    def source_command_matches_run(self,job,run_id):
+        """Read-only admission check for a command's exact persisted writer owner."""
+        with self.connect(write=False) as db:
+            return self._source_command_matches_run(db,job,run_id)
 
     @staticmethod
     def _idle_drain_due(db,run,now):
@@ -953,9 +978,11 @@ class BgeQueue:
             job=db.execute('select * from jobs where id=?',(job_id,)).fetchone()
             if not job or job['kind'] not in ('document','source_command','recovery_phase'):return None
             maintenance=job['kind']=='recovery_phase'
+            draining_source=(job['kind']=='source_command' and run['status']=='draining'
+                and self._source_command_matches_run(db,job,run_id))
             if maintenance:
                 if self._recovery_phases is None or not self._recovery_phases.eligible(job,run,generation):return None
-            elif run['status']!='ready' or run['provider_version'] is None:return None
+            elif (run['status']!='ready' and not draining_source) or run['provider_version'] is None:return None
             if job['kind']=='source_command' and self._source_commands is None:return None
             if job['state']=='claimed' and job['run_id']==run_id and job['lease_until']>now:
                 return self._claim_payload(job)

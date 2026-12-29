@@ -271,8 +271,16 @@ def test_idle_and_rotation_keep_owner_until_pending_native_dispatch_finishes(tmp
     queue.launch_record(run,'fixture/stable',provider_version=7)
     queue.heartbeat(run,token,ready=True)
     actor='maintenance:'+run if actor_kind=='maintenance' else actor_kind
-    identity=json.dumps({'phase':'source_history'} if kind=='recovery_phase' else {'source':'book-ingest'})
+    writer_generation='writer-current'
+    identity=json.dumps({'phase':'source_history'} if kind=='recovery_phase' else
+                        {'source':'book-ingest','writer_generation':writer_generation})
     with queue.connect() as db:
+        if kind=='source_command':
+            db.execute('''CREATE TABLE rkb_writer_generations(
+                writer_generation TEXT PRIMARY KEY,database_generation TEXT NOT NULL,run_id TEXT NOT NULL,
+                stream TEXT NOT NULL,revision INTEGER NOT NULL,retired INTEGER NOT NULL)''')
+            db.execute('INSERT INTO rkb_writer_generations VALUES(?,?,?,?,?,0)',
+                (writer_generation,'database-current',run,'source',1))
         db.execute('''INSERT INTO jobs(id,actor,idempotency,kind,texts,identity,state,created,updated)
             VALUES('pending-native',?, ?, ?, '[]', ?, 'pending',1000,1000)''',
             (actor,'pending-native',kind,identity))
@@ -303,6 +311,26 @@ def test_idle_and_rotation_keep_owner_until_pending_native_dispatch_finishes(tmp
     with queue.connect() as db:
         db.execute("UPDATE jobs SET state='done',updated=? WHERE id='pending-native'",(now[0],))
     assert queue.stop_eligible(run,token,None)
+
+
+@pytest.mark.parametrize(('writer_run','retired'),[
+    ('old-run',0),
+    ('current-run',1),
+])
+def test_dispatch_backlog_ignores_foreign_or_retired_source_command(tmp_path,writer_run,retired):
+    queue=BgeQueue(tmp_path/'queue.sqlite',clock=lambda:1000.)
+    queue.enqueue('actor','seed-run',['seed'])
+    run,_=run_details(queue)
+    with queue.connect() as db:
+        db.execute('''CREATE TABLE rkb_writer_generations(
+            writer_generation TEXT PRIMARY KEY,database_generation TEXT NOT NULL,run_id TEXT NOT NULL,
+            stream TEXT NOT NULL,revision INTEGER NOT NULL,retired INTEGER NOT NULL)''')
+        db.execute('INSERT INTO rkb_writer_generations VALUES(?,?,?,?,?,?)',
+            ('writer-stale','database-old',writer_run,'source',1,retired))
+        db.execute('''INSERT INTO jobs(id,actor,idempotency,kind,texts,identity,state,created,updated)
+            VALUES('stale-native','reader','stale-native','source_command','[]',?,'pending',1000,1000)''',
+            (json.dumps({'writer_generation':'writer-stale','operation_key':'old-operation'}),))
+        assert not queue._dispatch_backlog_pending(db,run)
 
 
 @pytest.mark.parametrize("age,ready_age,expected", [
