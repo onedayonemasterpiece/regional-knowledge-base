@@ -415,6 +415,43 @@ def test_retained_document_release_precedes_probe_idle_and_preserves_result_debt
 
 
 @pytest.mark.parametrize('bad',[False,True])
+def test_retained_read_release_burst_coalesces_to_one_followup_probe(peer):
+    p = peer
+    reads = []
+    with connect(p) as first:
+        old = attach(p, first)
+        ready(first, old)
+        # Keep several distinct compute claims unresolved while their read
+        # consumers receive their results. The worker's exact release receipts
+        # will be replayed together on the next attachment.
+        for index in range(3):
+            ticket = begin(p, old, f'retained-release-{index}')
+            frame = receive_expected(first, 'QUERY')
+            first.send_json(answer(frame))
+
+            async def delivered(ticket=ticket):
+                return await ticket.result
+
+            assert p.client.portal.call(delivered).mode == 'hybrid'
+            reads.append(frame)
+        assert p.client.portal.call(p.a.status)['state'] == 'busy'
+
+    with connect(p) as second:
+        generation = attach(p, second)
+        challenge = receive_expected(second, 'RESOURCE_PROBE')
+        for frame in reads:
+            release(second, generation, frame)
+        # The old response arrives after the complete release batch. Exactly
+        # one replacement probe must be emitted for the new aggregate slot.
+        send(second, generation, 'RESOURCE_STATE', state='idle',
+            probe_nonce=challenge['probe_nonce'])
+        fresh = receive_expected(second, 'RESOURCE_PROBE')
+        assert fresh['probe_nonce'] != challenge['probe_nonce']
+        ready(second, generation, probe_nonce=fresh['probe_nonce'])
+        assert p.client.portal.call(p.a.status)['state'] == 'idle'
+        heartbeat(second, generation)
+
+
 def test_native_diagnostics_use_same_result_and_nonblocking_sink_without_payload(peer,bad):
     from hashlib import sha256
     p=peer
