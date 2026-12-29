@@ -46,15 +46,28 @@ class S3ObjectStore:
     def __init__(self, config: S3Config) -> None:
         try:
             import boto3
+            from botocore.config import Config
         except ImportError as exc:  # pragma: no cover - deployment packaging guard
             raise RuntimeError("install the 'ingest' extra for S3 support") from exc
         self.bucket = config.bucket
+        # The recovery journal performs conditional writes while a durable
+        # writer-publication fence is held. An unbounded SDK request can keep
+        # an already-restored notebook waiting for its finish/READY dispatch
+        # until the controller expires it. Keep each network attempt bounded;
+        # lost acknowledgements remain UNKNOWN and are reconciled by exact
+        # object readback under the existing publication fence.
+        client_config = Config(
+            connect_timeout=5,
+            read_timeout=20,
+            retries={"mode": "standard", "total_max_attempts": 3},
+        )
         self.client = boto3.client(
             "s3",
             endpoint_url=config.endpoint_url,
             region_name=config.region_name,
             aws_access_key_id=config.access_key_id,
             aws_secret_access_key=config.secret_access_key,
+            config=client_config,
         )
 
     async def get_range(self, key: str, start: int, end: int) -> bytes:
