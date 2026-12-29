@@ -343,7 +343,13 @@ class NativeSnapshotFactory:
         if not self.current(binding):raise SnapshotError('native_restore_binding_changed')
 
     def _operation_current(self,binding):
-        if not self.operation_current(binding):raise SnapshotError('native_restore_binding_changed')
+        # Legacy/test-created factories without the optional predicate remain
+        # bound to the strict socket-generation check.
+        predicate=getattr(self,'operation_current',None)
+        if predicate is None:
+            self._current(binding)
+            return
+        if not predicate(binding):raise SnapshotError('native_restore_binding_changed')
 
     def _versions(self,versions):
         validate_versions(versions)

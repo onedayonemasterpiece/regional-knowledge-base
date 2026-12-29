@@ -1,4 +1,5 @@
 """A new API cannot get ahead of the actual writer's loaded code."""
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -11,33 +12,13 @@ from regional_knowledge.source_stage import canonical,digest
 from test_kaggle_target_runtime import spec
 
 
-def test_accepted_prefix_rejection_exception_requires_exact_notebook_bundle_pins(monkeypatch):
+def test_accepted_prefix_rejection_exception_closes_when_pinned_restore_contract_changes():
     source=Path(__file__).resolve().parents[1]
-    original=rollout.source_bundle
-    assert accepted_prefix_rejection_safe(source)
-
-    for changed_path in (
-        'regional_knowledge/kaggle_source_batch.py',
-        'regional_knowledge/kaggle_source_commands.py',
-        'regional_knowledge/kaggle_apply.py',
-    ):
-        def changed_bundle(repository, changed_path=changed_path):
-            relative, encoded, entries=original(repository)
-            mutated=[dict(entry) for entry in entries]
-            matches=[entry for entry in mutated
-                if entry['name'].endswith('/'+changed_path)]
-            assert len(matches)==1
-            matches[0]['sha256']='0'*64
-            return relative, encoded, mutated
-        monkeypatch.setattr(rollout,'source_bundle',changed_bundle)
-        assert not accepted_prefix_rejection_safe(source)
-        monkeypatch.setattr(rollout,'source_bundle',original)
-
-    def missing_executor(repository):
-        relative, encoded, entries=original(repository)
-        return relative, encoded, [entry for entry in entries
-            if not entry['name'].endswith('/regional_knowledge/kaggle_source_commands.py')]
-    monkeypatch.setattr(rollout,'source_bundle',missing_executor)
+    # The reconnect-safe restore change modifies two files in the exact
+    # accepted-prefix exception allowlist. Do not refresh that allowlist here:
+    # until a new snapshot/attestation exists, the narrow exception must close.
+    assert hashlib.sha256((source/'src/regional_knowledge/kaggle_recovery_phases.py').read_bytes()).hexdigest() != rollout.ACCEPTED_PREFIX_REJECTION_PINS['regional_knowledge/kaggle_recovery_phases.py']
+    assert hashlib.sha256((source/'src/regional_knowledge/kaggle_target_runtime.py').read_bytes()).hexdigest() != rollout.ACCEPTED_PREFIX_REJECTION_PINS['regional_knowledge/kaggle_target_runtime.py']
     assert not accepted_prefix_rejection_safe(source)
 
 
