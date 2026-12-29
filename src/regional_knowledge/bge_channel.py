@@ -475,9 +475,12 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                         changed = await shared.resource_released(run_id, token, generation,
                             runtime_incarnation=hello['runtime_incarnation'],
                             **{key:value for key,value in frame.items() if key not in common})
-                        if probe_nonce is not None and changed:
-                            # A retained release changes the slot version. A
-                            # challenge issued before it cannot establish idle.
+                        if changed and (probe_nonce is not None or shared.status()['state'] == 'unknown'):
+                            # A retained release changes the slot version and
+                            # invalidates any outstanding challenge. Preserve
+                            # that re-probe, and also recover when a reconnect
+                            # busy response consumed the previous nonce while
+                            # aggregate debt deliberately remained unknown.
                             probe_nonce = await shared.begin_resource_probe(run_id, token, generation)
                             await send('RESOURCE_PROBE', probe_nonce=probe_nonce)
                     elif shared is not None and frame['type'] in ('QUERY_RESULT','SQL_HEALTH_RESULT','PASSAGE_READ_RESULT','STORY_READ_RESULT','FACT_READ_RESULT','SOURCE_READ_RESULT','CASE_READ_RESULT','GEO_READ_RESULT','EDITORIAL_READ_RESULT','SOURCE_GRAPH_READ_RESULT','ACCEPTANCE_READ_RESULT'):

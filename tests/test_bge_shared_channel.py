@@ -218,6 +218,11 @@ def test_ready_typed_hybrid_delivery_does_not_release_compute(peer, large):
         assert received.mode == 'hybrid' and received.observed_data_seq == 7
         assert len(received.evidence) == (3 if large else 0)
         assert p.client.portal.call(p.a.status)['state'] == 'busy'
+        # RESULT completes the consumer, so the channel may cancel any
+        # remaining worker-side tail while retaining the actual compute slot.
+        first_cancel = receive_expected(socket, 'CANCEL_QUERY')
+        assert first_cancel['request_id'] == 'first-read'
+        assert len(p.client.portal.call(p.a.dispatched_reads)) == 1
         second = begin(p, generation, 'second-read')
         following = receive_expected(socket, 'QUERY')
         assert not p.client.portal.call(second.result.done)
@@ -606,6 +611,53 @@ def test_unknown_aggregate_debt_blocks_stop_until_fresh_idle(peer,monkeypatch):
         ready(second,generation,probe_nonce=challenge['probe_nonce'])
         stop=second.receive_json()
         assert stop['type']=='STOP' and stop['connection_generation']==generation
+
+
+def test_busy_reconnect_observation_then_release_issues_fresh_aggregate_probe(peer):
+    p=peer
+
+    async def wait_for_slot(predicate):
+        async with asyncio.timeout(1):
+            while not predicate():
+                await asyncio.sleep(.01)
+
+    with connect(p) as first:
+        old_generation=attach(p,first)
+        ready(first,old_generation)
+        begin(p,old_generation,'retained-read-busy-probe')
+        query=receive_expected(first,'QUERY')
+
+    # The next WSS generation inherits one outstanding read. Its busy
+    # observation is not an aggregate inventory and must leave the slot unknown.
+    with connect(p) as second:
+        generation=attach(p,second)
+        challenge=second.receive_json()
+        assert challenge['type']=='RESOURCE_PROBE'
+        old_version=p.a._slot_version
+        send(second,generation,'RESOURCE_STATE',state='busy',
+            resource_kind='read',resource_id=query['request_id'],
+            compute_claim=query['compute_claim'],
+            dispatch_generation=query['connection_generation'],
+            probe_nonce=challenge['probe_nonce'])
+        p.client.portal.call(wait_for_slot,
+            lambda:p.a._slot_version is not old_version and p.a._probe is None)
+        assert p.client.portal.call(p.a.status)['state']=='unknown'
+        assert p.a._probe is None  # The busy answer consumed the first nonce.
+
+        version_before_release=p.a._slot_version
+        release(second,generation,query)
+        p.client.portal.call(wait_for_slot,
+            lambda:p.a._slot_version is not version_before_release and p.a._probe is not None)
+        # A material release removes one retained claim, but aggregate state
+        # stays unknown until the worker takes a fresh ordered idle snapshot.
+        assert p.client.portal.call(p.a.status)['state']=='unknown'
+        assert p.a._probe is not None, 'release after busy must trigger a new aggregate probe'
+        fresh=receive_expected(second,'RESOURCE_PROBE')
+        assert fresh['probe_nonce']==p.a._probe[0]
+        idle_version=p.a._slot_version
+        send(second,generation,'RESOURCE_STATE',state='idle',probe_nonce=fresh['probe_nonce'])
+        p.client.portal.call(wait_for_slot,lambda:p.a._slot_version is not idle_version)
+        assert p.client.portal.call(p.a.status)['state']=='idle'
 
 
 def test_native_scheduled_rotation_serial_handoff_keeps_reads_and_wakes_without_request(auth,tmp_path):
