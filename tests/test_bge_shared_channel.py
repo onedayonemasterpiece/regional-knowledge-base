@@ -481,12 +481,16 @@ def test_retained_release_replay_window_covers_every_worker_receipt(peer):
         slot_version = p.a._slot_version
         for frame in frames:
             release(socket, generation, frame)
+        heartbeat(socket, generation)  # Ordered barrier after all duplicate receipts.
         assert p.client.portal.call(lambda: p.a._slot_version is slot_version)
 
         send(socket, generation, 'RESOURCE_STATE', state='idle',
             probe_nonce=fresh['probe_nonce'])
-        p.client.portal.call(lambda: p.a.status()['state'] == 'idle')
-        heartbeat(socket, generation)
+        async def idle():
+            async with asyncio.timeout(1):
+                while p.a.status()['state'] != 'idle':
+                    await asyncio.sleep(.005)
+        p.client.portal.call(idle)
 
 
 @pytest.mark.parametrize('bad',[False,True])
