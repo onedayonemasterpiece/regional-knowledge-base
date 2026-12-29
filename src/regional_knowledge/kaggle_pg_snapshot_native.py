@@ -318,13 +318,15 @@ class NativeSnapshotFactory:
                  workspace_private_current,native_uid,native_gid,acquire=None,
                  upload_ticket=None,
                  limits=SnapshotLimits(),connect=psycopg.AsyncConnection.connect,
-                 spawn=asyncio.create_subprocess_exec,probe=None):
+                 spawn=asyncio.create_subprocess_exec,probe=None,operation_current=None):
         if (type(tools) is not PhysicalPgTools or not callable(executor_factory)
-                or not callable(current) or not callable(workspace_private_current)
+                or not callable(current) or operation_current is not None and not callable(operation_current)
+                or not callable(workspace_private_current)
                 or not isinstance(identity,tuple) or len(identity)!=3):
             raise TypeError('fixed native restore deployment required')
         self.tools,self.database,self.identity,self.registry=tools,database,identity,registry
         self.executor_factory,self.current=executor_factory,current
+        self.operation_current=operation_current or current
         self._custom_probe=probe is not None
         self.workspace_private_current=workspace_private_current
         self.native_uid,self.native_gid=native_uid,native_gid
@@ -339,6 +341,9 @@ class NativeSnapshotFactory:
 
     def _current(self,binding):
         if not self.current(binding):raise SnapshotError('native_restore_binding_changed')
+
+    def _operation_current(self,binding):
+        if not self.operation_current(binding):raise SnapshotError('native_restore_binding_changed')
 
     def _versions(self,versions):
         validate_versions(versions)
@@ -580,7 +585,12 @@ class NativeSnapshotFactory:
             executor=self.executor_factory(acquire=candidate.acquire,registry=self.registry,database=original,
                 run_id=self.identity[0],launch_nonce=self.identity[1],runtime_incarnation=self.identity[2])
             session=_NativeSession(candidate,m,control_bytes,binding,executor,[])
-            self._sessions.add(session);self._current(binding)
+            # This private candidate belongs to a dispatch already authenticated
+            # by WorkerRecoveryPhases. Its expensive isolated restore may finish
+            # after WSS detaches, but only for the same run/runtime incarnation.
+            # New phases and the later READY handover still require current().
+            self._operation_current(binding)
+            self._sessions.add(session)
             return session
         except BaseException:
             await candidate.aclose();self._owned_candidates.discard(candidate);raise

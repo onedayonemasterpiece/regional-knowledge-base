@@ -42,9 +42,14 @@ async def test_prepare_waiting_for_runtime_survives_same_run_reattachment():
     calls=[]
     try:
         await asyncio.sleep(.04)
+        old_binding=('same-run','same-incarnation',1)
+        assert owner.operation_current(old_binding)
         owner.detached(1)
+        assert not owner.current(old_binding)
+        assert owner.operation_current(old_binding)
         await asyncio.sleep(.04)
         owner.attached(2,runtime_incarnation='same-incarnation')
+        assert owner.operation_current(old_binding)
         async def recovery(observed):
             calls.append(observed)
             return {'handle':'same-restore'}
@@ -57,6 +62,7 @@ async def test_prepare_waiting_for_runtime_survives_same_run_reattachment():
         closing=asyncio.create_task(owner(dict(frame,connection_generation=2)))
         await asyncio.sleep(.04)
         owner.closed=True
+        assert not owner.operation_current(old_binding)
         with pytest.raises(ValueError,match='attachment changed'):
             await closing
         assert len(calls)==1
@@ -134,6 +140,9 @@ def test_real_generated_restore_entrypoint_waits_native_capability_and_refuses_w
     monkeypatch.setattr('regional_knowledge.kaggle_target_runtime.TargetRuntime',Runtime)
     async def build(**kw):
         events.append('factory-configured')
+        assert callable(kw['operation_current'])
+        assert kw['operation_current']((run,'incarnation',1))
+        assert not kw['operation_current']((run,'other-incarnation',1))
         assert kw['ticket_channel'] is retained[0].ticket_channel
         assert kw['tools']['registry_sha256']==config['target_runtime']['registry_sha256']
         assert callable(kw['acquire']) and kw['limits'].max_archive_bytes==1024**2
@@ -177,6 +186,8 @@ def test_real_generated_restore_entrypoint_waits_native_capability_and_refuses_w
                 await runtime(dict(frame,runtime_incarnation='forged'))
             runtime.detached(1)
             with pytest.raises(ValueError,match='attachment'):await runtime(frame)
+            assert not runtime.current((run,'incarnation',1))
+            assert runtime.operation_current((run,'incarnation',1))
             runtime.attached(2,runtime_incarnation='incarnation');runtime.detached(1)
             assert runtime.current((run,'incarnation',2))
             await runtime(dict(frame,connection_generation=2))

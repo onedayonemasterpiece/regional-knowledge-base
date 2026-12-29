@@ -44,7 +44,7 @@ def _download_ticket_matches(blob,ticket,dataset_checkpoint=None):
 
 async def build_recovery_worker(*,native_bundle,database,identity,tools,native_uid,native_gid,
                                 current,workspace_private_current,workspace,upload=None,download=None,
-                                ticket_channel=None,transfer=None,acquire=None,limits=None,model_pins=None,sql_root=None,dataset_checkpoint=None,source_materializer=None):
+                                ticket_channel=None,transfer=None,acquire=None,limits=None,model_pins=None,sql_root=None,dataset_checkpoint=None,source_materializer=None,operation_current=None):
     """Construct the real native owner from the retained Stage0 verification.
 
     tools declares each binary's bundle-relative path and exact --version output.
@@ -107,7 +107,8 @@ async def build_recovery_worker(*,native_bundle,database,identity,tools,native_u
     factory=NativeSnapshotFactory(tools=PhysicalPgTools(**binaries),database=database,identity=identity,
         registry=registry,executor_factory=(WorkerSourceExecutor
             if source_materializer is None else __import__('functools').partial(WorkerSourceExecutor,materializer=source_materializer)),
-        current=current,workspace_private_current=workspace_private_current,native_uid=native_uid,
+        current=current,operation_current=operation_current or current,
+        workspace_private_current=workspace_private_current,native_uid=native_uid,
         native_gid=native_gid,acquire=acquire,upload_ticket=upload,limits=limits or SnapshotLimits())
     if dataset_checkpoint is not None:
         from .kaggle_dataset_base import DatasetCheckpoint
