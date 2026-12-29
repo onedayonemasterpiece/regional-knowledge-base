@@ -414,7 +414,6 @@ def test_retained_document_release_precedes_probe_idle_and_preserves_result_debt
             assert db.execute('SELECT attempt FROM jobs WHERE id=?', (p.document,)).fetchone()[0] == 1
 
 
-@pytest.mark.parametrize('bad',[False,True])
 def test_retained_read_release_burst_coalesces_to_one_followup_probe(peer):
     p = peer
     reads = []
@@ -452,6 +451,7 @@ def test_retained_read_release_burst_coalesces_to_one_followup_probe(peer):
         heartbeat(second, generation)
 
 
+@pytest.mark.parametrize('bad',[False,True])
 def test_native_diagnostics_use_same_result_and_nonblocking_sink_without_payload(peer,bad):
     from hashlib import sha256
     p=peer
