@@ -50,6 +50,18 @@ async def test_packet_uses_two_encoders_outside_pg_and_installs_each_input_once(
         return vector
     token = REMOTE_ENCODERS.set((lambda text: encode('helper', text),))
     try:
+        if previous:
+            from regional_knowledge.kaggle_source_materializer import SourceMaterializationRejected
+            with pytest.raises(SourceMaterializationRejected,match='accepted_native_materializer_unavailable'):
+                await batch.materialize_packet(
+                    SimpleNamespace(_current=lambda: None, encode=lambda text: encode('master', text)),
+                    SimpleNamespace(ids={'source_id': 'fictional'}, operation_key='op', sequence=1,
+                        encode=lambda: b'command'), acquire=acquire,
+                    database=SimpleNamespace(database_generation='db', writer_generation='w'))
+            assert computed == []
+            assert installed == []
+            assert reached == set()
+            return
         await batch.materialize_packet(
             SimpleNamespace(_current=lambda: None, encode=lambda text: encode('master', text)),
             SimpleNamespace(ids={'source_id': 'fictional'}, operation_key='op', sequence=1,
@@ -58,7 +70,7 @@ async def test_packet_uses_two_encoders_outside_pg_and_installs_each_input_once(
     finally:REMOTE_ENCODERS.reset(token)
     assert sorted(computed) == ['Fictional a', 'Fictional b']
     assert installed == ['a', 'b', 'cached']
-    assert reached == ({'master'} if previous else {'master', 'helper'})
+    assert reached == {'master', 'helper'}
 
 
 def test_previous_packet_contract_is_not_an_alias_for_changed_lowering(monkeypatch):
