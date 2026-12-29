@@ -192,9 +192,14 @@ def _resolve(*,source_id,person_id,bundles,poi_facts,regions,passages,findings,b
             if (normalize_alias(spelling)!=normalize_alias(n.canonical_label)
                     and n.evidence.exact_quote and spelling in n.evidence.exact_quote):
                 normal=normalize_alias(spelling)
-                aliases.append(dict(alias_id=str(uuid5(UUID(ident),f'alias:{source_id}:1:{normal}')),
-                    value=spelling,normalized_value=normal,language=None,alias_type='spelling_variant',
-                    time_scope=None,evidence=proof,research_sources=[]))
+                # An explicit model alias with this normalized spelling is
+                # already stronger evidence and may carry language metadata.
+                # Do not synthesize a second alias row with a different nullable
+                # language field under the same deterministic alias_id.
+                if not any(alias['normalized_value']==normal for alias in aliases):
+                    aliases.append(dict(alias_id=str(uuid5(UUID(ident),f'alias:{source_id}:1:{normal}')),
+                        value=spelling,normalized_value=normal,language=None,alias_type='spelling_variant',
+                        time_scope=None,evidence=proof,research_sources=[]))
             if n.canonical_poi_ref:owner_ref(n.canonical_poi_ref,'street_story')
             for ref in n.map_refs:owner_ref(ref,'cartography')
             metadata=dict(review_note=n.review_note,poi_locator=n.poi_locator.model_dump(mode='json') if n.poi_locator else None,

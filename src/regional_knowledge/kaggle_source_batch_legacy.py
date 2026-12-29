@@ -126,7 +126,7 @@ LOWERING_HASHES = {'bge_contract.py': 'b9994a74bb5590eaba510a8bc7ccd6a6eda390306
  'source_activation.py': 'eea45b478c6543039e6b4e8561e9fcccc61c9361ee54764a9c8daede87e4de3a',
  'source_batch_context.py': 'f665fc61cfa32111a5f3cdf0b1458e6c557ab83384ae1201f03c5296bb0d490d',
  'source_batch_selection.py': '7b74e01f16ddb474e5936776322268a5dad9c051ffe4fb2866890b3a0524ad96',
- 'source_graph_native.py': 'be7866eddabf0d6f1eb9c089b30e7a2bdfac449d300ae8c2784fddd8a2574d0e',
+ 'source_graph_native.py': '5a55dafbaa8180fbd81ca8c53d3cde8f336ff5b0f110e82ddb923fab5923c01b',
  'source_manifest.py': '566f75c7d0d6ae7354f0969536a9dc9387b05269a6068de0a8e8b7efa400d2d9',
  'source_packet_tails.py': '58744381c1e0339a2b9e6d37eaf70d6643d4314a8185167a0efaa8e6cbe94ebe',
  'source_stage.py': '8fb523b81a90e6d02c91982f37ceb5864f358798ffd73ff6eaa3f3fe42a08320',
