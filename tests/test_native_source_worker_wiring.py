@@ -301,7 +301,8 @@ async def test_failed_exact_accepted_proof_is_not_skipped_before_prehook(route, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('route', [SEAL_ROUTE, MATERIALIZE_ROUTE])
 @pytest.mark.parametrize('reason', ['native_source_stage_requires_review',
-    'complete_native_input_exceeds_512_tokens:chunk_key=Page-0.body:tokens=513'])
+    'complete_native_input_exceeds_512_tokens:chunk_key=Page-0.body:tokens=513',
+    'accepted_native_materializer_unavailable'])
 async def test_content_rejection_uses_ordinary_apply_and_preserves_rejected_receipt(route, monkeypatch, reason):
     value = await worker_fixture(route, monkeypatch,
         materializer_error=SourceMaterializationRejected(reason),

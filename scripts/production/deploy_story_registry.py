@@ -42,6 +42,8 @@ BGE_CONTROLLER_OVERRIDE = UNIT_DIR / "regional-knowledge-bge-controller.service.
 GRAPH_OVERRIDE = UNIT_DIR / "regional-knowledge-graph-discovery.service.d/90-model-led-locations.conf"
 INDEXER_OVERRIDE = UNIT_DIR / "regional-knowledge-indexing.service.d/90-story-ingestion.conf"
 BRANCH = "chatgpt/auto-story-extract-on-book-ingest-20261009"
+# The narrow accepted-prefix rejection proof is itself code: pin it before import.
+ACCEPTED_PREFIX_REJECTION_HELPER_SHA256 = "ad29d4d2ec4a0538233eda82ee1cf25a78a95030ea0435a90b4e936ceec09667"
 ARCHIVE_ENV = STATE / "archive-s2s-pythonpath.env"
 LATE_PIN_NAME = "zzzzzzzzzzzzzz-local-archive-20261018.conf"
 _UNSET = object()
@@ -438,6 +440,17 @@ def running_source(unit):
     return (Path("/proc") / pid / "cwd").resolve(strict=True)
 
 
+def accepted_prefix_rejection_helper_matches(source):
+    """Return true only for the exact reviewed checkpoint-exception helper."""
+    path = Path(source) / "src/regional_knowledge/kaggle_compute_rollout.py"
+    try:
+        return (path.is_file()
+                and hashlib.sha256(path.read_bytes()).hexdigest()
+                    == ACCEPTED_PREFIX_REJECTION_HELPER_SHA256)
+    except OSError:
+        return False
+
+
 def compiler_checkpoint_preflight(source):
     """A changed compiler needs the accepted prefix saved before rollout."""
     current = running_source(SERVICE)
@@ -450,11 +463,24 @@ def compiler_checkpoint_preflight(source):
         (base, latest), = db.execute("SELECT checkpoint_json,latest_json FROM rkb_dataset_recovery_store").fetchall()
         saved = json.loads(latest or base)["base_sequence"]
     if saved < accepted:
-        if (source / 'src/regional_knowledge/kaggle_compute_rollout.py').is_file():
-            proof = ("import sys; from regional_knowledge.kaggle_compute_rollout import packet_runtime_accepts; "
-                     "print(packet_runtime_accepts(sys.argv[1],sys.argv[2],sys.argv[3]))")
-            if cmd("env", "PYTHONPATH="+str(source/'src'),sys.executable,"-c",proof,
-                   STATE/'bge/queue.sqlite',source,pins[0]) == "True":return
+        rollout_module = source / 'src/regional_knowledge/kaggle_compute_rollout.py'
+        if accepted_prefix_rejection_helper_matches(source):
+            # The only checkpoint exception is the exact reviewed proof code
+            # plus exact controller and complete notebook code-bundle pins.
+            # It does not depend on a live target: it safely settles old
+            # incompatible accepted packets as durable rejected_precondition.
+            rejection_proof = (
+                "import sys; from regional_knowledge.kaggle_compute_rollout import accepted_prefix_rejection_safe; "
+                "print(accepted_prefix_rejection_safe(sys.argv[1]))")
+            if cmd("env", "PYTHONPATH="+str(source/'src'),sys.executable,"-c",
+                   rejection_proof,source) == "True":
+                return
+        # Existing legacy compatibility remains independent of the new helper
+        # pin and still requires a ready, generation-matched runtime code attestation.
+        proof = ("import sys; from regional_knowledge.kaggle_compute_rollout import packet_runtime_accepts; "
+                 "print(packet_runtime_accepts(sys.argv[1],sys.argv[2],sys.argv[3]))")
+        if rollout_module.is_file() and cmd("env", "PYTHONPATH="+str(source/'src'),sys.executable,"-c",proof,
+               STATE/'bge/queue.sqlite',source,pins[0]) == "True":return
         raise RuntimeError("compiler changed: wait for the accepted prefix checkpoint before rollout")
 
 

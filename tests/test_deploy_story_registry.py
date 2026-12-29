@@ -403,6 +403,60 @@ class CompilerCheckpointTests(unittest.TestCase):
                             self.assertIn("PYTHONPATH=" + str(source / "src"), commands.call_args_list[2].args)
                             self.assertIn("materializer_fingerprint", commands.call_args_list[2].args[-1])
 
+    def test_exact_rejection_bundle_pin_allows_safe_checkpoint_frontier_advance(self):
+        import json
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "bge").mkdir()
+            with sqlite3.connect(state / "bge/queue.sqlite") as db:
+                db.execute("CREATE TABLE rkb_control_spool_meta(id INTEGER, accepted_sequence INTEGER)")
+                db.execute("INSERT INTO rkb_control_spool_meta VALUES(1,1040)")
+                db.execute("CREATE TABLE rkb_dataset_recovery_store(checkpoint_json TEXT, latest_json TEXT)")
+                db.execute("INSERT INTO rkb_dataset_recovery_store VALUES(?,?)",
+                           (json.dumps({"base_sequence": 948}), json.dumps({"base_sequence": 1019})))
+            source = state / "candidate"
+            (source / "src/regional_knowledge").mkdir(parents=True)
+            helper = Path(__file__).resolve().parents[1] / "src/regional_knowledge/kaggle_compute_rollout.py"
+            (source / "src/regional_knowledge/kaggle_compute_rollout.py").write_bytes(helper.read_bytes())
+            self.assertTrue(deploy.accepted_prefix_rejection_helper_matches(source))
+            current = state / "current"
+            with mock.patch.object(deploy, "STATE", state):
+                with mock.patch.object(deploy, "running_source", return_value=current):
+                    with mock.patch.object(deploy, "cmd", side_effect=["old-fingerprint", "new-fingerprint", "True"]) as commands:
+                        deploy.compiler_checkpoint_preflight(source)
+            self.assertEqual(commands.call_count, 3)
+            proof = commands.call_args_list[2].args[4]
+            self.assertIn("accepted_prefix_rejection_safe", proof)
+            self.assertNotIn("packet_runtime_accepts", proof)
+
+    def test_unpinned_bundle_still_requires_checkpoint_or_runtime_attestation(self):
+        import json
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "bge").mkdir()
+            with sqlite3.connect(state / "bge/queue.sqlite") as db:
+                db.execute("CREATE TABLE rkb_control_spool_meta(id INTEGER, accepted_sequence INTEGER)")
+                db.execute("INSERT INTO rkb_control_spool_meta VALUES(1,1040)")
+                db.execute("CREATE TABLE rkb_dataset_recovery_store(checkpoint_json TEXT, latest_json TEXT)")
+                db.execute("INSERT INTO rkb_dataset_recovery_store VALUES(?,?)",
+                           (json.dumps({"base_sequence": 948}), json.dumps({"base_sequence": 1019})))
+            source = state / "candidate"
+            (source / "src/regional_knowledge").mkdir(parents=True)
+            (source / "src/regional_knowledge/kaggle_compute_rollout.py").write_text("# unpinned helper")
+            current = state / "current"
+            with mock.patch.object(deploy, "STATE", state):
+                with mock.patch.object(deploy, "running_source", return_value=current):
+                    with mock.patch.object(deploy, "cmd", side_effect=["old-fingerprint", "new-fingerprint", "False", "False"]) as commands:
+                        with self.assertRaisesRegex(RuntimeError, "checkpoint"):
+                            deploy.compiler_checkpoint_preflight(source)
+            self.assertEqual(commands.call_count, 3)
+            self.assertIn("packet_runtime_accepts", commands.call_args_list[2].args[4])
+            self.assertFalse(deploy.accepted_prefix_rejection_helper_matches(source))
+
     def test_installation_runs_compiler_guard_before_configuration_or_service_effects(self):
         with mock.patch.object(deploy, "materialize", return_value=Path("/candidate")), \
              mock.patch.object(deploy, "verify_imports"), \

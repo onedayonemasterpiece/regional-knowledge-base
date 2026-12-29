@@ -4,11 +4,57 @@ from pathlib import Path
 import sqlite3
 
 import regional_knowledge.kaggle_compute_rollout as rollout
-from regional_knowledge.kaggle_compute_rollout import packet_runtime_accepts
+from regional_knowledge.kaggle_compute_rollout import accepted_prefix_rejection_safe, packet_runtime_accepts
 from regional_knowledge.kaggle_source_batch_legacy import previous_packet_fingerprints
 from regional_knowledge.kaggle_target_launch import source_bundle
 from regional_knowledge.source_stage import canonical,digest
 from test_kaggle_target_runtime import spec
+
+
+def test_accepted_prefix_rejection_exception_requires_exact_notebook_bundle_pins(monkeypatch):
+    source=Path(__file__).resolve().parents[1]
+    original=rollout.source_bundle
+    assert accepted_prefix_rejection_safe(source)
+
+    for changed_path in (
+        'regional_knowledge/kaggle_source_batch.py',
+        'regional_knowledge/kaggle_source_commands.py',
+        'regional_knowledge/kaggle_apply.py',
+    ):
+        def changed_bundle(repository, changed_path=changed_path):
+            relative, encoded, entries=original(repository)
+            mutated=[dict(entry) for entry in entries]
+            matches=[entry for entry in mutated
+                if entry['name'].endswith('/'+changed_path)]
+            assert len(matches)==1
+            matches[0]['sha256']='0'*64
+            return relative, encoded, mutated
+        monkeypatch.setattr(rollout,'source_bundle',changed_bundle)
+        assert not accepted_prefix_rejection_safe(source)
+        monkeypatch.setattr(rollout,'source_bundle',original)
+
+    def missing_executor(repository):
+        relative, encoded, entries=original(repository)
+        return relative, encoded, [entry for entry in entries
+            if not entry['name'].endswith('/regional_knowledge/kaggle_source_commands.py')]
+    monkeypatch.setattr(rollout,'source_bundle',missing_executor)
+    assert not accepted_prefix_rejection_safe(source)
+
+
+def test_controller_side_bundle_builder_and_rotation_code_are_also_pinned(monkeypatch):
+    source=Path(__file__).resolve().parents[1]
+    original=Path.read_bytes
+    for relative in (
+        'src/regional_knowledge/kaggle_target_launch.py',
+        'scripts/production/bge_kaggle_controller.py',
+    ):
+        changed_path=source/relative
+        def changed(path,changed_path=changed_path):
+            raw=original(path)
+            return raw+b'\\n# drift' if path==changed_path else raw
+        monkeypatch.setattr(Path,'read_bytes',changed)
+        assert not accepted_prefix_rejection_safe(source)
+        monkeypatch.setattr(Path,'read_bytes',original)
 
 
 def test_only_ready_attested_declared_legacy_contract_allows_rollout(tmp_path,monkeypatch):
