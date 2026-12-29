@@ -1663,7 +1663,8 @@ async def test_unpublished_rejected_page_four_stays_retry_cursor(native_intake):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('postgres',[False,True])
 @pytest.mark.parametrize('masked',[False,True])
-async def test_masked_packet_rejection_logs_origin_and_retains_safe_diagnostic(native_intake,monkeypatch,caplog,postgres,masked):
+@pytest.mark.parametrize('masked_reason',['native_source_packet_input_invalid','accepted_native_materializer_unavailable'])
+async def test_masked_packet_rejection_logs_origin_and_retains_safe_diagnostic(native_intake,monkeypatch,caplog,postgres,masked,masked_reason):
     from contextlib import asynccontextmanager
     import logging
     import regional_knowledge.kaggle_apply as apply_module
@@ -1696,7 +1697,7 @@ async def test_masked_packet_rejection_logs_origin_and_retains_safe_diagnostic(n
     async def materialize(*args,**kwargs):
         if not masked:invalid_model_field()
         try:invalid_model_field()
-        except (ValueError,RejectedSql):raise SourceMaterializationRejected('native_source_packet_input_invalid') from None
+        except (ValueError,RejectedSql):raise SourceMaterializationRejected(masked_reason) from None
     worker=WorkerSourceExecutor(acquire=acquire,registry=s.spool.registry,
         database=SimpleNamespace(database_generation=entry.database_generation,writer_generation='writer-1'),
         run_id=s.t.run,launch_nonce=s.t.nonce,runtime_incarnation='incarnation-a',materializer=materialize)
@@ -1710,7 +1711,8 @@ async def test_masked_packet_rejection_logs_origin_and_retains_safe_diagnostic(n
         receipt,_=decode_receipt(await worker(frame))
     body=json.loads(base64.b64decode(json.loads(receipt.outcome)['result_b64']))
     # A fixed model-correctable label is retained exactly; a raw exception remains a SQL rollback.
-    assert body==({'reason':'native_source_packet_input_invalid'} if masked else {'reason':'native_source_sql_rolled_back',
+    assert receipt.status=='rejected_precondition'
+    assert body==({'reason':masked_reason} if masked else {'reason':'native_source_sql_rolled_back',
         'error_type':'RejectedSql' if postgres else 'ValueError','sqlstate':'22023' if postgres else None})
     assert ('error_type=RejectedSql' if postgres else 'error_type=ValueError') in caplog.text
     assert 'invalid_model_field:' in caplog.text
