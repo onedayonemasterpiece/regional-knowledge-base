@@ -7,6 +7,7 @@ import pytest
 from regional_knowledge import kaggle_source_batch as batch
 from regional_knowledge.kaggle_source_vector_channel import REMOTE_ENCODERS
 from regional_knowledge.kaggle_source_materializer import materializer_fingerprint
+from regional_knowledge.source_stage import canonical
 
 
 @pytest.mark.asyncio
@@ -94,3 +95,76 @@ def test_legacy_evidence_binding_retains_old_chunk_key_semantics():
     chunks=[old,persisted]
     assert LegacyChunkKeyCompiler.match_chunk_key(chunks,'key',source)==[old]
     assert NativeSourceCompiler.match_chunk_key(chunks,'key',source)==chunks
+
+
+@pytest.mark.parametrize('changed_name', [
+    'source_graph_native_legacy.py', 'source_batch.py', 'story_contracts.py', 'contracts.py',
+])
+def test_historical_graph_packet_pin_requires_exact_pinned_dependencies(monkeypatch, changed_name):
+    from pathlib import Path
+    from regional_knowledge.kaggle_source_batch_legacy import (
+        HISTORICAL_GRAPH_PACKET_PIN, historical_graph_packet_fingerprints,
+    )
+    assert historical_graph_packet_fingerprints() == frozenset({HISTORICAL_GRAPH_PACKET_PIN})
+    original = Path.read_bytes
+    def changed(path):
+        if path.name == changed_name:
+            return b'unreviewed replacement'
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', changed)
+    assert not historical_graph_packet_fingerprints()
+
+
+@pytest.mark.asyncio
+async def test_historical_graph_packet_dispatches_to_the_legacy_materializer(monkeypatch):
+    from regional_knowledge import kaggle_source_batch_legacy as legacy
+    from regional_knowledge.kaggle_source_batch_legacy import HISTORICAL_GRAPH_PACKET_PIN
+    calls = []
+    async def consume(worker, command, *, acquire, database):
+        calls.append((worker, command, acquire, database))
+        return 'historical-replay'
+    monkeypatch.setattr(batch, 'validate_command', lambda _: {
+        'materializer_sha256': HISTORICAL_GRAPH_PACKET_PIN,
+        'batch_index': 1, 'component': 'semantic',
+    })
+    monkeypatch.setattr(legacy, 'historical_graph_packet_fingerprints',
+                        lambda: frozenset({HISTORICAL_GRAPH_PACKET_PIN}))
+    monkeypatch.setattr(legacy, 'materialize_packet', consume)
+    worker = SimpleNamespace()
+    command = SimpleNamespace(ids={'source_id': 'synthetic-source'})
+    async def acquire():
+        raise AssertionError('dispatcher must not open a connection itself')
+    database = SimpleNamespace()
+    assert await batch.materialize_packet(
+        worker, command, acquire=acquire, database=database,
+    ) == 'historical-replay'
+    assert calls == [(worker, command, acquire, database)]
+
+
+@pytest.mark.asyncio
+async def test_historical_graph_compiler_reproduces_the_pinned_graph_projection():
+    from test_source_batch_compiler import passage_link_packet, PERSON, SOURCE
+    from regional_knowledge.kaggle_source_batch_legacy import HistoricalGraphCompiler
+    document = passage_link_packet()
+    raw = canonical(document)
+    async def count(text):
+        return len(text.split()) + 2
+    legacy = HistoricalGraphCompiler(count=count, current=lambda: True)
+    current = __import__(
+        'regional_knowledge.kaggle_source_materializer',
+        fromlist=['NativeSourceCompiler'],
+    ).NativeSourceCompiler(count=count, current=lambda: True)
+    historical_value, _ = await legacy.compile_batch(
+        [raw], batch_index=0, source_id=SOURCE, person_id=PERSON,
+        last_batch_sha256=__import__('hashlib').sha256(raw).hexdigest(),
+    )
+    current_value, _ = await current.compile_batch(
+        [raw], batch_index=0, source_id=SOURCE, person_id=PERSON,
+        last_batch_sha256=__import__('hashlib').sha256(raw).hexdigest(),
+    )
+    old_metadata = historical_value['source_graph']['entities'][0]['metadata']
+    new_metadata = current_value['source_graph']['entities'][0]['metadata']
+    assert historical_value['source_graph']['codec'] == current_value['source_graph']['codec']
+    assert 'source_spelling_variants' not in old_metadata
+    assert 'source_spelling_variants' in new_metadata
+    assert historical_value['source_graph'] != current_value['source_graph']

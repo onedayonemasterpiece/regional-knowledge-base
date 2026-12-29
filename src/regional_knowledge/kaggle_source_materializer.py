@@ -302,10 +302,14 @@ class NativeSourceCompiler:
         passage_id = uuid5(UUID(source_id), 'chunk:1:'+key)
         return [chunk for chunk in chunks if chunk.chunk_key == key or chunk.chunk_id == passage_id]
 
-    def __init__(self, *, count, current):
-        if not callable(count) or not callable(current):
+    def __init__(self, *, count, current, graph_resolver=None):
+        if (not callable(count) or not callable(current)
+                or (graph_resolver is not None and not callable(graph_resolver))):
             raise TypeError('retained resident tokenizer/current binding required')
         self.count,self.current=count,current
+        # Historical accepted packet replay may inject its exact pinned graph
+        # resolver. Normal/new packets always use the current v2 resolver.
+        self.graph_resolver=graph_resolver or resolve_native_source_graph
 
     def _current(self):
         if not self.current():
@@ -542,7 +546,7 @@ class NativeSourceCompiler:
                 semantic=semantic,passages=passages,issued_images=list(images.values()),selected_page_indexes=selected_indexes,
                 validate=not text_only))
         if graph.entity_candidates or graph.poi_facts or any(f['entity_keys'] for f in semantic['findings']):
-            resolved['source_graph']=resolve_native_source_graph(graph,source_id=source_id,person_id=person_id,
+            resolved['source_graph']=self.graph_resolver(graph,source_id=source_id,person_id=person_id,
                 semantic=semantic,batch_count=len(batches),passage_evidence=passage_evidence)
         # Resource capacity is explicit; it is not the old32-page codec limit.
         knowledge_bytes(resolved)
