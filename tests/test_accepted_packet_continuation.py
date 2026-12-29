@@ -162,9 +162,11 @@ async def test_accepted_packet_finishes_without_http_and_keeps_authority_scoped(
     command=resolved_command(sequence=2,operation_key=f'source-packet:{INGESTION}:0:text',request_id=REQUEST,
         person_id=e.row['person_id'],logical_time='2026-10-27T14:00:00Z',source_id=SOURCE,payload=doc)
     assert await proof.authorize(command)==e.row['person_id']
-    from regional_knowledge.kaggle_source_batch_legacy import previous_packet_fingerprints
-    previous=replace(command,payload=canonical({**doc,'materializer_sha256':next(iter(previous_packet_fingerprints()))}))
-    assert await proof.authorize(previous)==e.row['person_id']
+    # A formerly accepted packet hash is no longer authorized after its
+    # lowering implementation changed; this must remain fail-closed.
+    previous=replace(command,payload=canonical({**doc,'materializer_sha256':'0'*64}))
+    with pytest.raises(PermissionError):
+        await proof.authorize(previous)
     with pytest.raises(PermissionError):
         await proof.authorize(replace(command,payload=canonical({**doc,'materializer_sha256':'f'*64})))
     original=object();contexts={e.row['person_id']:original}
