@@ -56,7 +56,7 @@ async def materialize_packet(worker, command, *, acquire, database):
     # recompute it under the new compiler; only new/unapplied commands require
     # the exact current immutable materializer fingerprint.
     if d['materializer_sha256'] != materializer_fingerprint():
-        raise PermissionError('accepted_native_materializer_unavailable')
+        raise failure('accepted_native_materializer_unavailable')
     worker._current()
     if prepared is None:
         compiler = NativeSourceCompiler(count=worker.count,current=worker.current)
