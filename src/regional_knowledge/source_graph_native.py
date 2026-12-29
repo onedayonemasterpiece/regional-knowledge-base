@@ -30,17 +30,94 @@ def _proofs(values):
     return [value for _,value in sorted({canonical(value):value for value in values}.items())]
 
 
+def _merge_poi_locator(previous, updates):
+    """Merge partial names/IDs; never invent or reconcile conflicting geometry."""
+    if previous is None:return dict(updates) if updates is not None else None
+    if updates is None:return dict(previous)
+    merged=dict(previous)
+    names=_proofs([*(previous.get('names') or []),*(updates.get('names') or [])])
+    external_ids=dict(previous.get('external_ids') or {})
+    for namespace,value in (updates.get('external_ids') or {}).items():
+        if namespace in external_ids and external_ids[namespace]!=value:
+            raise ValueError('conflicting explicit source POI external identity')
+        external_ids[namespace]=value
+    merged['names']=names
+    merged['external_ids']=external_ids
+    for coordinate in ('latitude','longitude'):
+        before=previous.get(coordinate);after=updates.get(coordinate)
+        if before is not None and after is not None and before!=after:
+            raise ValueError('conflicting explicit source POI coordinates')
+        merged[coordinate]=before if before is not None else after
+    return merged
+
+
+def _merge_entity_metadata(previous, updates, *, prefer_updates=False):
+    """Merge partial model metadata without confusing enrichment with identity.
+
+    Source mentions are immutable evidence.  A later mention may omit or refine
+    optional descriptive fields; preserve all variants while keeping the first
+    non-empty scalar for backwards-compatible readers.  Canonical owner/POI
+    references and actual coordinate disagreements remain fail-closed.
+    """
+    merged=dict(previous)
+    for key in ('owner_reference_verification','historical_geometry','canonical_poi_ref'):
+        before=previous.get(key);after=updates.get(key)
+        if before and after and before!=after:
+            raise ValueError('conflicting explicit source graph metadata:'+key)
+        if not before and after:merged[key]=after
+    merged['poi_locator']=_merge_poi_locator(previous.get('poi_locator'),updates.get('poi_locator'))
+    for key in ('review_note','place_kind','place_context'):
+        variants=_proofs([
+            *(previous.get(key+'_variants') or []),
+            previous.get(key),updates.get(key),
+            *(updates.get(key+'_variants') or []),
+        ])
+        if variants:
+            merged[key]=(updates.get(key) if prefer_updates and updates.get(key) else None) or previous.get(key) or updates.get(key) or variants[0]
+            if len(variants)>1:merged[key+'_variants']=variants
+            else:merged.pop(key+'_variants',None)
+    for key in ('map_refs','research_sources','source_spelling_variants'):
+        merged[key]=_proofs([*(previous.get(key) or []),*(updates.get(key) or [])])
+    # Keep any future metadata fields fail-closed unless they are absent on one side.
+    known={'owner_reference_verification','historical_geometry','canonical_poi_ref',
+           'poi_locator','review_note','review_note_variants','place_kind',
+           'place_kind_variants','place_context','place_context_variants',
+           'map_refs','research_sources','source_spelling_variants'}
+    for key in (set(previous)|set(updates))-known:
+        before=previous.get(key);after=updates.get(key)
+        if before is not None and after is not None and before!=after:
+            raise ValueError('conflicting explicit source graph metadata:'+key)
+        if before is None and after is not None:merged[key]=after
+    return merged
+
+
 def _merge_entities(records):
     """One canonical entity, all source mentions and alias proofs."""
     result={}
+    identity_fields=('key','entity_id','mode','kind','canonical_label')
     for item in records:
         record=dict(item);mention=record.pop('mention');aliases=record.pop('aliases')
         old=result.get(record['key'])
         if old is None:
             old=dict(record,mentions=[],aliases=[]);result[record['key']]=old
-        elif {k:v for k,v in old.items() if k not in ('mentions','aliases')}!=record:
-            raise ValueError('conflicting explicit source graph identity')
-        old['mentions']=_unique(old['mentions']+[mention],'mention_id')
+        else:
+            if any(old.get(key)!=record.get(key) for key in identity_fields):
+                raise ValueError('conflicting explicit source graph identity')
+            # "reviewed" is monotonic: a later candidate mention must not
+            # downgrade an already reviewed source entity.  On the first
+            # candidate->reviewed transition, prefer that reviewed note.
+            prefer_updates=old.get('state')!='reviewed' and record.get('state')=='reviewed'
+            old['state']='reviewed' if 'reviewed' in (old.get('state'),record.get('state')) else 'candidate'
+            old['metadata']=_merge_entity_metadata(old['metadata'],record['metadata'],prefer_updates=prefer_updates)
+        mention_by_id={m['mention_id']:m for m in old['mentions']}
+        previous_mention=mention_by_id.get(mention['mention_id'])
+        if previous_mention is None:
+            mention_by_id[mention['mention_id']]=mention
+        elif previous_mention['evidence']!=mention['evidence']:
+            raise ValueError('conflicting explicit source mention evidence')
+        # The scalar spelling remains one valid SQL-compatible source mention;
+        # all additional exact spellings are retained in spelling_variant aliases.
+        old['mentions']=sorted(mention_by_id.values(),key=lambda value:value['mention_id'])
         by_alias={a['alias_id']:a for a in old['aliases']}
         for value in aliases:
             alias=dict(value);proof=alias.pop('evidence');sources=alias.pop('research_sources')
@@ -107,10 +184,22 @@ def _resolve(*,source_id,person_id,bundles,poi_facts,regions,passages,findings,b
                     value=alias.value,normalized_value=normal,language=alias.language,alias_type=alias.alias_type,
                     time_scope=alias.time_scope,evidence=alias_proof,
                     research_sources=[s.model_dump(mode='json') for s in alias.research_sources]))
+            # Every model-selected source spelling is itself an evidence-backed
+            # spelling variant.  Keep it as an alias when it differs from the
+            # canonical label, so duplicate mention locators can be collapsed
+            # without discarding the exact wording seen in the source.
+            spelling=n.exact_source_spelling
+            if (normalize_alias(spelling)!=normalize_alias(n.canonical_label)
+                    and n.evidence.exact_quote and spelling in n.evidence.exact_quote):
+                normal=normalize_alias(spelling)
+                aliases.append(dict(alias_id=str(uuid5(UUID(ident),f'alias:{source_id}:1:{normal}')),
+                    value=spelling,normalized_value=normal,language=None,alias_type='spelling_variant',
+                    time_scope=None,evidence=proof,research_sources=[]))
             if n.canonical_poi_ref:owner_ref(n.canonical_poi_ref,'street_story')
             for ref in n.map_refs:owner_ref(ref,'cartography')
             metadata=dict(review_note=n.review_note,poi_locator=n.poi_locator.model_dump(mode='json') if n.poi_locator else None,
                 place_kind=n.place_kind,place_context=n.place_context,research_sources=[s.model_dump(mode='json') for s in n.research_sources],
+                source_spelling_variants=[n.exact_source_spelling],
                 canonical_poi_ref=n.canonical_poi_ref,map_refs=n.map_refs,owner_reference_verification='not_verified',
                 historical_geometry='not_verified')
             entities.append(dict(key=n.key,entity_id=ident,mode='reuse' if n.entity_id is not None else 'create',kind=n.kind,
@@ -146,7 +235,6 @@ def _resolve(*,source_id,person_id,bundles,poi_facts,regions,passages,findings,b
         keys=finding['entity_keys']
         if len(set(keys))!=len(keys) or any(key not in bindings for key in keys):raise ValueError('explicit finding entity key unresolved')
         if keys:links.append(dict(assertion_id=finding['assertion_id'],entity_keys=keys,entity_ids=[bindings[key] for key in keys]))
-    _unique([entity['mention'] for entity in entities],'mention_id')
     entities=_merge_entities(entities);refs=_unique(refs,'key');relations=_unique(relations,'relation_id');facts=_unique(facts,'candidate_key')
     if len(entities)>128*batch_count or len(refs)>128*batch_count or len(relations)>256*batch_count or sum(len(e['aliases']) for e in entities)>512*batch_count:
         raise ValueError('aggregate source graph bound')
