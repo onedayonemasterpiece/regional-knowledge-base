@@ -218,6 +218,11 @@ def test_ready_typed_hybrid_delivery_does_not_release_compute(peer, large):
         assert received.mode == 'hybrid' and received.observed_data_seq == 7
         assert len(received.evidence) == (3 if large else 0)
         assert p.client.portal.call(p.a.status)['state'] == 'busy'
+        # RESULT completes the consumer, so the channel may cancel any
+        # remaining worker-side tail while retaining the actual compute slot.
+        first_cancel = receive_expected(socket, 'CANCEL_QUERY')
+        assert first_cancel['request_id'] == 'first-read'
+        assert len(p.client.portal.call(p.a.dispatched_reads)) == 1
         second = begin(p, generation, 'second-read')
         following = receive_expected(socket, 'QUERY')
         assert not p.client.portal.call(second.result.done)
