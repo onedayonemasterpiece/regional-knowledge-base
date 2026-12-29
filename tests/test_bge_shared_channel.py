@@ -639,13 +639,19 @@ def test_unknown_aggregate_debt_blocks_stop_until_fresh_idle(peer,monkeypatch):
         generation=attach(p,second)
         assert second.receive_json()['type']=='RESOURCE_PROBE'
         release(second,generation,frame)
-        challenge=second.receive_json()
-        assert challenge['type']=='RESOURCE_PROBE'
         state=p.client.portal.call(p.a.status)
         assert state['state']=='unknown' and state['resource'] is None
         drain['enabled']=True
         heartbeat(second,generation) # No STOP while other native work is unobserved.
-        ready(second,generation,probe_nonce=challenge['probe_nonce'])
+        # The retained release invalidates the first aggregate challenge.
+        # Answer it in order; the server must issue one fresh challenge for
+        # the changed slot, rather than issuing a new nonce for every release.
+        send(second,generation,'RESOURCE_STATE',state='idle',
+            probe_nonce=challenge['probe_nonce'])
+        fresh=second.receive_json()
+        assert fresh['type']=='RESOURCE_PROBE'
+        assert fresh['probe_nonce']!=challenge['probe_nonce']
+        ready(second,generation,probe_nonce=fresh['probe_nonce'])
         stop=second.receive_json()
         assert stop['type']=='STOP' and stop['connection_generation']==generation
 
