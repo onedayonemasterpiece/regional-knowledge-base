@@ -90,6 +90,35 @@ def native(env):
 
 @PG
 @pytest.mark.asyncio
+async def test_legacy_packet_materializer_fingerprint_mismatch_is_reviewed_without_recompile(image_pg_sql18,monkeypatch):
+    """Decline old accepted packet bytes without recompiling or hiding prior pages."""
+    from regional_knowledge import kaggle_source_materializer as materializer_module
+    env=image_pg_sql18
+    first=exact_batch(count=1)
+    assert (await accepted(env,stage_command(first,1))).status=='applied'
+    prepare,calls=native(env)
+    first_packet=packet(env,first)
+    await prepare(first_packet)
+    assert (await accepted(env,first_packet)).status=='applied'
+    prior_calls=len(calls)
+
+    second=exact_batch(1,digest(canonical(first)),start=1,count=1)
+    assert (await accepted(env,stage_command(second,env['sequence']+1))).status=='applied'
+    old_packet=packet(env,second)
+    monkeypatch.setattr(materializer_module,'materializer_fingerprint',lambda:'0'*64)
+    with pytest.raises(SourceMaterializationRejected,match='accepted_native_materializer_unavailable'):
+        await prepare(old_packet)
+    assert len(calls)==prior_calls
+    async with env['connection'].transaction():
+        assert await (await env['connection'].execute(
+            'SELECT count(*) FROM rkb_v4.source_batch_prepared WHERE source_id=%s',(SOURCE,))).fetchone()==(1,)
+        assert await (await env['connection'].execute(
+            'SELECT count(*) FROM rkb_v4.passage_search WHERE source_id=%s',(SOURCE,))).fetchone()==(1,)
+        assert await (await env['connection'].execute(
+            'SELECT count(*) FROM rkb_v4.source_batch_receipts')).fetchone()==(1,)
+
+@PG
+@pytest.mark.asyncio
 async def test_captionless_drawing_page_publishes_without_fake_text_or_vector(image_pg_sql18):
     # B/233: publication of a fully observed figure may contain no passage.
     env = image_pg_sql18
