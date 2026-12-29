@@ -196,3 +196,88 @@ Blocked page не следует автоматически считать accep
 - независимые receipts показывают, что не произошло потери/дублирования accepted операций.
 
 До тех пор статус остаётся OPEN.
+
+
+---
+
+## 11. Continuation update — 2026-12-29 18:33 UTC
+
+This section supersedes earlier "current" status statements where the provider version or workspace has since changed. Historical evidence above is retained.
+
+### 11.1 Workspace and release continuity
+
+The previous window's implementation workspace was found and reused; no new checkout was created:
+
+- Existing focused checkout: /home/dev/projects/rkb-materializer-rejection-targeted-wt.
+- Project hint: rkb-materializer-rejection-targeted-wt.
+- HEAD: 9dfb4e018dd26af247f97439a0b886bf20881016, detached and clean at inspection.
+- This is PR #1002's exact implementation HEAD. PR #1002 was merged to main as cbce85663228ed3b03741385e30d6e3d5c960fa7 at 2026-12-29 17:46:01 UTC. Python 3.12, Python 3.13 and actual-metadata checks were green.
+- The WSS investigation branch named above is a separate existing branch. Its local ref in the older WSS inspection worktree was stale; the GitHub branch advanced to e898fa01b13447567deaa082498c133431685b7c. Do not treat the earlier local commit 576de7e... as the latest branch head.
+- Other existing worktrees contain user/agent diagnostic files. Do not clean, reset, stash, switch, or overwrite them.
+
+PR #1002 changes incompatible previously accepted native source packets from a fatal permission exception into the typed durable rejected_precondition / needs_review path. It intentionally does not restore old materializer fingerprints or weaken accepted-prefix protection. Merge and green CI are not evidence of production deployment.
+
+### 11.2 Current Kaggle/BGE identity (read-only checks)
+
+Official CLI route: zigomaro profile, /home/dev/projects/regional-knowledge-base, executable /home/dev/.local/bin/kaggle.
+
+- #515: KernelWorkerStatus.ERROR; run_id d3ba3b7d-0558-4a1f-ad8c-3039c6e57aee. Controller recorded bge_run_expired, heartbeat age 39.064 s, useful age 32.622 s.
+- #516: KernelWorkerStatus.ERROR; run_id 93d3de2c-eb18-4124-956f-b7e7ba0b5540. Controller recorded bge_run_expired, heartbeat age 49.582 s, useful age 31.383 s.
+- #517: KernelWorkerStatus.RUNNING at 18:28 UTC. Run_id 7c08ecac-a138-41aa-afe0-c706c658eb84; runtime incarnation lFJx4do6UYFQelMts7jGHZSuZfaDGlUp; WSS generation 1 attached at 18:26:14.099 UTC.
+- Existing native recovery prepare job was restored: d01ea819-b639-4f1b-91d2-392713153346. A download ticket was issued for the existing 9,315,246,080-byte snapshot and the prepare phase was dispatched. HEARTBEAT_ACK frames were observed at 18:26:34, 18:26:54, 18:27:14, 18:27:34 and 18:28:14 UTC.
+- Startup ref rkb:startup:v1:36b95893-e322-4855-bf66-7a7e89e12f0a remained pending / target_warming; latest captured health at 18:32:03 UTC had provider_version 517, generation 1, heartbeat age 19.894 s, read_ready=false, reason notebook_not_ready. This is progress in attachment/recovery, not PostgreSQL READY.
+
+Four existing ingestion IDs were checked with book_ingest(status): Baltic 9719f91b-1c1f-4f22-a04d-457c410e9ff9, e193a73e-3a2b-423f-bad8-bbd3bd5201e2, ce12c452-c692-4977-a295-f7482f112525, and a4d881b1-72a1-40e5-a595-0d580b20c5f1. All returned processing, Target warming, next_action=wait, no continuation cursor. Baltic and e193 were reconfirmed at 18:32 UTC with the same result. No pages were resent and no new ingestion was created.
+
+### 11.3 Confirmed production release-wiring mismatch
+
+At 18:32:03 UTC, the registered process and systemd configuration probes showed:
+
+| Item | Observed value |
+| --- | --- |
+| MCP PID | 1631525 |
+| MCP process CWD | .../releases/c0978b75f2b8c837d17cf3da6a1f24f7732cee13/source |
+| MCP effective configured PYTHONPATH | .../releases/577fd83c7b6d8f97a4b85549079d6de0c2e4516b/source/src |
+| MCP EnvironmentFile | .../releases/0e79496a600ceaefead46b58bd73a11401719ab0/runtime-source.env |
+| RKB_RELEASE_SHA | absent/null |
+| RKB_IMPORT_ACTIVITY_CONFIG | absent/null |
+| BGE controller CWD and script release | c0978b75f2b8c837d17cf3da6a1f24f7732cee13 |
+
+The process-tree probe confirms the MCP process CWD is the c0978b75... release. The service configuration still points PYTHONPATH and EnvironmentFile at different releases, and lacks the release identity key required by deploy_story_registry.py::verify_pid. The process module origin itself is not observable in this probe; therefore do not yet assert the exact imported Python package SHA. The registered import_activity_reader.py on disk is under release 62d9700...; its loaded-process state was reported as not_observable, so disk presence is not proof it is loaded.
+
+Controller logs repeatedly contain main_rotation state=deferred error_type=RuntimeError. The incident registry's prior preflight record states the concrete rejection was "compiler changed: wait for the accepted prefix checkpoint before rollout". The release preflight deliberately protects accepted source bytes when the materializer fingerprint changes and the durable checkpoint is behind the accepted sequence. Do not bypass it or re-add legacy fingerprints merely to force a rollout.
+
+Previously reported (not freshly re-read at this continuation) PG frontier was applied_seq=76652, projection_seq=76652, saved_seq=75790. The live values, exact checkpoint capture/readback receipt, accepted frontier and dirty/pending/outcome-unknown counts remain to be collected. The 862-sequence difference is a stale observation until confirmed against one consistent live receipt.
+
+### 11.4 Independent mass-import dispatcher symptom
+
+Task Launcher activity snapshot at 2026-12-29 18:33:30.472 UTC (60-minute window):
+
+- 72 jobs total; book_import=18 (16 sent, 1 blocked, 1 queued).
+- Shared book power: target_books 17, active_books 17, productive_books 0 over the last 8 minutes.
+- Both devices online with commands enabled and runtime_integrity ok; both on identical revision 90eadd5943cb5a012596c2a46dd844cd922dbf61.
+- Mayak: 6 book slots, shared_book_queue_eligible=0.
+- Fregat: 11 book slots, idle at observation time, shared_book_queue_eligible=0.
+- Shared book queue enabled, outbox_pending 0. Fregat's last reported job was 18:17:37 UTC; the dispatcher still reported zero eligible work.
+
+This proves a concurrent scheduling/eligibility symptom: 17 registered books are marked active but none are productive in the 8-minute window, while neither online device is eligible to claim shared book work. It does not yet prove why eligibility is zero or whether the underlying cause is target readiness, import state, task registry state, or Launcher policy. Investigate it separately from WSS recovery and capture exact eligibility/reason details before changing queue semantics.
+
+### 11.5 Page cache and remaining data-safety checks
+
+The actual book_pages path already uses a lazy worker-local JPEG cache: render on first page request, persist page-{index}.jpg with metadata/hash, serve repeated reads from disk, and remove the temporary directory on worker close. No whole-book pre-render is required. The known residual is no byte-bounded LRU, so many pages/books can grow the temporary cache until worker teardown. This cache observation is historical code inspection, not proof it caused the current PG/import outage.
+
+No checkpoint, PostgreSQL records, accepted source packets, writer generation, notebook version, or import records were modified in this continuation. Reads performed were provider status/log, host service/process/config/log probes, Launcher activity, startup_status, and book_ingest(status). The documentation and incident timeline are the intended writes.
+
+## 12. Current closure criteria and next evidence
+
+Keep this incident OPEN. Before production rollout or import retry:
+
+1. Continue only the existing #517 identity and startup ref. Confirm PostgreSQL recovery read_ready=true, writer/snapshot generation, schema, applied/projection frontier, pending/outcome-unknown, and fresh heartbeat. If #517 fails, reconcile its provider/run and recovery job receipts before any replacement launch.
+2. Obtain one same-time PG receipt with accepted_sequence, applied_sequence, projection_sequence, saved_sequence, dirty state, pending operations, outcome-unknown counts, checkpoint ID, capture/publish/readback proof. Explain whether new data was supposed to be checkpointed; do not infer "not saved" from an old UI timestamp alone.
+3. Reconcile systemd MCP release CWD, PYTHONPATH, EnvironmentFile, RKB_RELEASE_SHA, loaded module path/hash and controller release. Use the supported release/deploy path only.
+4. Keep the compiler checkpoint preflight intact. Establish an evidence-backed accepted-prefix compatibility proof or bring the required checkpoint current before deploying the new materializer. PR #1002 alone does not satisfy this gate.
+5. For the 17 active import streams, measure exact per-book last advancement and queued/claimed/blocked reason codes, and establish why both devices report zero shared_book_queue_eligible. The target remains 22 effective streams (11 Mayak + 11 Fregat; at least 20 acceptable); count page advancement, not active slots.
+6. Only after target is ready, resume the same existing ingestion IDs and previously rejected operations using their original idempotency identities. Never replay accepted pages or mint duplicate ingestion IDs.
+7. Verify real source search/read, page TEXT APPLIED, PG durable state and checkpoint Saved/readback before declaring recovery.
+
+Related documents: [restore context](../restore-context/rkb-bge-wss-import-restore-context-20261229.md) and [incident](./rkb-bge-wss-reconnect-import-degradation-20261229.md).
