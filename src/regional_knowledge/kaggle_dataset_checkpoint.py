@@ -444,10 +444,89 @@ class SourceDatasetCheckpoints:
         except Exception as exc:
             raise CheckpointPending(type(exc).__name__) from exc
 
+    async def _resume_older_capture(self,binding,proof):
+        """Drain one older native capture by its exact durable WSS operation.
+
+        A capture returns a pending handle while its Kaggle SnapshotIo task
+        continues independently. Starting a newer sequence on the next quiet
+        tick must not allocate another 9-GB backup while that handle is live.
+        Resume the exact accepted recovery job; never mint a replacement key.
+        """
+        if proof is None or not callable(getattr(proof,'current',None)) or not proof.current():return False
+        dispatch=self.startup.restorer.dispatch
+        identity=getattr(dispatch,'identity',None)
+        if not isinstance(identity,tuple) or len(identity)!=3:return False
+        actor='maintenance:'+identity[0]
+        with self.queue.connect(write=False) as db:
+            jobs=db.execute("""SELECT id,state,identity,result,created FROM jobs
+                WHERE actor=? AND kind='recovery_phase' AND state IN ('pending','claimed','done')
+                AND json_valid(identity) AND json_extract(identity,'$.phase')='capture'
+                ORDER BY created,id LIMIT 64""",(actor,)).fetchall()
+            seeds=db.execute("""SELECT operation_key FROM rkb_dataset_seed
+                WHERE provider_ref=? AND operation_key LIKE 'dataset-checkpoint:%'
+                AND state='pending' AND package_json IS NULL ORDER BY rowid LIMIT 128""",
+                (self.store.publisher.ref,)).fetchall()
+        seed_keys={row['operation_key'] for row in seeds}
+        candidates=[]
+        for row in jobs:
+            try:
+                job=json.loads(row['identity'])
+                args=job['arguments']
+                sequence=args['expected_sequence']
+                if (job['phase']!='capture' or type(sequence) is not int or sequence<0
+                        or sequence>=proof.applied_sequence
+                        or set(args)!={'expected_sequence','versions'}
+                        or args['versions']!=self._versions()
+                        or (job.get('run_id'),job.get('launch_nonce'),job.get('runtime_incarnation'))!=identity
+                        or job.get('request_sha256')!=sha(encode({'phase':'capture','arguments':args}))):
+                    continue
+                matching_seed=None
+                for seed_key in seed_keys:
+                    native_operation=sha(encode([seed_key,identity]))
+                    expected=sha(encode({'operation':native_operation,'phase':'capture','arguments':args}))
+                    if expected==job.get('operation_key'):
+                        matching_seed=seed_key;break
+                if matching_seed is None:continue
+                if row['state']=='done':
+                    result=json.loads(row['result']) if row['result'] else {}
+                    value=result.get('value') if isinstance(result,dict) else None
+                    if (not isinstance(value,dict) or value.get('status')!='pending'
+                            or not isinstance(value.get('handle'),str)
+                            or len(value['handle'])!=64):
+                        continue
+                candidates.append((row['created'],matching_seed,job['operation_key'],args,sequence))
+            except (KeyError,TypeError,ValueError):
+                continue
+        if not candidates:return False
+        _created,seed_key,operation_key,args,sequence=min(candidates,key=lambda item:item[0])
+        try:
+            async with asyncio.timeout(20):
+                descriptor=await dispatch.request(binding,'capture',args,operation_key=operation_key)
+        except asyncio.TimeoutError as exc:
+            _LOG.warning('dataset_checkpoint_prior_capture state=pending sequence=%s action=resume_same_operation',sequence)
+            raise CheckpointPending('dataset_checkpoint_prior_capture_pending') from exc
+        blob=descriptor.get('blob') if isinstance(descriptor,dict) else None
+        if (not isinstance(descriptor,dict) or descriptor.get('applied_sequence')!=sequence
+                or descriptor.get('database_generation')!=proof.database_generation
+                or descriptor.get('writer_generation')!=self.startup.config.writer_generation
+                or descriptor.get('versions')!=args['versions']
+                or not isinstance(blob,dict) or type(blob.get('size')) is not int or blob['size']<1
+                or not isinstance(blob.get('sha256'),str) or len(blob['sha256'])!=64):
+            raise CheckpointPending('dataset_checkpoint_prior_capture_receipt_invalid')
+        with self.queue.connect() as db:
+            changed=db.execute("""UPDATE rkb_dataset_seed SET state='superseded'
+                WHERE operation_key=? AND provider_ref=? AND state='pending' AND package_json IS NULL""",
+                (seed_key,self.store.publisher.ref)).rowcount
+        if changed!=1:raise CheckpointPending('dataset_checkpoint_prior_capture_seed_changed')
+        _LOG.info('dataset_checkpoint_prior_capture state=superseded sequence=%s operation_hash=%s',
+            sequence,sha(operation_key.encode()))
+        return True
+
     async def _refresh(self,binding,*,planned_stop=False):
         startup=self.startup;spool=startup.config.spool;queue=startup.config.queue
         latest=self.store.latest_checkpoint;proof=startup.coverage
         if await self._prune_verified(binding,latest,pending_only=True):return True
+        if await self._resume_older_capture(binding,proof):return False
         with queue.connect(write=False) as db:
             # Resume this prefix without resubmission. An older unknown intent
             # stays intact while a newer accepted prefix gets its own checkpoint.

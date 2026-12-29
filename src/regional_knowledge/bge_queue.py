@@ -207,6 +207,21 @@ class BgeQueue:
             AND actor IN (SELECT 'maintenance:'||id FROM runs WHERE status IN ('expired','failed'))""",(now,))
 
     @staticmethod
+    def _dispatch_backlog_pending(db,run_id):
+        """Keep the live native channel while durable source work awaits dispatch.
+
+        Shared commands and maintenance recovery phases are intentionally not
+        assigned a provider run until the shared-resource admission grants a
+        claim. They therefore cannot be found by the historical run_id fence.
+        """
+        actor='maintenance:'+run_id
+        if db.execute("SELECT 1 FROM jobs WHERE kind='source_command' "
+                      "AND state IN ('pending','claimed') LIMIT 1").fetchone():
+            return True
+        return db.execute("SELECT 1 FROM jobs WHERE actor=? AND kind='recovery_phase' "
+                          "AND state IN ('pending','claimed') LIMIT 1",(actor,)).fetchone() is not None
+
+    @staticmethod
     def _idle_drain_due(db,run,now):
         from .queue_writer import pending
         return (run['status']=='ready' and run['launch_state']=='dispatched'
@@ -215,7 +230,8 @@ class BgeQueue:
             and now>=run['useful']+IDLE_SECONDS
             and now<runtime_started(run)+MAX_LIFETIME
             and now-run['heartbeat']<=HEARTBEAT_SECONDS
-            and not pending(db,run['id']))
+            and not pending(db,run['id'])
+            and not BgeQueue._dispatch_backlog_pending(db,run['id']))
 
     def _expire(self, db, now):
         from .queue_writer import pending
@@ -241,6 +257,13 @@ class BgeQueue:
             # Finalized pins use the normal lease; idle/max lifetimes still apply.
             if self._run_expired(run, now):
                 if pending(db,run['id']):
+                    continue
+                # A healthy READY worker must not be idled out while accepted
+                # native source work is waiting for its exact shared-resource
+                # dispatch. Hard lifetime and heartbeat-loss expiry still win.
+                if (run['status']=='ready' and self._dispatch_backlog_pending(db,run['id'])
+                        and now-run['heartbeat']<=HEARTBEAT_SECONDS
+                        and now<runtime_started(run)+MAX_LIFETIME):
                     continue
                 db.execute("update runs set status='expired' where id=?",(run['id'],))
                 _LOG.warning('bge_run_expired run_id=%s provider_version=%s state=%s age_s=%.3f runtime_age_s=%.3f heartbeat_age_s=%.3f useful_age_s=%.3f',
@@ -1092,7 +1115,7 @@ class BgeQueue:
             current = db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]
             if not idle_due and (current == run_id or run['compute_only']) and run['status']!='draining' and now - runtime_started(run) < 9 * 3600:
                 return False
-            if pending(db, run_id):
+            if pending(db, run_id) or self._dispatch_backlog_pending(db,run_id):
                 return False
             unclaimed=db.execute(
                 "SELECT 1 FROM jobs WHERE run_id=? AND state IN ('pending','claimed') LIMIT 1",
@@ -1116,8 +1139,9 @@ class BgeQueue:
                     or (run['provider_ref'],run['provider_version'])!=(provider_ref,provider_version)
                     or run['status'] not in ('starting','ready','draining','expired')):
                 raise StaleAttachment('planned drain requires exact current provider identity')
-            if pending(db,run_id) or db.execute(
-                    "SELECT 1 FROM jobs WHERE run_id=? AND state='claimed' LIMIT 1",(run_id,)).fetchone():
+            if (pending(db,run_id) or self._dispatch_backlog_pending(db,run_id)
+                    or db.execute("SELECT 1 FROM jobs WHERE run_id=? AND state='claimed' LIMIT 1",
+                                  (run_id,)).fetchone()):
                 return False
             if run['status'] in ('starting','ready'):
                 actor='maintenance:'+run_id
@@ -1150,7 +1174,8 @@ class BgeQueue:
             from .queue_writer import pending
             if (current and current['status']=='ready' and not self._run_expired(current,now)
                     and now>=runtime_started(current)+ROTATE_SECONDS
-                    and not pending(db,current['id'])):
+                    and not pending(db,current['id'])
+                    and not self._dispatch_backlog_pending(db,current['id'])):
                 # Keep the existing checkpoint reserve within the serving runtime lease.
                 # Serial handoff: the same checkpoint/STOP path retires this
                 # run before the controller launches a new owned current.

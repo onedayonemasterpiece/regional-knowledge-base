@@ -258,6 +258,53 @@ def test_scheduled_rotation_drains_before_launching_a_new_owner(tmp_path):
     with queue.connect(write=False) as db:
         assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==1
 
+
+@pytest.mark.parametrize(('kind','actor_kind'),[
+    ('source_command','reader'),
+    ('recovery_phase','maintenance'),
+])
+def test_idle_and_rotation_keep_owner_until_pending_native_dispatch_finishes(tmp_path,kind,actor_kind):
+    now=[1000.];queue=BgeQueue(tmp_path/'queue.sqlite',clock=lambda:now[0])
+    queue.enqueue('actor','ordinary-query',['ordinary query'])
+    run,token=run_details(queue)
+    queue.launch_claim(run,provider_ref='fixture/stable')
+    queue.launch_record(run,'fixture/stable',provider_version=7)
+    queue.heartbeat(run,token,ready=True)
+    actor='maintenance:'+run if actor_kind=='maintenance' else actor_kind
+    identity=json.dumps({'phase':'source_history'} if kind=='recovery_phase' else {'source':'book-ingest'})
+    with queue.connect() as db:
+        db.execute('''INSERT INTO jobs(id,actor,idempotency,kind,texts,identity,state,created,updated)
+            VALUES('pending-native',?, ?, ?, '[]', ?, 'pending',1000,1000)''',
+            (actor,'pending-native',kind,identity))
+
+    # Heartbeats prove the same worker is alive, but cannot turn queued native
+    # source work into idle capacity. Both idle expiry and scheduled rotation
+    # must preserve the attached owner until this durable job is settled.
+    now[0]=1000.+IDLE_SECONDS+1
+    with queue.connect() as db:
+        db.execute('UPDATE runs SET heartbeat=? WHERE id=?',(now[0],run))
+    queue.maintenance()
+    with queue.connect(write=False) as db:
+        assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]=='ready'
+
+    now[0]=1000.+ROTATE_SECONDS
+    with queue.connect() as db:
+        db.execute('UPDATE runs SET heartbeat=?,useful=? WHERE id=?',(now[0],now[0],run))
+    queue.maintenance()
+    with queue.connect(write=False) as db:
+        control=db.execute('SELECT current_run,startup_state FROM control').fetchone()
+        assert tuple(control)==(run,None)
+        assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]=='ready'
+    assert not queue.request_idle_drain(run,provider_ref='fixture/stable',provider_version=7)
+
+    with queue.connect() as db:
+        db.execute("UPDATE runs SET status='draining' WHERE id=?",(run,))
+    assert not queue.stop_eligible(run,token,None)
+    with queue.connect() as db:
+        db.execute("UPDATE jobs SET state='done',updated=? WHERE id='pending-native'",(now[0],))
+    assert queue.stop_eligible(run,token,None)
+
+
 @pytest.mark.parametrize("age,ready_age,expected", [
     (ROTATE_SECONDS, 2 * 3600, "ready"),
     (10 * 3600 + 15 * 60, 2 * 3600, "ready"),

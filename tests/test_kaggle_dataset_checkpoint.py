@@ -850,3 +850,89 @@ async def test_cold_queue_age_does_not_force_a_fresh_runtime_checkpoint(tmp_path
         db.execute("UPDATE runs SET ready_at=? WHERE id='run'",(9*3600,))
     assert not await p.owner.refresh(p.binding)
     assert not p.calls
+
+
+def checkpoint_capture_fixture(tmp_path,*,capture_sequence=10,current_sequence=20):
+    import json
+    from types import SimpleNamespace as NS
+    p=prepared(tmp_path)
+    versions=dict(server_version_num=170010,pgvector_version='0.8.2',
+        model_sha256='b'*64,tokenizer_sha256='c'*64)
+    identity=('run','nonce','inc')
+    proof=NS(current=lambda:True,applied_sequence=current_sequence,database_generation='db')
+    args=dict(expected_sequence=capture_sequence,versions={**versions,'schema_version':16})
+    seed_key='dataset-checkpoint:'+sha(encode([p.publisher.ref,1,'db',capture_sequence]))
+    native_operation=sha(encode([seed_key,identity]))
+    operation_key=sha(encode({'operation':native_operation,'phase':'capture','arguments':args}))
+    job_identity=dict(phase='capture',arguments=args,operation_key=operation_key,
+        request_sha256=sha(encode({'phase':'capture','arguments':args})),
+        database_generation='db',writer_generation='writer',run_id=identity[0],
+        launch_nonce=identity[1],runtime_incarnation=identity[2])
+    with p.q.connect() as db:
+        db.execute("""CREATE TABLE jobs(
+            id TEXT PRIMARY KEY,actor TEXT,kind TEXT,state TEXT,identity TEXT,result TEXT,created REAL)""")
+        db.execute("INSERT INTO rkb_dataset_seed VALUES(?,?,?,?,?)",
+            (seed_key,p.publisher.ref,'pending',None,None))
+        db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?)",(
+            'capture-job','maintenance:run','recovery_phase','done',json.dumps(job_identity),
+            json.dumps({'value':{'status':'pending','handle':'a'*64}}),100.))
+    class Dispatch:
+        def __init__(self):
+            self.identity=identity;self.calls=[]
+            self.result=dict(database_generation='db',writer_generation='writer',
+                applied_sequence=capture_sequence,versions=args['versions'],
+                blob=dict(size=123,sha256='d'*64,key='capture/blob'))
+        async def request(self,binding,phase,arguments,*,operation_key):
+            self.calls.append((binding,phase,arguments,operation_key))
+            return self.result
+    dispatch=Dispatch()
+    startup=NS(config=NS(queue=p.q,source_restore=NS(versions=versions),
+        history_adapter=NS(database=NS()),writer_generation='writer'),
+        history=NS(schema_version=16),restorer=NS(dispatch=dispatch))
+    owner=SourceDatasetCheckpoints.__new__(SourceDatasetCheckpoints)
+    owner.startup=startup;owner.store=p.store;owner.queue=p.q
+    return owner,p,dispatch,seed_key,operation_key,args,proof
+
+
+@pytest.mark.asyncio
+async def test_prior_pending_native_capture_is_resumed_exactly_and_superseded_before_new_prefix(tmp_path):
+    owner,p,dispatch,seed_key,operation_key,args,proof=checkpoint_capture_fixture(tmp_path)
+    binding=object()
+    assert await owner._resume_older_capture(binding,proof)
+    assert dispatch.calls==[(binding,'capture',args,operation_key)]
+    with p.q.connect(write=False) as db:
+        seed=db.execute('SELECT state,package_json,version FROM rkb_dataset_seed WHERE operation_key=?',
+            (seed_key,)).fetchone()
+        job=db.execute("SELECT state,identity,result FROM jobs WHERE id='capture-job'").fetchone()
+    assert tuple(seed)==('superseded',None,None)
+    assert job['state']=='done'
+    assert json.loads(job['identity'])['operation_key']==operation_key
+    assert json.loads(job['result'])['value']['handle']=='a'*64
+
+
+@pytest.mark.asyncio
+async def test_prior_capture_timeout_keeps_same_seed_and_never_starts_another_backup(tmp_path):
+    from regional_knowledge.kaggle_dataset_checkpoint import CheckpointPending
+    owner,p,dispatch,seed_key,operation_key,args,proof=checkpoint_capture_fixture(tmp_path)
+    async def pending(binding,phase,arguments,*,operation_key):
+        dispatch.calls.append((binding,phase,arguments,operation_key))
+        raise TimeoutError('snapshot handle still running')
+    dispatch.request=pending
+    with pytest.raises(CheckpointPending,match='prior_capture_pending'):
+        await owner._resume_older_capture(object(),proof)
+    assert len(dispatch.calls)==1 and dispatch.calls[0][3]==operation_key
+    with p.q.connect(write=False) as db:
+        seed=db.execute('SELECT state,package_json FROM rkb_dataset_seed WHERE operation_key=?',
+            (seed_key,)).fetchone()
+    assert tuple(seed)==('pending',None)
+
+
+@pytest.mark.asyncio
+async def test_capture_for_current_prefix_is_left_to_existing_exact_resume_path(tmp_path):
+    owner,p,dispatch,seed_key,operation_key,args,proof=checkpoint_capture_fixture(
+        tmp_path,capture_sequence=20,current_sequence=20)
+    assert not await owner._resume_older_capture(object(),proof)
+    assert dispatch.calls==[]
+    with p.q.connect(write=False) as db:
+        seed=db.execute('SELECT state FROM rkb_dataset_seed WHERE operation_key=?',(seed_key,)).fetchone()
+    assert seed['state']=='pending'
