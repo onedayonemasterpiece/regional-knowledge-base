@@ -451,6 +451,44 @@ def test_retained_read_release_burst_coalesces_to_one_followup_probe(peer):
         heartbeat(second, generation)
 
 
+def test_retained_release_replay_window_covers_every_worker_receipt(peer):
+    p = peer
+    with connect(p) as socket:
+        generation = attach(p, socket)
+        first_challenge = receive_expected(socket, 'RESOURCE_PROBE')
+
+        # One worker attachment can retain MAX_PARALLEL_RESOURCE_RELEASES
+        # exact descriptors. They are replayed on each RESOURCE_PROBE until
+        # the aggregate idle state is acknowledged by the server.
+        from regional_knowledge.kaggle_compute_contract import MAX_PARALLEL_RESOURCE_RELEASES
+        frames = [
+            dict(type='QUERY', request_id=f'retained-release-{index}',
+                 compute_claim=f'retained-compute-{index}',
+                 connection_generation=generation)
+            for index in range(MAX_PARALLEL_RESOURCE_RELEASES)
+        ]
+        for frame in frames:
+            release(socket, generation, frame)
+
+        # First aggregate state is stale: the release burst changed the slot.
+        send(socket, generation, 'RESOURCE_STATE', state='idle',
+            probe_nonce=first_challenge['probe_nonce'])
+        fresh = receive_expected(socket, 'RESOURCE_PROBE')
+        assert fresh['probe_nonce'] != first_challenge['probe_nonce']
+
+        # The worker must replay all receipts after a new probe. Every one
+        # must be recognized as duplicate; none may invalidate this challenge.
+        slot_version = p.a._slot_version
+        for frame in frames:
+            release(socket, generation, frame)
+        assert p.client.portal.call(lambda: p.a._slot_version is slot_version)
+
+        send(socket, generation, 'RESOURCE_STATE', state='idle',
+            probe_nonce=fresh['probe_nonce'])
+        p.client.portal.call(lambda: p.a.status()['state'] == 'idle')
+        heartbeat(socket, generation)
+
+
 @pytest.mark.parametrize('bad',[False,True])
 def test_native_diagnostics_use_same_result_and_nonblocking_sink_without_payload(peer,bad):
     from hashlib import sha256
