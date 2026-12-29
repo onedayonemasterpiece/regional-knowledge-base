@@ -1,12 +1,94 @@
-"""Read-only rollout proof using the existing current runtime attestation."""
+"""Read-only rollout proofs for the existing runtime and exact rejection path."""
+import hashlib
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 from .kaggle_source_batch_legacy import previous_packet_fingerprints
 from .kaggle_launch_config import load_target_launch
 from .kaggle_target_launch import source_bundle
 from .source_stage import canonical, digest
+
+
+# Exact code-bundle contract for safely advancing an old accepted prefix.
+# A changed compiler normally needs the accepted prefix checkpoint first. This
+# exception is deliberately narrower: the new worker must authenticate the
+# original accepted command, refuse to recompile it, and durably retain the
+# typed rejected_precondition receipt. Any change to these modules closes the
+# exception and restores the ordinary checkpoint/runtime proof requirement.
+ACCEPTED_PREFIX_REJECTION_PINS = {
+    "regional_knowledge/kaggle_source_materializer.py": "7ebb2145ea173d702b42609bd2f8063ec97bdc5f9615cbd6cee9afab45099334",
+    "regional_knowledge/kaggle_source_batch.py": "1745fec0d8f6a189269b78362efeb5f6a15bbff9af5f3200056e1b6dcdf58027",
+    "regional_knowledge/kaggle_source_commands.py": "2600e5638e4aeb500df5b77a4a9ba95a2e570ce93f1fbd8a7675a85bc2ff2130",
+    "regional_knowledge/kaggle_source_batch_legacy.py": "15c447fabe658990a7346d10b81fded43b6ad56aa68ddac426bc58728c2bcd94",
+    "regional_knowledge/kaggle_apply.py": "405dc83c037eca3dc727b922ecf4f2f97b22af890066e789f23d97a1286be705",
+    "regional_knowledge/recovery_journal.py": "fc43bbfe50b3563359676bf6d8e5bc00da867704e2cddcb148770f41e87aa952",
+    "regional_knowledge/source_stage.py": "8fb523b81a90e6d02c91982f37ceb5864f358798ffd73ff6eaa3f3fe42a08320",
+    "regional_knowledge/source_batch.py": "f7a387d616401775faabc396a9df08ef93190c2132f339808964f220204b173f",
+    "regional_knowledge/kaggle_native_source_bindings.py": "a5d935c41e4cbba4195e52ff84e926ee77fda13dd08def6c9e3f010fbd536c76",
+    "regional_knowledge/kaggle_current_registry.py": "5e854c133b2d6c9d7ff0edd9bdff9b83b81e07ff936c3ad12265728878423208",
+    "regional_knowledge/kaggle_recovery_phases.py": "1960aa439fa99577018db3e8713ea8aa1b1542ba3d14f5d179d897eadad03382",
+    "regional_knowledge/kaggle_target_runtime.py": "705beddf6b691b2f39d7560b54121bea8d74297334648a53ab8372d393f02e13",
+}
+
+# These controller-side files define the bundle, this proof and the existing
+# automatic rotation path. They are intentionally pinned separately because
+# they are not shipped inside the Kaggle notebook bundle itself.
+ACCEPTED_PREFIX_REJECTION_CONTROLLER_PINS = {
+    "src/regional_knowledge/kaggle_target_launch.py": "ddfb592f7ddbd166f3234afc500eee5f1170129e7750e0353aff026d4a452fa3",
+    "scripts/production/bge_kaggle_controller.py": "87072f259d95e016e353c57e803739f8ed8d289607fa1b8deeefdd18eb8c30af",
+}
+
+
+ACCEPTED_PREFIX_REJECTION_CODE_BUNDLE_SHA256 = "c7a522ac0f39c6fcc0ca4857c220b5e4bfb0b8b5a15fe27a29383cbbf731be27"
+
+
+def accepted_prefix_rejection_safe(source):
+    """Prove the exact controller and complete notebook code bundle preserve rejection."""
+    try:
+        root = Path(source)
+        for relative, expected in ACCEPTED_PREFIX_REJECTION_CONTROLLER_PINS.items():
+            actual = hashlib.sha256((root / relative).read_bytes()).hexdigest()
+            if actual != expected:
+                return False
+        _, encoded, entries = source_bundle(root)
+        if type(encoded) is not dict or type(entries) is not list or len(encoded) != len(entries):
+            return False
+        observed = {}
+        names = set()
+        code_facts = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                return False
+            name = entry.get("name")
+            if not isinstance(name, str) or name in names:
+                return False
+            names.add(name)
+            prefix, separator, relative = name.partition("/")
+            if not separator or re.fullmatch(r"r-[0-9a-f]{16}", prefix) is None:
+                return False
+            if entry.get("role") != "code":
+                return False
+            size, sha = entry.get("size"), entry.get("sha256")
+            body = encoded.get(relative)
+            if (type(size) is not int or size < 0 or type(sha) is not str
+                    or re.fullmatch(r"[0-9a-f]{64}", sha) is None or type(body) is not str):
+                return False
+            raw = body.encode("utf-8")
+            if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
+                return False
+            code_facts.append(("code", name, size, sha))
+            if relative in ACCEPTED_PREFIX_REJECTION_PINS:
+                if relative in observed:
+                    return False
+                observed[relative] = sha
+        bundle_sha = digest(canonical(sorted(code_facts)))
+        return (observed == ACCEPTED_PREFIX_REJECTION_PINS
+                and bundle_sha == ACCEPTED_PREFIX_REJECTION_CODE_BUNDLE_SHA256)
+    except Exception:
+        # Missing/unreadable/invalid source must never make this proof pass.
+        return False
 
 
 def packet_runtime_accepts(queue_path, source, previous):
