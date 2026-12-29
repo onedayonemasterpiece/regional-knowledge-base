@@ -98,7 +98,7 @@ def test_legacy_evidence_binding_retains_old_chunk_key_semantics():
 
 
 @pytest.mark.parametrize('changed_name', [
-    'source_graph_native_legacy.py', 'source_batch.py', 'story_contracts.py', 'contracts.py',
+    'source_graph_native_legacy.py', 'source_batch.py', 'kaggle_source_batch.py', 'story_contracts.py', 'contracts.py',
 ])
 def test_historical_graph_packet_pin_requires_exact_pinned_dependencies(monkeypatch, changed_name):
     from pathlib import Path
@@ -116,29 +116,121 @@ def test_historical_graph_packet_pin_requires_exact_pinned_dependencies(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_historical_graph_packet_dispatches_to_the_legacy_materializer(monkeypatch):
+async def test_historical_graph_packet_keeps_main_parallel_path_and_uses_v1_resolver(monkeypatch):
     from regional_knowledge import kaggle_source_batch_legacy as legacy
+    from regional_knowledge import kaggle_source_materializer as materializer
     from regional_knowledge.kaggle_source_batch_legacy import HISTORICAL_GRAPH_PACKET_PIN
-    calls = []
-    async def consume(worker, command, *, acquire, database):
-        calls.append((worker, command, acquire, database))
-        return 'historical-replay'
-    monkeypatch.setattr(batch, 'validate_command', lambda _: {
-        'materializer_sha256': HISTORICAL_GRAPH_PACKET_PIN,
-        'batch_index': 1, 'component': 'semantic',
+    from regional_knowledge.source_stage import digest
+
+    pin = HISTORICAL_GRAPH_PACKET_PIN
+    stage_raw = b"exact accepted stage packet"
+    knowledge = {
+        "passages": [{"passage_id": "cached", "body": "Fictional cached passage"}],
+        "semantic": {"stories": []},
+    }
+    media = {"illustrations": []}
+    vector = [1.0, *([0.0] * 1023)]
+    installed = []
+    compiled = []
+    parallel_calls = []
+    open_connections = 0
+
+    monkeypatch.setattr(batch, "validate_command", lambda _: {
+        "materializer_sha256": pin,
+        "batch_index": 1,
+        "component": "semantic",
+        "ingestion_id": "synthetic-ingestion",
+        "batch_count": 2,
+        "last_batch_sha256": digest(stage_raw),
     })
-    monkeypatch.setattr(legacy, 'historical_graph_packet_fingerprints',
-                        lambda: frozenset({HISTORICAL_GRAPH_PACKET_PIN}))
-    monkeypatch.setattr(legacy, 'materialize_packet', consume)
-    worker = SimpleNamespace()
-    command = SimpleNamespace(ids={'source_id': 'synthetic-source'})
+    monkeypatch.setattr(legacy, "previous_packet_fingerprints", lambda: frozenset())
+    monkeypatch.setattr(legacy, "historical_graph_packet_fingerprints", lambda: frozenset({pin}))
+    monkeypatch.setattr(materializer, "materializer_fingerprint", lambda: "f" * 64)
+
+    async def load_stage(*args, **kwargs):
+        return stage_raw
+
+    async def load_context(*args, **kwargs):
+        return {"source": "synthetic"}
+
+    monkeypatch.setattr(batch, "load_stage_batch", load_stage)
+    monkeypatch.setattr(batch, "load_current", load_context)
+
+    class HistoricalCompiler:
+        def __init__(self, *, count, current):
+            compiled.append({"count": count, "current": current})
+
+        async def compile_current(self, raw, view, *, source_id, person_id, text_only):
+            assert raw == stage_raw
+            assert view == {"source": "synthetic"}
+            assert source_id == "synthetic-source"
+            assert person_id == "synthetic-person"
+            assert text_only is False
+            return knowledge, media
+
+    monkeypatch.setattr(legacy, "HistoricalGraphCompiler", HistoricalCompiler)
+
+    async def unexpected_legacy_fallback(*args, **kwargs):
+        raise AssertionError("a7 historical packet must retain the original main parallel batch path")
+
+    monkeypatch.setattr(legacy, "materialize_packet", unexpected_legacy_fallback)
+
+    worker = SimpleNamespace(
+        _current=lambda: None,
+        count=lambda text: asyncio.sleep(0, result=3),
+        current=lambda: True,
+        encode=lambda text: asyncio.sleep(0, result=vector),
+    )
+    command = SimpleNamespace(
+        ids={"source_id": "synthetic-source"},
+        operation_key="synthetic-operation",
+        sequence=75808,
+        person_id="synthetic-person",
+        encode=lambda: b"exact accepted command",
+    )
+    database = SimpleNamespace(database_generation="db-generation", writer_generation="writer-generation")
+
+    class Connection:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def execute(self, sql, args=None):
+            value = None
+            if "prepare_source_batch_v1" in sql:
+                value = (digest(args[1]),)
+            elif "SELECT embedding" in sql:
+                value = (vector,)
+            elif "install_source_batch_vector_v1" in sql:
+                installed.append(args[3])
+                value = (args[4],)
+
+            async def fetchone():
+                return value
+
+            return SimpleNamespace(fetchone=fetchone)
+
+    @asynccontextmanager
     async def acquire():
-        raise AssertionError('dispatcher must not open a connection itself')
-    database = SimpleNamespace()
-    assert await batch.materialize_packet(
-        worker, command, acquire=acquire, database=database,
-    ) == 'historical-replay'
-    assert calls == [(worker, command, acquire, database)]
+        nonlocal open_connections
+        open_connections += 1
+        assert open_connections == 1
+        try:
+            yield Connection()
+        finally:
+            open_connections -= 1
+
+    async def encode_missing(missing, encoders):
+        parallel_calls.append((list(missing), encoders[0]))
+        return {}
+
+    monkeypatch.setattr(batch, "encode_missing", encode_missing)
+    monkeypatch.setattr(batch, "knowledge_bytes", lambda _: b"native-knowledge-bytes")
+    await batch.materialize_packet(worker, command, acquire=acquire, database=database)
+
+    assert len(compiled) == 1
+    assert parallel_calls == [([], worker.encode)]
+    assert installed == ["cached"]
 
 
 @pytest.mark.asyncio

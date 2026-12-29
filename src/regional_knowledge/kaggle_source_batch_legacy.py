@@ -171,6 +171,7 @@ HISTORICAL_SUPPORT_HASHES = {
     'geo_migration.py': '4f55d26ee7416f7286210547635f1581c9b46099e9fecae23178b6c8b27e8f34',
     'source_import.py': '42b17a36985298448e166a2b71b7e753acc4942d54ea3170aa24c361c57f700c',
     'source_batch.py': 'f7a387d616401775faabc396a9df08ef93190c2132f339808964f220204b173f',
+    'kaggle_source_batch.py': 'dd5be74834c7624f9d49704b8bd1e9da8a9c9ec2d7f27650adcb23869b0d50f1',
 }
 
 
