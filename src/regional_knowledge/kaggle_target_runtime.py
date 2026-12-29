@@ -289,7 +289,7 @@ class TargetRuntime:
     async def configure_recovery(self,encoder,*,run_id,launch_nonce,runtime_incarnation,
                                  native_bundle,tools,native_uid,native_gid,current,
                                  workspace_private_current,workspace,upload=None,download=None,
-                                 ticket_channel=None,transfer=None,limits=None):
+                                 ticket_channel=None,transfer=None,limits=None,operation_current=None):
         """Trusted notebook composition after actual Stage0 and before prepare.
 
         The verified native bundle belongs to the same verified artifact root;
@@ -317,7 +317,8 @@ class TargetRuntime:
             tokenizer_sha256=encoder.artifacts.role_hash({'tokenizer'}))
         worker=await build_recovery_worker(native_bundle=native_bundle,database=self.database,
             identity=(run_id,launch_nonce,runtime_incarnation),tools=tools,native_uid=native_uid,
-            native_gid=native_gid,current=current,workspace_private_current=workspace_private_current,
+            native_gid=native_gid,current=current,operation_current=operation_current or current,
+            workspace_private_current=workspace_private_current,
             upload=upload,download=download,workspace=workspace,limits=limits,
             ticket_channel=ticket_channel,transfer=transfer,acquire=acquire,model_pins=model_pins,
             **({'dataset_checkpoint':self.target['dataset_checkpoint']} if self.target.get('dataset_checkpoint') is not None else {}),

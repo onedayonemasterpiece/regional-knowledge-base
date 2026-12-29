@@ -14,6 +14,25 @@ from regional_knowledge.recovery_journal import (
 from regional_knowledge.recovery_s3 import ConditionalApiUnavailable, S3ConditionalRecoveryStore
 
 
+def test_s3_object_store_uses_bounded_network_timeouts_and_retries(monkeypatch):
+    import sys
+    from regional_knowledge.object_store import S3Config, S3ObjectStore
+
+    captured={}
+    sentinel=object()
+    monkeypatch.setitem(sys.modules,'boto3',SimpleNamespace(client=lambda service,**kwargs:
+        captured.update(service=service,kwargs=kwargs) or sentinel))
+    config=S3Config('https://storage.fixture.invalid','region-fixture','bucket-fixture','access-fixture','secret-fixture')
+    store=S3ObjectStore(config)
+    assert store.client is sentinel and captured['service']=='s3'
+    sdk=captured['kwargs']['config']
+    assert sdk.connect_timeout==5 and sdk.read_timeout==20
+    assert sdk.retries=={'mode':'standard','total_max_attempts':3}
+    assert captured['kwargs']['endpoint_url']==config.endpoint_url
+    assert captured['kwargs']['aws_access_key_id']==config.access_key_id
+    assert captured['kwargs']['aws_secret_access_key']==config.secret_access_key
+
+
 PREFIX = "recovery/v1/synthetic-stream/"
 SECRET_MARKER = "do-not-echo-provider-message"
 

@@ -89,6 +89,13 @@ class DeferredRecoveryRuntime:
         return (not self.closed and self.identity is not None and type(binding) is tuple
             and binding==(self.identity[0],self.identity[2],self.generation) and self.generation is not None)
 
+    def operation_current(self,binding):
+        """Keep an already accepted private restore candidate alive across WSS detach."""
+        return (not self.closed and self.identity is not None
+            and self.identity[:2]==(self.config['run_id'],self.config['launch_nonce'])
+            and type(binding) is tuple and len(binding)==3
+            and binding[:2]==(self.identity[0],self.identity[2]))
+
     def _workspace(self,operation,phase):
         import hashlib
         from pathlib import Path
@@ -162,6 +169,7 @@ class DeferredRecoveryRuntime:
             tools=dict(binaries={k:dict(v) for k,v in self.spec.binaries.items()},
                 registry_sha256=self.config['target_runtime']['registry_sha256']),
             native_uid=self.spec.native_uid,native_gid=self.spec.native_gid,current=self.current,
+            operation_current=self.operation_current,
             workspace_private_current=self._private,workspace=self._workspace,
             ticket_channel=self.ticket_channel,transfer=NativeSnapshotTransfer(
                 allowed_origins=frozenset(self.spec.allowed_origins),max_bytes=self.spec.max_archive_bytes,

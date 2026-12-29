@@ -5,6 +5,7 @@ adapter uses existing authenticated owned-worker WSS phases; it is not SQL RPC,
 a second dispatcher, a provider client on the notebook or a Dev shadow corpus.
 """
 from __future__ import annotations
+import asyncio
 from dataclasses import dataclass, asdict
 import json
 import logging
@@ -159,7 +160,12 @@ class PhysicalSnapshotRecovery:
                 manifest_bytes=encode(manifest),manifest_ref=manifest_ref.wire(),
                 blob=asdict(blob),control_bytes=control_bytes,expected_versions=expected_versions,
                 database=database.wire(),identity=identity)
+            recovery_hash=sha(operation_key.encode())
+            head_started=asyncio.get_running_loop().time()
+            _LOG.info('snapshot_recovery_head_read_start operation_hash=%s',recovery_hash)
             head=await self.journal.head()
+            _LOG.info('snapshot_recovery_head_read_complete operation_hash=%s elapsed_seconds=%s',
+                recovery_hash,round(asyncio.get_running_loop().time()-head_started,3))
             heads={row[0]:row for row in control['heads']};receipts=[];replayed=[]
             async for command,seal in self._tail(head,boundary,manifest['applied_sequence']):
                 self._authority(binding)
@@ -189,22 +195,43 @@ class PhysicalSnapshotRecovery:
                 if ((receipt.database_generation,receipt.operation_key,receipt.sequence,receipt.command_sha256)
                         !=(database.database_generation,command.operation_key,command.sequence,sha(command.encode()))):
                     raise SnapshotError('snapshot_native_replay_receipt_changed')
+                outcome_started=asyncio.get_running_loop().time()
+                command_hash=sha(command.operation_key.encode())
+                _LOG.info('snapshot_replay_outcome_start operation_hash=%s sequence=%s status=%s outcome_sha256=%s',
+                    command_hash,receipt.sequence,receipt.status,receipt.outcome_sha256)
                 try:
                     remote=await self.journal.record_outcome(seal,command=command,database_generation=database.database_generation,
                         outcome=receipt.outcome,writer_generation=database.writer_generation)
                 except Exception as exc:
+                    elapsed=round(asyncio.get_running_loop().time()-outcome_started,3)
                     from .dataset_recovery_store import DatasetRecoveryStore
                     from .recovery_journal import JournalUnknown
-                    if (type(self.journal.store) is not DatasetRecoveryStore or type(exc) is not JournalUnknown
-                            or exc.args!=('outcome_pending_dataset_checkpoint',)):raise
-                    remote=None  # Replayed locally; still pending until the next Dataset.
+                    if (type(self.journal.store) is DatasetRecoveryStore and type(exc) is JournalUnknown
+                            and exc.args==('outcome_pending_dataset_checkpoint',)):
+                        remote=None  # Replayed locally; still pending until the next Dataset.
+                        _LOG.info('snapshot_replay_outcome_checkpoint_pending operation_hash=%s sequence=%s elapsed_seconds=%s',
+                            command_hash,receipt.sequence,elapsed)
+                    else:
+                        _LOG.warning('snapshot_replay_outcome_failed operation_hash=%s sequence=%s error_type=%s elapsed_seconds=%s',
+                            command_hash,receipt.sequence,type(exc).__name__,elapsed)
+                        raise
+                else:
+                    _LOG.info('snapshot_replay_outcome_complete operation_hash=%s sequence=%s elapsed_seconds=%s remote_durable=true',
+                        command_hash,receipt.sequence,round(asyncio.get_running_loop().time()-outcome_started,3))
                 replayed.append((receipt,remote))
                 receipts.append((receipt.sequence,receipt.command_sha256,receipt.outcome_sha256))
 
                 if dep is not None and dep.scope_class=='public_source':
                     source=command.ids['source_id'];old=heads.get(source)
                     heads[source]=[source,command.sequence,sha(command.encode()),int(dep.restriction or old is not None and old[3]),0,0]
-            if await self.journal.head()!=head:raise SnapshotError('snapshot_tail_changed_before_rollover')
+            _LOG.info('snapshot_recovery_tail_scan_complete operation_hash=%s replay_count=%s cursor=%s',
+                recovery_hash,len(receipts),head.reference.last_sequence if head else manifest['applied_sequence'])
+            tail_check_started=asyncio.get_running_loop().time()
+            _LOG.info('snapshot_recovery_tail_recheck_start operation_hash=%s',recovery_hash)
+            observed_head=await self.journal.head()
+            _LOG.info('snapshot_recovery_tail_recheck_complete operation_hash=%s elapsed_seconds=%s',
+                recovery_hash,round(asyncio.get_running_loop().time()-tail_check_started,3))
+            if observed_head!=head:raise SnapshotError('snapshot_tail_changed_before_rollover')
             sequence=head.reference.last_sequence if head else manifest['applied_sequence']
             for legacy_field in ('catalog_sha256','acl_sha256','closure_transitions'):
                 control.pop(legacy_field,None)
@@ -213,9 +240,14 @@ class PhysicalSnapshotRecovery:
                 registry_sha256=self.history.registry_hash,routes=sorted(self.history.routes))
             final_control=encode(control)
             if len(final_control)>self.limits.max_control_bytes:raise SnapshotError('snapshot_final_control_byte_budget')
+            finish_started=asyncio.get_running_loop().time()
+            _LOG.info('snapshot_recovery_finish_start operation_hash=%s cursor=%s replay_count=%s',
+                recovery_hash,sequence,len(receipts))
             native_ref=await self.native.finish(binding,handle,expected_tail=tuple(receipts),
                 final_head=head.reference.wire() if head else None,control_bytes=final_control,
                 expected_schema_version=expected_schema_version)
+            _LOG.info('snapshot_recovery_finish_complete operation_hash=%s cursor=%s elapsed_seconds=%s',
+                recovery_hash,sequence,round(asyncio.get_running_loop().time()-finish_started,3))
             if await self.journal.head()!=head:raise SnapshotError('snapshot_tail_changed_after_readiness')
             self._authority(binding)
             proof=ControllerRecoveryProof(self,native_ref,database,identity,manifest_ref,head,sequence,final_control,binding)
