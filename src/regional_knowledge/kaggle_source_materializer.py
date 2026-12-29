@@ -698,7 +698,7 @@ class NativeSourceMaterializer:
                     # through any newer stage/model interpretation.
                     return
                 if doc['materializer_sha256']!=materializer_fingerprint():
-                    raise PermissionError('accepted_native_materializer_unavailable')
+                    raise failure('accepted_native_materializer_unavailable')
                 candidate=await (await connection.execute(candidate_query,exact)).fetchone()
                 if candidate is None:
                     batches=[]
