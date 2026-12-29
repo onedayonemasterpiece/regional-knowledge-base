@@ -182,3 +182,54 @@ This is a distinct import dispatcher/eligibility symptom. Do not conflate active
 ### 8.7 Page cache reminder
 
 The current native original-page path lazily renders the requested PDF/DjVu page to a worker-local page-{index}.jpg; repeated reads use that file and worker teardown removes the temporary directory. Do not pre-render an entire book. A byte-bounded LRU is still an improvement candidate because the cache may grow until worker close; treat this as a separate scoped change after the production restore is stable.
+
+---
+
+## Production deployment checkpoint — 2026-12-29 19:07 UTC
+
+This section supersedes earlier deployment-state observations above. It records the MCP rollout of PR #1002, but it does **not** close the incident or prove that PostgreSQL/BGE/WSS/book import has recovered.
+
+### PR #1002 and exact deployed source
+
+- PR: https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/1002
+- Title: `Reject incompatible accepted packets as durable review outcomes`.
+- Head: `9dfb4e018dd26af247f97439a0b886bf20881016`, branch `chatgpt/rkb-legacy-materializer-rejection-20261229`.
+- Merged to `main`: `cbce85663228ed3b03741385e30d6e3d5c960fa7` at 2026-12-29 17:46:01 UTC.
+- PR checks passed: Python 3.12, Python 3.13, actual-metadata; main CI passed Python 3.12 and 3.13.
+- GitHub compare `9dfb4e0... -> cbce856...`: ahead_by=1, behind_by=0, files=[]; the merge commit has the identical source tree, with only merge-history difference.
+- The already existing checkout `/home/dev/projects/rkb-materializer-rejection-wt` was reused; branch `chatgpt/rkb-legacy-materializer-rejection-20261229`, HEAD `9dfb4e018dd26af247f97439a0b886bf20881016`, clean and upstream-equal. No new checkout was created.
+- `src/regional_knowledge/bge_channel.py` SHA256: `82ec7c43e0713aeb2604fe6f862d4859c841d0603df2af9b1a99c985fea6db3b`; `bge_resource_probe_coalesced` is present.
+- Treat this checkout as a **pinned shared production source** while the release symlink references it. Do not edit it, switch its branch, or pull future commits in place. Any later source update needs an independently verified immutable release target.
+
+### Production deployment receipt
+
+- Release root: `/home/dev/.local/share/regional-knowledge-base/releases/cbce85663228ed3b03741385e30d6e3d5c960fa7`.
+- Release `source` is a symlink to the existing clean checkout above. Root marker `RKB_RELEASE_SHA` contains `cbce85663228ed3b03741385e30d6e3d5c960fa7`; `runtime-source.env` records the release `PYTHONPATH` and SHA.
+- A full archive extraction first failed with `Disk quota exceeded`. No space cleanup was performed. The partial extracted source was preserved as `source.partial` (1,160 entries); it is not used by the running service.
+- Added systemd drop-ins `runtime963-merge-cbce856.conf` and `runtime964-release-env-cbce856.conf`. All previous drop-ins and EnvironmentFiles were preserved. Runtime964 explicitly sets `WorkingDirectory`, `PYTHONPATH`, and `RKB_RELEASE_SHA`; this was required because older explicit `Environment=PYTHONPATH=...` took precedence over the new EnvironmentFile.
+- MCP user service restarted once after the override correction. PID changed `1763250 -> 1770092`; service active, `NRestarts=0`; WorkingDirectory, PYTHONPATH and RKB_RELEASE_SHA were checked in systemd and `/proc/1770092/environ`, and all resolve to `cbce856...`.
+- Imported module origins for `regional_knowledge.server` and `regional_knowledge.bge_channel` resolve under `.../releases/cbce856.../source/src`.
+- `GET http://127.0.0.1:8000/fast-tier/health` returned HTTP 200, but body was `{"configured":false,"ready":false,"retrieval_mode":"lexical_only"}`. Process-level MCP deployment is confirmed; BGE/retrieval readiness is **not**.
+- BGE controller was not restarted: PID `3325359`, active, `NRestarts=0`.
+
+### Current WSS/provider and import state
+
+- Previously observed run `a03d35c2-75d9-4cec-bdf8-bf651ca79f2c`, provider version 518, was already terminal `ERROR`/expired before the MCP restart (controller journal at 2026-12-29 18:58:03 UTC). Do not use it as post-deploy reconnect evidence.
+- The controller later reported new run `816255b5-857a-476e-a097-c930c67e9f02`, provider version 519. Latest observed phase remained `QUEUED` with `bge_provider_session_unknown`; no fresh `HEARTBEAT_ACK` was present in the complete 5-minute controller-journal search. WSS recovery remains **UNKNOWN / not yet confirmed**.
+- Health response is not ready, and no new book page TEXT APPLIED / durable PG acceptance was verified. Do not claim import recovery from `/internal/import/activity` GET 200s.
+- No exact same-time PostgreSQL accepted/applied/projection/saved/dirty/checkpoint receipt has been obtained in this deployment step. Checkpoint freshness and durable page outcome remain open.
+
+### Workspace and continuity protection
+
+- Primary checkout `/home/dev/projects/regional-knowledge-base` remains untouched. It is dirty on local `main` HEAD `2fe836d741b45c821fbc4ebca245c6e269e0855f`: tracked modifications include `AGENTS.md`, `src/regional_knowledge/server.py`, `tests/test_rkb_contour_import_mcp_contract_20261023.py`; untracked Hippel runtime artifacts are also present. Their owner/relationship is not established here; preserve them, do not clean, reset, stash, switch, or overwrite.
+- Do not touch `/home/dev/projects/rkb-probe-burst-dedupe-targeted-wt`.
+- The WSS incident docs branch was found to have a stale local ref (`576de7e...`) and a different fresh remote head (`45da6eefde39db4e0ffdfcf232d3fab61b8bf13c`); there was no dedicated local worktree in the registered worktree list. This documentation update is applied to the existing GitHub branch directly; do not checkout or push the stale local ref.
+- Deployment task continuity: DevCoveer task `dvt_d78d3d5989b749dcb8ab747b46c64e1a`, completed 2026-12-29 19:07 UTC. Evidence SHA256 `fcdaba76cbaa8f3eb2ac5a8958f6e81661ed68aca602aa9f7323f65de3a0a909`. It is pending review, not product/incident closure.
+
+### Next required actions
+
+1. Reconcile provider version 519 and exact run `816255b5-857a-476e-a097-c930c67e9f02` through the existing controller/Kaggle ownership path. Do not restart the controller or create a parallel notebook just to force progress.
+2. Establish WSS HEARTBEAT_ACK and PostgreSQL `read_ready=true` + same-time accepted/applied/projection/saved/dirty/checkpoint evidence. The 200 health response above is explicitly not sufficient.
+3. Reconcile exact blocked/queued/claimed/accepted page outcomes for existing ingestion IDs, then verify TEXT APPLIED, PG durable apply, search/read, and checkpoint Saved/readback. Do not replay accepted pages or mint new ingestion IDs.
+4. Only after target readiness, resume prior rejected/unfinished operations with their original ingestion and idempotency identities.
+5. Keep incident OPEN until WSS stability, PostgreSQL readiness/durability, and sustained productive page advancement are independently verified.
