@@ -641,7 +641,9 @@ def test_unknown_aggregate_debt_blocks_stop_until_fresh_idle(peer,monkeypatch):
         assert challenge['type']=='RESOURCE_PROBE'
         release(second,generation,frame)
         state=p.client.portal.call(p.a.status)
-        assert state['state']=='unknown' and state['resource'] is None
+        # The aggregate is unknown until a fresh inventory arrives; retain
+        # the previous claim as diagnostic debt rather than reporting idle.
+        assert state['state']=='unknown' and state['resource'].resource_id=='old-aggregate'
         drain['enabled']=True
         heartbeat(second,generation) # No STOP while other native work is unobserved.
         # The retained release invalidates the first aggregate challenge.
