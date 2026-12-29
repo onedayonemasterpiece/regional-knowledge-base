@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sqlite3
 
+import regional_knowledge.kaggle_compute_rollout as rollout
 from regional_knowledge.kaggle_compute_rollout import packet_runtime_accepts
 from regional_knowledge.kaggle_source_batch_legacy import previous_packet_fingerprints
 from regional_knowledge.kaggle_target_launch import source_bundle
@@ -10,7 +11,7 @@ from regional_knowledge.source_stage import canonical,digest
 from test_kaggle_target_runtime import spec
 
 
-def test_only_ready_attested_new_code_with_retained_old_contract_allows_rollout(tmp_path):
+def test_only_ready_attested_declared_legacy_contract_allows_rollout(tmp_path,monkeypatch):
     source=Path(__file__).resolve().parents[1]
     queue=tmp_path/'queue.sqlite'
     target=spec();directory=tmp_path/'bge-launches'/'fixture';directory.mkdir(parents=True)
@@ -25,7 +26,12 @@ def test_only_ready_attested_new_code_with_retained_old_contract_allows_rollout(
         db.execute("insert into runs values('fixture','ready',1,2)")
         db.execute('create table bge_runtime_expectations(run_id text,accepted_generation int,observed_json text)')
         db.execute('insert into bge_runtime_expectations values(?,?,?)',('fixture',2,json.dumps({'hashes':{'code':code_hash}})))
-    previous=next(iter(previous_packet_fingerprints()));assert previous
+    # Production currently disables every previous packet fingerprint after
+    # the lowering bundle changed. Inject one explicit test-only legacy pin to
+    # exercise the independent attested-runtime gate below.
+    assert not previous_packet_fingerprints()
+    previous='legacy-test-fingerprint'
+    monkeypatch.setattr(rollout,'previous_packet_fingerprints',lambda:frozenset({previous}))
     assert packet_runtime_accepts(queue,source,previous)
     assert not packet_runtime_accepts(queue,source,'f'*64)
     with sqlite3.connect(queue) as db:db.execute("update bge_runtime_expectations set observed_json=?",(json.dumps({'hashes':{'code':'0'*64}}),))
