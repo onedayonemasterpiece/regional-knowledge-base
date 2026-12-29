@@ -637,7 +637,8 @@ def test_unknown_aggregate_debt_blocks_stop_until_fresh_idle(peer,monkeypatch):
         begin(p,old,'old-aggregate');frame=receive_expected(first,'QUERY')
     with connect(p) as second:
         generation=attach(p,second)
-        assert second.receive_json()['type']=='RESOURCE_PROBE'
+        challenge=second.receive_json()
+        assert challenge['type']=='RESOURCE_PROBE'
         release(second,generation,frame)
         state=p.client.portal.call(p.a.status)
         assert state['state']=='unknown' and state['resource'] is None
