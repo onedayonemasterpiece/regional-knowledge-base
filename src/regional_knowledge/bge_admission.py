@@ -486,16 +486,22 @@ class SharedReadAdmission:
                 if doc['kind']=='recovery_phase':
                     if maintenance is not None and maintenance.eligible(doc,run,connection_generation):eligible.append(doc)
                     continue
-                if not ready:continue
                 if doc['kind']=='source_command':
+                    # A scheduled/idle drain revokes serving and search reads,
+                    # but must still settle accepted commands owned by this
+                    # exact, non-retired writer before STOP/checkpoint.
+                    draining_source=(run['status']=='draining' and run['provider_version'] is not None
+                        and (not run.get('runtime_required') or run.get('runtime_verified'))
+                        and await asyncio.to_thread(self.queue.source_command_matches_run,doc,run_id))
+                    if not ready and not draining_source:continue
                     if (self.queue._source_commands is None
                             or self.queue._source_commands.maintenance_blocks_dispatch()):continue
                     context=self._commands.get(doc['actor'])
-                    if self.queue._source_commands is not None:
-                        try:actor=await self.queue._source_commands.authorize_job(context,doc)
-                        except (PermissionError,ValueError,LookupError):actor=None
-                        if actor==doc['actor']:eligible.append(doc)
+                    try:actor=await self.queue._source_commands.authorize_job(context,doc)
+                    except (PermissionError,ValueError,LookupError):actor=None
+                    if actor==doc['actor']:eligible.append(doc)
                     continue
+                if not ready:continue
                 if doc['id'] in self._editorial_documents:
                     owner=self.queue._story_editorial
                     if owner is not None:
