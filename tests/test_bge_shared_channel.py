@@ -451,6 +451,57 @@ def test_retained_read_release_burst_coalesces_to_one_followup_probe(peer):
         heartbeat(second, generation)
 
 
+def test_retained_release_replay_window_covers_every_worker_receipt(peer):
+    p = peer
+    # Establish the shared owner first. A reconnect moves admission to unknown
+    # and challenges the worker for a fresh aggregate inventory.
+    with connect(p) as first:
+        old_generation = attach(p, first)
+        ready(first, old_generation)
+
+    with connect(p) as socket:
+        generation = attach(p, socket)
+        first_challenge = receive_expected(socket, 'RESOURCE_PROBE')
+
+        # The worker can retain up to this many exact release descriptors from
+        # the previous attachment and replay them until aggregate idle is
+        # acknowledged. Use the original dispatch generation in each receipt.
+        from regional_knowledge.kaggle_compute_contract import MAX_PARALLEL_RESOURCE_RELEASES
+        frames = [
+            dict(type='QUERY', request_id=f'retained-release-{index}',
+                 compute_claim=f'retained-compute-{index}',
+                 connection_generation=old_generation)
+            for index in range(MAX_PARALLEL_RESOURCE_RELEASES)
+        ]
+        for frame in frames:
+            release(socket, generation, frame)
+
+        # First aggregate state is stale: the release batch changed the slot.
+        send(socket, generation, 'RESOURCE_STATE', state='idle',
+            probe_nonce=first_challenge['probe_nonce'])
+        fresh = receive_expected(socket, 'RESOURCE_PROBE')
+        assert fresh['probe_nonce'] != first_challenge['probe_nonce']
+
+        # Replay every retained receipt after the fresh probe. All must be
+        # recognized as duplicates; none may invalidate the current nonce.
+        slot_version = p.a._slot_version
+        for frame in frames:
+            release(socket, generation, frame)
+        heartbeat(socket, generation)  # Ordered barrier after all duplicate receipts.
+        assert p.client.portal.call(lambda: p.a._slot_version is slot_version)
+
+        send(socket, generation, 'RESOURCE_STATE', state='idle',
+            probe_nonce=fresh['probe_nonce'])
+
+        async def idle():
+            async with asyncio.timeout(1):
+                while p.a.status()['state'] != 'idle':
+                    await asyncio.sleep(.005)
+
+        p.client.portal.call(idle)
+        heartbeat(socket, generation)
+
+
 @pytest.mark.parametrize('bad',[False,True])
 def test_native_diagnostics_use_same_result_and_nonblocking_sink_without_payload(peer,bad):
     from hashlib import sha256
