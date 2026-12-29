@@ -118,3 +118,67 @@ No production data, notebook, checkpoint Dataset, PG state, writer generation, s
 - Blocked import pages have exact reasons addressed and page progress sustained; effective streams measured against owner target.
 - Accepted/applied/Saved receipts reconcile without lost or duplicated operations.
 - Checkpoint freshness explained against actual accepted/applied/dirty state; new checkpoint only when due, then exact readback and restore proof.
+
+
+---
+
+## 8. Live continuation handoff — 2026-12-29 18:33 UTC
+
+This is the current cross-window state. It supersedes the older "selected inspection worktree" as the active implementation location; historical workspace evidence above remains useful.
+
+### 8.1 Canonical links and relationship
+
+- Incident (keep OPEN): [rkb-bge-wss-reconnect-import-degradation-20261229.md](../incidents/rkb-bge-wss-reconnect-import-degradation-20261229.md) — [GitHub branch link](https://github.com/onedayonemasterpiece/regional-knowledge-base/blob/chatgpt/rkb-wss-reprobe-after-release-20261229/docs/incidents/rkb-bge-wss-reconnect-import-degradation-20261229.md).
+- This restore/handoff file: [GitHub branch link](https://github.com/onedayonemasterpiece/regional-knowledge-base/blob/chatgpt/rkb-wss-reprobe-after-release-20261229/docs/restore-context/rkb-bge-wss-import-restore-context-20261229.md).
+- Incident registry ID: inc_d5b7e6bded2de7a9f7a37b7b.
+- Keep the two files cross-linked. Append new dated state; do not erase historical receipts when the active provider version or checkout changes.
+
+### 8.2 Exact workspace to reuse
+
+The just-completed implementation work is in the existing project checkout:
+- project hint: rkb-materializer-rejection-targeted-wt;
+- path: /home/dev/projects/rkb-materializer-rejection-targeted-wt;
+- HEAD 9dfb4e018dd26af247f97439a0b886bf20881016, detached and clean when checked;
+- PR #1002 already merged into main as cbce85663228ed3b03741385e30d6e3d5c960fa7 (17:46:01 UTC); CI green for Python 3.12, Python 3.13 and actual-metadata.
+No new checkout was created. Do not create another checkout for the same work. The separate WSS branch's remote head was e898fa01b13447567deaa082498c133431685b7c, not the old local inspection ref 576de7e... Preserve the other dirty/untracked diagnostic worktrees.
+
+PR #1002 implements the correct fail-closed behavior for incompatible old accepted packet formats: durable rejected_precondition / needs_review, without rewriting accepted source bytes. This is merged code, not verified production deployment.
+
+### 8.3 Latest production state
+
+Official Kaggle CLI (zigomaro) was used through the RKB-specific DevCoveer route.
+
+- #515 ERROR, run d3ba3b7d-0558-4a1f-ad8c-3039c6e57aee; #516 ERROR, run 93d3de2c-eb18-4124-956f-b7e7ba0b5540.
+- Current run #517 is RUNNING, run_id 7c08ecac-a138-41aa-afe0-c706c658eb84, runtime incarnation lFJx4do6UYFQelMts7jGHZSuZfaDGlUp, WSS generation 1 attached at 18:26:14 UTC.
+- Existing restore prepare job d01ea819-b639-4f1b-91d2-392713153346 was restored and dispatched. Existing snapshot download ticket is 9,315,246,080 bytes. HEARTBEAT_ACK observed at 18:26:34, 18:26:54, 18:27:14, 18:27:34, 18:28:14 UTC.
+- Reuse the exact startup ref: rkb:startup:v1:36b95893-e322-4855-bf66-7a7e89e12f0a. Last status at 18:32:03 UTC: pending, target_warming, ETA 960 sec, notebook starting, launch_state dispatched, provider 517, generation 1, heartbeat age 19.894 s, read_ready=false. Do not treat the WSS attach or provider RUNNING as PostgreSQL ready.
+- Four original ingestion IDs (Baltic 9719f91b-1c1f-4f22-a04d-457c410e9ff9, e193 e193a73e-3a2b-423f-bad8-bbd3bd5201e2, Statistisch ce12c452-c692-4977-a295-f7482f112525, Beiträge a4d881b1-72a1-40e5-a595-0d580b20c5f1) returned processing / Target warming / next_action=wait and no cursor. Baltic and e193 were reconfirmed at 18:32 UTC. Do not resubmit pages or create new ingestions while target is warming.
+
+### 8.4 Release wiring that blocks confident rollout
+
+MCP process PID 1631525 has CWD release c0978b75f2b8c837d17cf3da6a1f24f7732cee13, while systemd configuration points PYTHONPATH at release 577fd83c7b6d8f97a4b85549079d6de0c2e4516b/source/src and EnvironmentFile at release 0e79496a600ceaefead46b58bd73a11401719ab0/runtime-source.env. RKB_RELEASE_SHA and RKB_IMPORT_ACTIVITY_CONFIG are null. The BGE controller CWD/script is also from c0978b75.... Process module origin/hash was not observable, so the exact imported MCP code SHA is UNKNOWN.
+
+The controller logs main_rotation state=deferred error_type=RuntimeError. The existing deployment preflight compares materializer fingerprints and refuses rollout when the checkpoint's saved prefix is behind accepted sequence unless a strict runtime/packet compatibility receipt exists. Do not bypass that guard. The previously reported applied_seq=76652, projection_seq=76652, saved_seq=75790 is stale context only; collect a fresh same-time queue/PG/checkpoint receipt before acting.
+
+### 8.5 Import throughput evidence
+
+Task Launcher activity at 18:33:30.472 UTC, previous 60 minutes:
+- 18 book_import jobs: 16 sent, 1 blocked, 1 queued.
+- 17 target books / 17 active / 0 productive during the last 8 minutes.
+- Mayak and Fregat both online, same installed/active revision 90eadd5943cb5a012596c2a46dd844cd922dbf61; Mayak has 6 slots, Fregat 11.
+- Both report shared_book_queue_eligible=0; Fregat is idle. Shared queue enabled, outbox_pending 0.
+This is a distinct import dispatcher/eligibility symptom. Do not conflate active registry rows or open slots with productive page streams. Capture per-book accepted/completed page deltas and exact eligibility/block reasons before editing Launcher logic.
+
+### 8.6 Continuation sequence for the next window
+
+1. Reuse this exact checkout and run git_state before any source edit. Do not touch the dirty regional-knowledge-base root checkout or the diagnostic files in rkb-original-page-deadline-wt2.
+2. Recheck the existing #517 startup ref above; do not start a parallel notebook or push another Kaggle version while it is active. When read_ready=true, capture full PostgreSQL readiness and sequence fields before retrying any existing page.
+3. Recheck all four original book_ingest(status) records; follow each returned next_action. wait means wait and check the same ingestion, not stage a guessed page. Preserve accepted page IDs and operation keys.
+4. Obtain one exact PG durability snapshot with accepted/applied/projection/saved sequence, pending and outcome-unknown counts, dirty state, checkpoint ID, and capture/publish/readback receipts. Compare all values at the same timestamp.
+5. Resolve MCP release CWD/PYTHONPATH/EnvironmentFile/RKB_RELEASE_SHA and module origin using the supported deployment path. Keep deploy_story_registry.py's accepted-prefix compiler preflight intact; first produce a legitimate compatibility/checkpoint proof.
+6. Diagnose Launcher zero-eligibility separately: target/books, queued/claimed/blocked reasons and last page advancement for each of the 17 active books; preserve the user's goal of 22 productive readers (11 Mayak + 11 Fregat; 20 minimum).
+7. Only then resume the already-existing rejected/unfinished page operations on the same ingestion IDs. Verify exact TEXT APPLIED, search/read, PG durable apply and checkpoint Saved/readback before reporting success.
+
+### 8.7 Page cache reminder
+
+The current native original-page path lazily renders the requested PDF/DjVu page to a worker-local page-{index}.jpg; repeated reads use that file and worker teardown removes the temporary directory. Do not pre-render an entire book. A byte-bounded LRU is still an improvement candidate because the cache may grow until worker close; treat this as a separate scoped change after the production restore is stable.
