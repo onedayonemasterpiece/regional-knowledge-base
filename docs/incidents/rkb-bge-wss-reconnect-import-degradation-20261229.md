@@ -332,3 +332,70 @@ This section supersedes earlier deployment-state observations above. It records 
 3. Reconcile exact blocked/queued/claimed/accepted page outcomes for existing ingestion IDs, then verify TEXT APPLIED, PG durable apply, search/read, and checkpoint Saved/readback. Do not replay accepted pages or mint new ingestion IDs.
 4. Only after target readiness, resume prior rejected/unfinished operations with their original ingestion and idempotency identities.
 5. Keep incident OPEN until WSS stability, PostgreSQL readiness/durability, and sustained productive page advancement are independently verified.
+
+
+---
+
+## 13. Continuation update — 2026-12-29 19:17 UTC
+
+This update supersedes earlier provider/release observations where newer evidence is available. Sections 11–12 and the 19:07 production checkpoint are retained as history.
+
+### 13.1 PR #1003: narrow accepted-prefix rollout proof
+
+- PR: https://github.com/onedayonemasterpiece/regional-knowledge-base/pull/1003
+- Branch: chatgpt/rkb-prefix-checkpoint-safe-rejection-20261229
+- Exact head: 6bf2fe6b998015e6ffd0fc4ed12f10724ac78180
+- Existing checkout reused: /home/dev/projects/rkb-materializer-rejection-targeted-wt; branch created in this checkout, no new worktree created.
+- PR adds a narrowly pinned checkpoint exception only for the exact typed durable rejection implementation. It verifies the complete notebook code bundle (all 154 code entries, unique names, file bytes/sizes/hashes and aggregate code-bundle SHA), critical worker/executor/recovery module SHA pins, controller-side notebook bundle builder and BGE controller SHA pins, and the proof helper SHA itself. Any drift returns false; the existing checkpoint/runtime-attested legacy guard remains in force. It is not a general checkpoint bypass.
+- PR changes only:
+  - src/regional_knowledge/kaggle_compute_rollout.py
+  - scripts/production/deploy_story_registry.py
+  - tests/test_compute_rollout.py
+  - tests/test_deploy_story_registry.py
+  - tests/test_native_source_worker_wiring.py
+- Local targeted tests on exact PR HEAD:
+  - 25 passed: rollout gate, deploy preflight, packet parallel tests.
+  - 10 passed: worker typed rejection tests, including exact production reason accepted_native_materializer_unavailable.
+  - 2 passed: PG rollback / UNKNOWN outcome tests.
+  - git diff --check: exit 0.
+- GitHub at 19:17 UTC: actual-metadata=success; launch-envelope run 52593479089=success; Python 3.12 job 162740708064=in_progress; Python 3.13 job 162740708487=in_progress; CI run 52593479142=in_progress. PR remains OPEN; do not merge until both Python jobs complete successfully.
+
+### 13.2 Exact cause of the recurring production rotation deferral
+
+New direct filesystem evidence resolves a previously ambiguous main_rotation state=deferred error_type=RuntimeError:
+
+- MCP systemd WorkingDirectory is configured as /home/dev/.local/share/regional-knowledge-base/releases/cbce85663228ed3b03741385e30d6e3d5c960fa7/source.
+- That path is a symlink to /home/dev/projects/rkb-materializer-rejection-wt; os.path.samefile() returned true. The running MCP PID 1770092 has the same resolved /proc/1770092/cwd.
+- The target checkout is clean, branch chatgpt/rkb-legacy-materializer-rejection-20261229, HEAD 9dfb4e018dd26af247f97439a0b886bf20881016, and remains a shared pinned production source. Do not edit, switch, pull, clean, reset or stash it.
+- /home/dev/projects/rkb-materializer-rejection-wt/.rkb-release-sha is absent. The path .../releases/cbce856.../source/.rkb-release-sha is also absent (same symlink target).
+- Separately, systemd EnvironmentFile and /proc/1770092/environ expose PYTHONPATH=.../cbce856.../source/src and RKB_RELEASE_SHA=cbce856.... These are environment markers, not the filesystem marker required by materialize().
+- Exact source contract in scripts/production/deploy_story_registry.py::materialize(): if source/.rkb-release-sha contains the exact requested SHA, reuse; if source exists but that file is absent or mismatched, raise RuntimeError("release path exists with a different marker"); only a previously absent source path is populated from immutable git archive and receives the marker.
+- Therefore the existing cbce856 release alias is not a complete materialized release. The systemd env can be aligned while the file marker remains absent; this explains why the old automatic rotation can repeatedly defer before it updates the BGE controller. Do not create the missing marker by hand or re-label the symlink; that would falsely attest an immutable release.
+- The root checkout /home/dev/projects/regional-knowledge-base remains untouched and dirty (local main HEAD 2fe836d741b45c821fbc4ebca245c6e269e0855f; modified AGENTS.md, src/regional_knowledge/server.py, tests/test_rkb_contour_import_mcp_contract_20261023.py; numerous untracked Hippel runtime artifacts). It must not be checked out, reset, cleaned, stashed or edited. The root .venv/bin/python exists (symlink to /usr/bin/python3.14).
+- The safe way out is the standard guarded deployment script from the focused PR #1003 checkout, once merged and the existing #519 owner/run is terminal/reconciled. Its ROOT points to the dirty root repository only for immutable Git object lookup/archive; fetch refs there only, do not modify working files. The new deployment SHA will materialize into a previously absent release directory with its proper file marker, then configure both MCP and BGE controller together. Use the script's normal backup, import verification, compiler preflight, service health/PID verification and rollback. Do not alter the old symlink or use a manual systemctl/env bypass.
+
+### 13.3 Current provider/run and book status
+
+- Current official Kaggle status for zigomaro/rkb-bge-m3-cpu: KernelWorkerStatus.RUNNING; exact current run is 816255b5-857a-476e-a097-c930c67e9f02, provider version 519.
+- Startup ref rkb:startup:v1:fcf33422-0c44-4b16-a299-beecb1068d35 at 19:17:31 UTC: pending / target_warming, provider_version 519, connection_generation 1, heartbeat age 14.153 s, read_ready=false, reason notebook_not_ready.
+- Host MCP journal shows outgoing HEARTBEAT_ACK for this run at 19:15:33, 19:15:53, 19:16:13 and 19:16:33 UTC. This is a live channel signal, not PG recovery/readiness.
+- Version-specific source for #519 was pulled through the official Kaggle CLI. Its critical manifest remains the faulty mixed bundle:
+  - kaggle_source_batch.py: SHA f334d8a62309badc40df1e5371ec9793efb2568a2cd6383c53db88906a89af5a, size 6944.
+  - kaggle_source_materializer.py: SHA b1d975734b8efa5a6b4cd9133e6643e392421312b3e04b664bc808270dbdb534, size 47939.
+  - kaggle_source_commands.py: SHA 2600e5638e4aeb500df5b77a4a9ba95a2e570ce93f1fbd8a7675a85bc2ff2130.
+  - kaggle_target_runtime.py: SHA 705beddf6b691b2f39d7560b54121bea8d74297334648a53ab8372d393f02e13.
+  - kaggle_recovery_phases.py: SHA 1960aa439fa99577018db3e8713ea8aa1b1542ba3d14f5d179d897eadad03382.
+- #517/#518/#519 source script files are 756732 bytes but have different whole-script SHA because run-specific script content differs. The critical module hashes above are the stronger identity evidence. #519 still has the same stale batch/materializer modules as #517/#518. Do not treat RUNNING or HEARTBEAT_ACK as recovery success.
+- Existing ingestion IDs were rechecked at 19:13 UTC and all remain processing / Target warming / next_action=wait / no cursor: Baltic 9719f91b-1c1f-4f22-a04d-457c410e9ff9, e193 e193a73e-3a2b-423f-bad8-bbd3bd5201e2, Statistisch ce12c452-c692-4977-a295-f7482f112525, Beiträge Bd.4 a4d881b1-72a1-40e5-a595-0d580b20c5f1. No pages resent and no new ingestion created.
+- Do not restart the controller or push a parallel kernel while #519 is active. Reconcile this exact run, then let the corrected controller/bundle take over through the normal guarded path.
+
+### 13.4 Next action order
+
+1. Poll PR #1003 CI until Python 3.12 and 3.13 are terminal; inspect failed logs if either fails. Merge only with all required checks green.
+2. Fetch origin/main in the dirty root checkout only (refs/objects, no checkout); verify all original tracked/untracked changes remain byte-identical.
+3. Reconcile #519 to a terminal/readiness outcome. If still running, do not interrupt it merely to accelerate deployment; collect fresh exact run/startup receipts.
+4. Run the new guarded deploy script from the PR #1003 focused checkout against the merged immutable SHA, with --apply --with-bge-controller. Do not add a marker to the old symlink, change WorkingDirectory manually, or bypass the checkpoint proof.
+5. Verify the newly materialized release has its own .rkb-release-sha; MCP and BGE controller both point to that same path/SHA, imported module origins match, and each PID/CWD/Environment is verified.
+6. Verify new Kaggle artifact hashes match the pinned full code bundle; then confirm PostgreSQL read_ready=true, schema, writer/snapshot generation, accepted/applied/projection/saved sequence, dirty/pending/outcome-unknown counts, checkpoint capture/publish/readback, and fresh heartbeat in one coherent receipt.
+7. Only then resume the same original four ingestion IDs and rejected operations using their original idempotency identities. Verify exact TEXT APPLIED, PG durable apply, search/read and Saved/readback. No duplicate page application or ingestion IDs.
+8. Investigate the independent Launcher eligibility symptom separately; target remains 22 productive readers (11 Mayak + 11 Fregat; 20 minimum), measured by page advancement, not active slots.
