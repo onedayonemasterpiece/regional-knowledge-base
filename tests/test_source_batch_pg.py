@@ -109,7 +109,22 @@ async def test_legacy_packet_materializer_fingerprint_mismatch_is_reviewed_witho
     # Model a packet created by an earlier lowering implementation. The guard
     # must decline it before running the current compiler or encoder.
     monkeypatch.setattr(materializer_module,'materializer_fingerprint',lambda:'0'*64)
-    with pytest.raises(SourceMaterializationRejected,match='^accepted_native_materializer_unavailable
+    with pytest.raises(SourceMaterializationRejected,match='accepted_native_materializer_unavailable'):
+        await prepare(old_packet)
+    assert len(calls)==prior_calls
+    async with env['connection'].transaction():
+        assert await (await env['connection'].execute(
+            'SELECT count(*) FROM rkb_v4.source_batch_prepared WHERE source_id=%s',(SOURCE,))).fetchone()==(1,)
+        assert await (await env['connection'].execute(
+            'SELECT count(*) FROM rkb_v4.passage_search WHERE source_id=%s',(SOURCE,))).fetchone()==(1,)
+        assert await (await env['connection'].execute(
+            'SELECT count(*) FROM rkb_v4.source_batch_receipts')).fetchone()==(1,)
+
+
+@PG
+@pytest.mark.asyncio
+async def test_captionless_drawing_page_publishes_without_fake_text_or_vector(image_pg_sql18):
+    # B/233: publication of a fully observed figure may contain no passage.
     doc = exact_batch(count=1)
     page = doc['model_payload']['pages'][0]
     page['source_review_note'] = 'An observed decorative plate without words.'
