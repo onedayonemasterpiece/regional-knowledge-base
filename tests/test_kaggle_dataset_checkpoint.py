@@ -936,3 +936,40 @@ async def test_capture_for_current_prefix_is_left_to_existing_exact_resume_path(
     with p.q.connect(write=False) as db:
         seed=db.execute('SELECT state FROM rkb_dataset_seed WHERE operation_key=?',(seed_key,)).fetchone()
     assert seed['state']=='pending'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('restorer',[None,NS(dispatch=None)])
+async def test_prior_capture_preflight_skips_when_restore_dispatch_is_not_composed(tmp_path,restorer):
+    owner,p,dispatch,seed_key,operation_key,args,proof=checkpoint_capture_fixture(tmp_path)
+    owner.startup.restorer=restorer
+    assert not await owner._resume_older_capture(object(),proof)
+    assert dispatch.calls==[]
+    with p.q.connect(write=False) as db:
+        seed=db.execute('SELECT state,package_json FROM rkb_dataset_seed WHERE operation_key=?',
+            (seed_key,)).fetchone()
+    assert tuple(seed)==('pending',None)
+
+
+def test_checkpoint_error_context_exposes_missing_attribute_and_only_bounded_frames():
+    from regional_knowledge.kaggle_dataset_checkpoint import _checkpoint_error_context
+
+    class Probe:
+        pass
+
+    from regional_knowledge.kaggle_dataset_checkpoint import CheckpointPending
+    try:
+        try:
+            Probe().missing_checkpoint_owner
+        except AttributeError as cause:
+            raise CheckpointPending('wrapped') from cause
+    except CheckpointPending as exc:
+        attribute, owner_type, trace = _checkpoint_error_context(exc)
+    else:
+        raise AssertionError('expected wrapped AttributeError')
+
+    assert attribute == 'missing_checkpoint_owner'
+    assert owner_type == 'Probe'
+    assert 'test_kaggle_dataset_checkpoint.py:' in trace
+    assert len(trace) < 1200
+    assert 'Probe object' not in trace
