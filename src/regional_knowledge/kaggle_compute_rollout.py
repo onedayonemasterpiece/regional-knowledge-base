@@ -1,4 +1,5 @@
 """Read-only rollout proofs for the existing runtime and exact rejection path."""
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -88,6 +89,136 @@ def accepted_prefix_rejection_safe(source):
                 and bundle_sha == ACCEPTED_PREFIX_REJECTION_CODE_BUNDLE_SHA256)
     except Exception:
         # Missing/unreadable/invalid source must never make this proof pass.
+        return False
+
+
+# Exact production accepted tail observed before this release. The proof below
+# is intentionally finite: a different frontier or command mix requires a
+# fresh audit rather than silently broadening this checkpoint exception.
+HISTORICAL_GRAPH_REPLAY_PACKET_PIN = (
+    "a7e16d59ec4503047669ab68a0c9d68cc08803ef73fa0b00a60214febe9e2792")
+HISTORICAL_GRAPH_REPLAY_BASE_SEQUENCE = 75790
+HISTORICAL_GRAPH_REPLAY_ACCEPTED_SEQUENCE = 76664
+HISTORICAL_GRAPH_REPLAY_CODE_BUNDLE_SHA256 = (
+    "4304df5c30768000c481b00716c93a7f3884168d0a116fbcc1fc05d2214f488a")
+HISTORICAL_GRAPH_REPLAY_ROUTE_COUNTS = {
+    "source.stage.v1": 334,
+    "source.batch.v1": 510,
+    "source.catalog.v1": 27,
+    "source.finish.v1": 3,
+}
+
+
+def historical_graph_replay_safe(queue_path, source):
+    """Prove the exact durable accepted tail is replayable by this graph-v1 bundle.
+
+    This is not a generic checkpoint bypass. It binds the immutable historical
+    materializer, the entire Kaggle source bundle, the accepted sequence range,
+    every command/payload digest, every accepted seal, and the complete route
+    mix in one read-only SQLite snapshot. Any new/changed record closes the
+    exception and restores the normal checkpoint/runtime-attestation gate.
+    """
+    try:
+        from .kaggle_source_batch_legacy import historical_graph_packet_fingerprints
+
+        if HISTORICAL_GRAPH_REPLAY_PACKET_PIN not in historical_graph_packet_fingerprints():
+            return False
+
+        _, encoded, entries = source_bundle(Path(source))
+        if type(encoded) is not dict or type(entries) is not list:
+            return False
+        code_facts = []
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("role") != "code":
+                return False
+            name, size, sha = entry.get("name"), entry.get("size"), entry.get("sha256")
+            prefix, separator, relative = name.partition("/") if type(name) is str else (None, None, None)
+            if (not separator or re.fullmatch(r"r-[0-9a-f]{16}", prefix) is None
+                    or type(size) is not int or size < 0 or type(sha) is not str):
+                return False
+            body = encoded.get(relative)
+            if type(body) is not str:
+                return False
+            raw = body.encode("utf-8")
+            if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
+                return False
+            code_facts.append(("code", name, size, sha))
+        if digest(canonical(sorted(code_facts))) != HISTORICAL_GRAPH_REPLAY_CODE_BUNDLE_SHA256:
+            return False
+
+        with sqlite3.connect(f"file:{queue_path}?mode=ro", uri=True) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            meta = db.execute(
+                "SELECT accepted_sequence FROM rkb_control_spool_meta WHERE id=1"
+            ).fetchone()
+            recovery = db.execute(
+                "SELECT checkpoint_json,latest_json FROM rkb_dataset_recovery_store"
+            ).fetchone()
+            if meta is None or recovery is None:
+                return False
+            latest = recovery["latest_json"] or recovery["checkpoint_json"]
+            checkpoint = json.loads(latest) if latest else None
+            if not isinstance(checkpoint, dict):
+                return False
+            saved = checkpoint.get("base_sequence")
+            accepted = meta["accepted_sequence"]
+            if (type(saved) is not int or type(accepted) is not int
+                    or saved != HISTORICAL_GRAPH_REPLAY_BASE_SEQUENCE
+                    or accepted != HISTORICAL_GRAPH_REPLAY_ACCEPTED_SEQUENCE):
+                return False
+
+            rows = db.execute(
+                """SELECT operation_key,sequence,command_bytes,command_sha256,seal_state
+                   FROM rkb_control_operations
+                   WHERE sequence>? AND sequence<=? ORDER BY sequence""",
+                (saved, accepted),
+            ).fetchall()
+            if len(rows) != accepted - saved:
+                return False
+
+            route_counts = {}
+            expected_sequence = saved + 1
+            for row in rows:
+                sequence = row["sequence"]
+                command_bytes = row["command_bytes"]
+                if (type(sequence) is not int or sequence != expected_sequence
+                        or row["seal_state"] != "ACCEPTED"
+                        or type(command_bytes) is not bytes
+                        or hashlib.sha256(command_bytes).hexdigest() != row["command_sha256"]):
+                    return False
+                command = json.loads(command_bytes)
+                if (not isinstance(command, dict)
+                        or command.get("sequence") != sequence
+                        or command.get("operation_key") != row["operation_key"]):
+                    return False
+
+                route = command.get("route")
+                payload_b64 = command.get("payload_b64")
+                payload_length = command.get("payload_length")
+                payload_sha = command.get("payload_sha256")
+                if (type(route) is not str or type(payload_b64) is not str
+                        or type(payload_length) is not int
+                        or type(payload_sha) is not str):
+                    return False
+                payload_bytes = base64.b64decode(payload_b64, validate=True)
+                if (len(payload_bytes) != payload_length
+                        or hashlib.sha256(payload_bytes).hexdigest() != payload_sha):
+                    return False
+                payload = json.loads(payload_bytes)
+                if not isinstance(payload, dict):
+                    return False
+                if route == "source.batch.v1":
+                    if payload.get("materializer_sha256") != HISTORICAL_GRAPH_REPLAY_PACKET_PIN:
+                        return False
+                elif "materializer_sha256" in payload:
+                    return False
+                route_counts[route] = route_counts.get(route, 0) + 1
+                expected_sequence += 1
+
+            return (expected_sequence == accepted + 1
+                    and route_counts == HISTORICAL_GRAPH_REPLAY_ROUTE_COUNTS)
+    except Exception:
         return False
 
 
