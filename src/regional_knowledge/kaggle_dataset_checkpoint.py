@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -15,6 +16,33 @@ from .kaggle_pg_snapshot_native import BlobRef, SnapshotError, encode, sha
 from .recovery_journal import ObjectRef
 
 _LOG=logging.getLogger(__name__)
+
+
+def _checkpoint_error_context(exc):
+    """Return bounded, non-secret traceback details for an owner retry log."""
+    target = exc
+    # CheckpointPending deliberately wraps capture/preflight failures. Inspect
+    # the deepest explicit cause so a wrapped AttributeError remains actionable.
+    for _ in range(4):
+        cause = target.__cause__
+        if cause is None:
+            break
+        target = cause
+    attribute = None
+    owner_type = None
+    if isinstance(target, AttributeError):
+        candidate = getattr(target, 'name', None)
+        if isinstance(candidate, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,80}', candidate):
+            attribute = candidate
+        owner_type = type(getattr(target, 'obj', None)).__name__
+    frames = []
+    tb = target.__traceback__
+    while tb is not None:
+        code = tb.tb_frame.f_code
+        filename = code.co_filename.rsplit('/', 1)[-1]
+        frames.append(f'{filename}:{tb.tb_lineno}:{code.co_name}')
+        tb = tb.tb_next
+    return attribute or '-', owner_type or '-', ';'.join(frames[-6:]) or '-'
 
 
 class CheckpointPending(Exception):
@@ -288,15 +316,19 @@ class SourceDatasetCheckpoints:
                 await self.refresh(binding,planned_stop=planned_stop)
             except asyncio.CancelledError:raise
             except Exception as exc:
-                _LOG.warning('target_dataset_checkpoint state=pending reason=%s cause_type=%s',
-                    type(exc).__name__,type(exc.__cause__).__name__)
+                attribute, owner_type, trace = _checkpoint_error_context(exc)
+                _LOG.warning('target_dataset_checkpoint state=pending reason=%s cause_type=%s '
+                    'missing_attribute=%s attribute_owner=%s trace=%s',
+                    type(exc).__name__,type(exc.__cause__).__name__,attribute,owner_type,trace)
             if self._force_after and not planned_stop:
                 try:
                     await self.refresh(binding,planned_stop=True)
                 except asyncio.CancelledError:raise
                 except Exception as exc:
-                    _LOG.warning('target_dataset_checkpoint state=pending reason=%s cause_type=%s',
-                        type(exc).__name__,type(exc.__cause__).__name__)
+                    attribute, owner_type, trace = _checkpoint_error_context(exc)
+                    _LOG.warning('target_dataset_checkpoint state=pending reason=%s cause_type=%s '
+                        'missing_attribute=%s attribute_owner=%s trace=%s',
+                        type(exc).__name__,type(exc.__cause__).__name__,attribute,owner_type,trace)
         finally:
             self._force_after=False
 
@@ -453,7 +485,13 @@ class SourceDatasetCheckpoints:
         Resume the exact accepted recovery job; never mint a replacement key.
         """
         if proof is None or not callable(getattr(proof,'current',None)) or not proof.current():return False
-        dispatch=self.startup.restorer.dispatch
+        # A restore facade may not yet be composed during an API-only
+        # maintenance restart. Without its dispatch there is no resumable WSS
+        # capture to inspect; let the ordinary current-prefix path decide.
+        restorer=getattr(self.startup,'restorer',None)
+        if restorer is None:return False
+        dispatch=getattr(restorer,'dispatch',None)
+        if dispatch is None:return False
         identity=getattr(dispatch,'identity',None)
         if not isinstance(identity,tuple) or len(identity)!=3:return False
         actor='maintenance:'+identity[0]
