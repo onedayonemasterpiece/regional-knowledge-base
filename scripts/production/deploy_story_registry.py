@@ -44,6 +44,7 @@ INDEXER_OVERRIDE = UNIT_DIR / "regional-knowledge-indexing.service.d/90-story-in
 BRANCH = "chatgpt/auto-story-extract-on-book-ingest-20261009"
 # The narrow accepted-prefix rejection proof is itself code: pin it before import.
 ACCEPTED_PREFIX_REJECTION_HELPER_SHA256 = "ad29d4d2ec4a0538233eda82ee1cf25a78a95030ea0435a90b4e936ceec09667"
+HISTORICAL_GRAPH_REPLAY_HELPER_SHA256 = "9462c375494dc32674f7ecfedcd7de2a3139100584a71ed0e2ee5b60653053b7"
 ARCHIVE_ENV = STATE / "archive-s2s-pythonpath.env"
 LATE_PIN_NAME = "zzzzzzzzzzzzzz-local-archive-20261018.conf"
 _UNSET = object()
@@ -451,8 +452,19 @@ def accepted_prefix_rejection_helper_matches(source):
         return False
 
 
+def historical_graph_replay_helper_matches(source):
+    """Return true only for the exact audited historical graph replay proof."""
+    path = Path(source) / "src/regional_knowledge/kaggle_compute_rollout.py"
+    try:
+        return (path.is_file()
+                and hashlib.sha256(path.read_bytes()).hexdigest()
+                    == HISTORICAL_GRAPH_REPLAY_HELPER_SHA256)
+    except OSError:
+        return False
+
+
 def compiler_checkpoint_preflight(source):
-    """A changed compiler needs the accepted prefix saved before rollout."""
+    """A changed compiler needs a saved or exactly replayable accepted prefix."""
     current = running_source(SERVICE)
     statement = "from regional_knowledge.kaggle_source_materializer import materializer_fingerprint; print(materializer_fingerprint())"
     pins = [cmd("env", "PYTHONPATH=" + str(path / "src"), sys.executable, "-c", statement) for path in (current, source)]
@@ -464,6 +476,13 @@ def compiler_checkpoint_preflight(source):
         saved = json.loads(latest or base)["base_sequence"]
     if saved < accepted:
         rollout_module = source / 'src/regional_knowledge/kaggle_compute_rollout.py'
+        if historical_graph_replay_helper_matches(source):
+            replay_proof = (
+                "import sys; from regional_knowledge.kaggle_compute_rollout import "
+                "historical_graph_replay_safe; print(historical_graph_replay_safe(sys.argv[1], sys.argv[2]))")
+            if cmd("env", "PYTHONPATH="+str(source/"src"), sys.executable, "-c",
+                   replay_proof, STATE / "bge/queue.sqlite", source) == "True":
+                return
         if accepted_prefix_rejection_helper_matches(source):
             # The only checkpoint exception is the exact reviewed proof code
             # plus exact controller and complete notebook code-bundle pins.

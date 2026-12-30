@@ -403,7 +403,7 @@ class CompilerCheckpointTests(unittest.TestCase):
                             self.assertIn("PYTHONPATH=" + str(source / "src"), commands.call_args_list[2].args)
                             self.assertIn("materializer_fingerprint", commands.call_args_list[2].args[-1])
 
-    def test_exact_rejection_bundle_pin_allows_safe_checkpoint_frontier_advance(self):
+    def test_exact_historical_graph_replay_pin_allows_checkpoint_frontier_advance(self):
         import json
         import sqlite3
 
@@ -420,7 +420,8 @@ class CompilerCheckpointTests(unittest.TestCase):
             (source / "src/regional_knowledge").mkdir(parents=True)
             helper = Path(__file__).resolve().parents[1] / "src/regional_knowledge/kaggle_compute_rollout.py"
             (source / "src/regional_knowledge/kaggle_compute_rollout.py").write_bytes(helper.read_bytes())
-            self.assertTrue(deploy.accepted_prefix_rejection_helper_matches(source))
+            self.assertTrue(deploy.historical_graph_replay_helper_matches(source))
+            self.assertFalse(deploy.accepted_prefix_rejection_helper_matches(source))
             current = state / "current"
             with mock.patch.object(deploy, "STATE", state):
                 with mock.patch.object(deploy, "running_source", return_value=current):
@@ -428,7 +429,7 @@ class CompilerCheckpointTests(unittest.TestCase):
                         deploy.compiler_checkpoint_preflight(source)
             self.assertEqual(commands.call_count, 3)
             proof = commands.call_args_list[2].args[4]
-            self.assertIn("accepted_prefix_rejection_safe", proof)
+            self.assertIn("historical_graph_replay_safe", proof)
             self.assertNotIn("packet_runtime_accepts", proof)
 
     def test_unpinned_bundle_still_requires_checkpoint_or_runtime_attestation(self):
