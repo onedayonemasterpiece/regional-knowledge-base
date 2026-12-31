@@ -229,7 +229,7 @@ class _SchemaCycleCapture(_WorkCycleCapture):
 class SourceDatasetCheckpoints:
     MAX_OLD_VERSIONS = 3
     def __init__(self,startup,*,interval_seconds=1800,quiet_seconds=900,clock=time.monotonic,wall_clock=time.time):
-        self.startup=startup;self.store=startup.config.spool.journal.store
+        self.startup=startup;self.queue=startup.config.queue;self.store=startup.config.spool.journal.store
         if (type(self.store) is not DatasetRecoveryStore or not 1<=interval_seconds<=3600
                 or type(quiet_seconds) is not int or not 1<=quiet_seconds<=3600):
             raise TypeError('existing Dataset journal and bounded checkpoint interval required')
