@@ -776,8 +776,10 @@ def build_server(
         from inspect import signature
         channel_options = {'read_telemetry': read_telemetry}
         if selected=='kaggle_source' and target_startup.dataset_checkpoints is not None:
-            # One existing WSS STOP lifecycle, not another manager or frame.
+            # Keep local/STOP triggers and accept timer ticks initiated by the
+            # current Kaggle runtime through this same authenticated channel.
             channel_options['before_stop']=target_startup.before_planned_stop
+            channel_options['checkpoint_request']=target_startup.request_runtime_checkpoint
         if 'product_telemetry' in signature(channel_route).parameters:
             from .product_telemetry import get_product_telemetry
             channel_options['product_telemetry'] = get_product_telemetry()

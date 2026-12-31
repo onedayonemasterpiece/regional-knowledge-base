@@ -78,6 +78,12 @@ class BgeWssTransport:
         self.stop = stop or asyncio.Event()
         self.incarnation = secrets.token_urlsafe(24)
         self._retry_clock = time.monotonic
+        self.checkpoint_tick_seconds = 60.0
+        self.checkpoint_retry_seconds = 15.0
+        self._checkpoint_request_id = None
+        self._checkpoint_last_acknowledged = None
+        self._checkpoint_last_sent = 0.0
+        self._checkpoint_next_at = self._retry_clock() + self.checkpoint_tick_seconds
         self.encoder = None
         self.loading = None
         self.encoding = None
@@ -531,6 +537,27 @@ class BgeWssTransport:
                 telegram_request_pending=True
                 await put({'type':'RKB1_BIND_REQUEST','retained_client':owner.retained_client})
 
+        async def checkpoint_timer():
+            # This cadence lives in the Kaggle process, not in the DevCoveer
+            # controller. It only requests a check; the existing Dev owner
+            # selects/synchronizes the accepted journal prefix and publishes
+            # through the sole Dataset publisher. The request id survives WSS
+            # reconnects and is acknowledged independently of Saved.
+            while True:
+                await asyncio.sleep(min(1.0,max(.1,self.checkpoint_retry_seconds)))
+                if not ready_confirmed:
+                    continue
+                now=self._retry_clock()
+                if self._checkpoint_request_id is None:
+                    if now<self._checkpoint_next_at:
+                        continue
+                    self._checkpoint_request_id=secrets.token_urlsafe(24)
+                if now-self._checkpoint_last_sent>=self.checkpoint_retry_seconds:
+                    await put({'type':'CHECKPOINT_REQUEST','request_id':self._checkpoint_request_id,
+                        'run_id':self.config['run_id'],'launch_nonce':self.config['launch_nonce'],
+                        'runtime_incarnation':self.incarnation})
+                    self._checkpoint_last_sent=now
+
         async def heartbeat():
             while True:
                 await asyncio.sleep(self.heartbeat_seconds)
@@ -742,6 +769,22 @@ class BgeWssTransport:
                     def observed_binding(task):
                         if not task.cancelled():task.exception()
                     self.telegram_binding_task.add_done_callback(observed_binding)
+                elif kind=='CHECKPOINT_REQUEST_ACK':
+                    if set(frame)!={'type','protocol_version','connection_generation','request_id','status'}:
+                        raise ValueError('checkpoint request acknowledgment fields')
+                    request_id=frame['request_id']
+                    if (not self._identifier(request_id)
+                            or frame['status'] not in ('started','already_running','not_ready','stale',
+                                'unsupported','rate_limited','unavailable')):
+                        raise ValueError('checkpoint request acknowledgment identity/status')
+                    if request_id==self._checkpoint_last_acknowledged:
+                        continue  # Delayed duplicate ACK for an already settled timer request.
+                    if request_id!=self._checkpoint_request_id:
+                        raise ValueError('checkpoint request acknowledgment mismatch')
+                    self._checkpoint_last_acknowledged=request_id
+                    self._checkpoint_request_id=None
+                    self._checkpoint_last_sent=0.0
+                    self._checkpoint_next_at=self._retry_clock()+self.checkpoint_tick_seconds
                 elif kind=='READY_ACK':
                     if frame.get('status')=='ready':
                         ready_confirmed=True
@@ -774,6 +817,8 @@ class BgeWssTransport:
                     raise ValueError('unexpected channel frame')
 
         tasks = [asyncio.create_task(coro()) for coro in (writer, heartbeat, states, reader)]
+        if self.recovery_handler is not None and self.snapshot_channel is not None:
+            tasks.append(asyncio.create_task(checkpoint_timer()))
         tasks.append(asyncio.create_task(self.stop.wait()))
         try:
             completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

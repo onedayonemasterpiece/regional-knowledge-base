@@ -498,6 +498,43 @@ async def test_ordinary_startup_refresh_never_reconstructs_geo_manifest(service)
             startup.config.spool._source_covered_sequence+=1
 
 
+def test_kaggle_timer_trigger_uses_same_current_writer_single_flight_as_local_kick():
+    binding=SimpleNamespace(run_id='run-current',runtime_incarnation='inc-current',
+        connection_generation=12)
+    calls=[]
+
+    class Checkpoint:
+        busy=False
+        def kick(self,actual):
+            calls.append(actual)
+            if self.busy:return False
+            self.busy=True
+            return True
+
+    checkpoint=Checkpoint()
+    startup=SimpleNamespace(dataset_checkpoints=checkpoint,binding=binding,
+        running=True,closed=False,reads_current=lambda:True,
+        checkpoint_binding_current=lambda actual:actual is binding)
+
+    identity=dict(request_id='opaque-timer-id',run_id=binding.run_id,
+        runtime_incarnation=binding.runtime_incarnation,
+        connection_generation=binding.connection_generation)
+    assert TargetServiceStartup.request_runtime_checkpoint(startup,**identity)=='started'
+    # Existing backend/local kick and timer request both converge on kick().
+    # While the original capture is in flight, the second initiator cannot
+    # create a second capture operation.
+    assert TargetServiceStartup.request_runtime_checkpoint(startup,**identity)=='already_running'
+    assert calls==[binding,binding]
+
+    stale=dict(identity,connection_generation=11)
+    assert TargetServiceStartup.request_runtime_checkpoint(startup,**stale)=='stale'
+    assert len(calls)==2
+
+    startup.reads_current=lambda:False
+    assert TargetServiceStartup.request_runtime_checkpoint(startup,**identity)=='not_ready'
+    assert len(calls)==2
+
+
 @pytest.mark.asyncio
 async def test_existing_planned_stop_waits_for_checkpoint_outcome_before_nine_hours(tmp_path,monkeypatch):
     from regional_knowledge.bge_queue import BgeQueue
