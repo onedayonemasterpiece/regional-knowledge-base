@@ -11,9 +11,9 @@ from starlette.requests import Request
 from regional_knowledge.control_spool import ControlSpool
 from regional_knowledge.kaggle_apply import HandlerRegistry
 from regional_knowledge.kaggle_protocol import QueryResult
-from regional_knowledge.kaggle_service_startup import TargetServiceConfig,TargetServiceStartup
+from regional_knowledge.kaggle_service_startup import TargetServiceConfig,TargetServiceStartup,_target_routing_error_context
 from regional_knowledge.read_issuance import capture_read_output
-from regional_knowledge.recovery_journal import RecoveryJournal
+from regional_knowledge.recovery_journal import RecoveryJournal,StaleWriter
 from regional_knowledge.server import build_server
 from test_control_spool import handler
 from test_kaggle_public_backend import target,work,release
@@ -65,6 +65,40 @@ async def service(target):
     if not startup.closed:
         await startup.source_dispatch.aclose()
         s.admission.close();spool.close()
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_code"),
+    [
+        ("current persisted writer binding required", "writer_binding_stale"),
+        ("current verified target runtime required", "target_runtime_unverified"),
+        ("writer database differs from verified runtime", "database_generation_mismatch"),
+        ("current shared resource baseline required", "shared_resource_owner_mismatch"),
+    ],
+)
+def test_target_routing_error_context_distinguishes_writer_fences(message, expected_code):
+    context = _target_routing_error_context(StaleWriter(message))
+    assert context["code"] == expected_code
+    assert context["cause_type"] == "none"
+    assert context["missing_attribute"] == "unknown"
+    assert context["attribute_owner"] == "unknown"
+    assert context["trace"] == "unavailable"
+
+
+def test_target_routing_error_context_does_not_log_untrusted_exception_text():
+    context = _target_routing_error_context(RuntimeError("private token value"))
+    assert context["code"] == "unavailable"
+    assert "private" not in repr(context)
+    assert "token" not in repr(context)
+
+
+def test_target_routing_error_context_bounds_trace_frames():
+    try:
+        raise StaleWriter("current verified target runtime required")
+    except StaleWriter as exc:
+        context = _target_routing_error_context(exc)
+    assert len(context["trace"]) <= 256
+    assert "test_target_routing_error_context_bounds_trace_frames" in context["trace"]
 
 
 def test_env_target_requires_typed_configuration_before_legacy_selection(monkeypatch):
