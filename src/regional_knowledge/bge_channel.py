@@ -39,6 +39,31 @@ def _failure_site(error):
     while trace is not None and trace.tb_next is not None:trace=trace.tb_next
     return (trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]+':'+str(trace.tb_lineno)) if trace else 'unknown'
 
+
+def _checkpoint_pending_context(error):
+    """Expose bounded checkpoint codes and trusted frames, never raw exception text."""
+    def safe_code(values):
+        for value in values:
+            if (type(value) is str and 0<len(value)<=96
+                    and value.startswith(('dataset_','snapshot_')) and value.isascii()
+                    and all(char.islower() or char.isdigit() or char=='_' for char in value)):
+                return value
+        return None
+    chain=[];current=error
+    for _ in range(3):
+        if current is None:break
+        item={'type':type(current).__name__}
+        code=safe_code(getattr(current,'args',()))
+        if code is not None:item['code']=code
+        chain.append(item)
+        current=current.__cause__
+    codes=[item['code'] for item in chain if 'code' in item]
+    cause=error.__cause__
+    return {'error_type':type(error).__name__,
+        'cause_type':type(cause).__name__ if cause is not None else None,
+        'code':codes[0] if codes else 'unavailable',
+        'exception_chain':chain,**failure_facts(error)}
+
 MAX_FRAME_BYTES = 65536
 MAX_DISPATCH_BYTES = 256 * 1024
 MAX_SOURCE_DISPATCH_BYTES = 2 * 1024 * 1024
@@ -598,8 +623,10 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                         if (stop_checkpoint is not None and stop_checkpoint.done()
                                 and not stop_checkpoint.cancelled()
                                 and isinstance(stop_checkpoint.exception(),CheckpointPending)):
+                            pending_error=stop_checkpoint.exception()
                             logger.info(json.dumps({'event':'bge_stop_checkpoint',
-                                'run_id':run_id,'connection_generation':generation,'outcome':'pending'}))
+                                'run_id':run_id,'connection_generation':generation,'outcome':'pending',
+                                **_checkpoint_pending_context(pending_error)}))
                             tasks.remove(stop_checkpoint)
                             stop_checkpoint = None
                         if not await maybe_stop():
