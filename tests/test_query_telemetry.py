@@ -371,3 +371,20 @@ async def test_native_result_drain_is_exact_generation_bounded_and_payload_free(
     with pytest.raises(ValueError):clean_native_read_events([dict(values[0],private_query='SECRET')],**identity)
     with pytest.raises(ValueError):clean_native_read_events(values,**dict(identity,runtime_incarnation='other'))
     with pytest.raises(ValueError):clean_native_read_events(values*5,**identity)
+
+def test_controller_telemetry_preserves_known_startup_status_reasons():
+    from regional_knowledge.query_telemetry import outcome
+
+    assert outcome('pending', 'runtime_termination_pending') == (
+        'pending', 'runtime_termination_pending')
+    assert outcome('pending', 'target_warming') == ('pending', 'target_warming')
+    assert outcome('unavailable', 'startup_retry_exhausted') == (
+        'unavailable', 'startup_retry_exhausted')
+    assert outcome('unavailable', 'startup_ref_stale') == (
+        'unavailable', 'startup_ref_stale')
+    assert outcome('unavailable', 'target_not_ready') == (
+        'unavailable', 'target_not_ready')
+    # Unknown/free-form error strings remain suppressed by the fixed allowlist.
+    assert outcome('unavailable', 'private backend exception text') == (
+        'unavailable', 'internal_error')
+
