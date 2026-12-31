@@ -107,11 +107,28 @@ class _WorkCycleCapture(SourceDatasetSeed):
     async def _prepare_prefix(self,proof):
         if proof is None:return
         spool=self.startup.config.spool
+        limit=self.startup.restorer.physical.limits.max_receipts
+        with self.queue.connect(write=False) as db:
+            unknown=[r[0] for r in db.execute("SELECT operation_key FROM rkb_control_operations WHERE sequence<=? "
+                "AND seal_state='ACCEPTED' AND apply_state IN ('APPLIED','REJECTED_PRECONDITION') "
+                "AND outcome_state='SENT_UNKNOWN' ORDER BY sequence LIMIT ?",
+                (proof.applied_sequence,limit))]
+        from .recovery_journal import JournalUnknown
+        # A lost outcome-publication ACK is not a new domain operation. Reconcile
+        # its exact retained apply receipt through the existing publisher before
+        # the prefix gate rejects SENT_UNKNOWN. DatasetRecoveryStore reports an
+        # un-covered local object as pending; publish_outcome converts that exact
+        # state to NOT_SENT so the ordinary materialization below can include it.
+        for key in unknown:
+            try:
+                await spool.publish_outcome(key,writer_generation=self.startup.config.writer_generation)
+            except JournalUnknown as exc:
+                if exc.args!=('outcome_pending_dataset_checkpoint',):raise
         with self.queue.connect(write=False) as db:
             keys=[r[0] for r in db.execute("SELECT operation_key FROM rkb_control_operations WHERE sequence<=? "
                 "AND seal_state='ACCEPTED' AND apply_state IN ('APPLIED','REJECTED_PRECONDITION') "
                 "AND outcome_state='NOT_SENT' ORDER BY sequence LIMIT ?",
-                (proof.applied_sequence,self.startup.restorer.physical.limits.max_receipts))]
+                (proof.applied_sequence,limit))]
             staged={r[0] for r in db.execute('SELECT key FROM rkb_dataset_recovery_objects WHERE storage=? '
                 'AND key>=? AND key<?',(spool.journal.store.storage_identity,
                 spool.journal.prefix+'/outcomes/',spool.journal.prefix+'/outcomes0'))}
@@ -120,7 +137,6 @@ class _WorkCycleCapture(SourceDatasetSeed):
             entry=await spool.get(key)
             if entry.accepted is None or entry.apply_receipt is None:
                 raise SnapshotError('dataset_checkpoint_exact_native_outcome_required')
-            from .recovery_journal import JournalUnknown
             try:
                 await spool.journal.record_outcome(entry.accepted,command=entry.command,
                     database_generation=entry.database_generation,outcome=entry.apply_receipt.outcome,

@@ -118,6 +118,54 @@ async def test_capture_materializes_crash_gap_outcome_before_export_and_keeps_it
         assert db.execute('SELECT outcome_state FROM rkb_control_operations').fetchone()[0]=='NOT_SENT'
 
 
+@pytest.mark.asyncio
+async def test_prepare_prefix_reconciles_sent_unknown_outcome_with_same_operation_key(tmp_path,people):
+    from regional_knowledge.control_spool import ControlSpool
+    from regional_knowledge.kaggle_dataset_checkpoint import _WorkCycleCapture
+    from regional_knowledge.kaggle_apply import HandlerRegistry
+    from regional_knowledge.recovery_journal import RecoveryJournal
+    from test_control_spool import handler,withdraw
+
+    p=prepared(tmp_path);journal=RecoveryJournal(p.store,stream='stream')
+    spool=ControlSpool(p.q,people.registry,journal,HandlerRegistry([handler()]))
+    command=withdraw(people.owner.subject)
+    try:
+        await spool.stage_source_withdraw(people.admin,command,database_generation='db')
+        await spool.seal(people.admin,command.operation_key,predecessor=None,writer_generation='writer')
+        native=receipt(command,database='db')
+        await spool.record_apply(command.operation_key,native)
+        await spool._write(spool._outcome_sent,command.operation_key)
+        with p.q.connect(write=False) as db:
+            row=db.execute('SELECT sequence,seal_state,apply_state,outcome_state FROM rkb_control_operations '
+                'WHERE operation_key=?',(command.operation_key,)).fetchone()
+        assert tuple(row)==(1,'ACCEPTED','APPLIED','SENT_UNKNOWN')
+
+        spool._source_covered_sequence=1
+        proof=NS(current=lambda:True,accepted_sequence=1,applied_sequence=1,pending=('outcome not Dataset-covered',))
+        startup=NS(config=NS(queue=p.q,spool=spool,writer_generation='writer'),
+            restorer=NS(physical=NS(limits=NS(max_receipts=100))))
+        batch=_WorkCycleCapture.__new__(_WorkCycleCapture)
+        batch.startup=startup;batch.queue=p.q
+
+        await batch._prepare_prefix(proof)
+
+        entry=await spool.get(command.operation_key)
+        assert entry.outcome_state=='NOT_SENT'
+        outcome_key=journal.prefix+'/outcomes/'+sha(command.operation_key.encode())
+        stored=await p.store.read(outcome_key,max_bytes=8192)
+        assert stored is not None and not p.store.remote_durable(outcome_key,stored.data)
+        outcome=json.loads(stored.data)
+        assert (outcome['operation_key'],outcome['sequence'],outcome['outcome_sha256'])==(
+            command.operation_key,1,native.outcome_sha256)
+        assert batch._prefix_ready(proof)
+        with p.q.connect(write=False) as db:
+            rows=db.execute('SELECT operation_key,outcome_state FROM rkb_control_operations').fetchall()
+        assert [(row['operation_key'],row['outcome_state']) for row in rows]==[
+            (command.operation_key,'NOT_SENT')]
+    finally:
+        spool.close()
+
+
 def control_cycle(tmp_path,monkeypatch,*,interval=900,quiet=30):
     """Real capture, tickets, store and owner; only native/provider I/O is fake."""
     import asyncio
