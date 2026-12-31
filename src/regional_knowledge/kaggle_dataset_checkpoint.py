@@ -45,6 +45,29 @@ def _checkpoint_error_context(exc):
     return attribute or '-', owner_type or '-', ';'.join(frames[-6:]) or '-'
 
 
+def _checkpoint_failure_details(exc):
+    """Return bounded, non-secret exception and stable failure-code details."""
+    target = exc
+    chain = []
+    for _ in range(4):
+        chain.append(type(target).__name__)
+        cause = target.__cause__
+        if cause is None:
+            break
+        target = cause
+    raw = target.args[0] if len(target.args) == 1 and type(target.args[0]) is str else ''
+    code = raw if re.fullmatch(r'[a-z0-9_]{1,100}', raw) else 'unavailable'
+    return type(target).__name__, code, '>'.join(chain[-4:])
+
+
+def _checkpoint_log_id(value):
+    """Allow only bounded identifier-shaped runtime provenance in logs."""
+    if type(value) not in (str, int):
+        return 'unknown'
+    rendered = str(value)
+    return rendered if re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}', rendered) else 'unknown'
+
+
 class CheckpointPending(Exception):
     """Capture/verify/promotion stopped before the pointer moved.
 
@@ -255,7 +278,24 @@ class SourceDatasetCheckpoints:
         capture=_SchemaCycleCapture if schema else _WorkCycleCapture
         batch=capture(startup,DatasetSeedConfig(self.store.publisher.ref,operation,self._versions()),
             self.store.publisher)
-        version=await batch.capture_once(binding)
+        try:
+            version=await batch.capture_once(binding)
+        except Exception as exc:
+            root_type, failure_code, exception_chain = _checkpoint_failure_details(exc)
+            _LOG.warning(
+                'dataset_checkpoint_capture state=pending phase=capture_once error_type=%s '
+                'root_type=%s failure_code=%s exception_chain=%s operation_hash=%s '
+                'run_id=%s runtime_incarnation=%s connection_generation=%s '
+                'database_generation=%s provider_version=%s',
+                type(exc).__name__, root_type, failure_code, exception_chain,
+                sha(operation.encode('utf-8')),
+                _checkpoint_log_id(getattr(binding, 'run_id', None)),
+                _checkpoint_log_id(getattr(binding, 'runtime_incarnation', None)),
+                _checkpoint_log_id(getattr(binding, 'connection_generation', None)),
+                _checkpoint_log_id(getattr(binding, 'database_generation', None)),
+                _checkpoint_log_id(getattr(binding, 'provider_version', None)),
+            )
+            raise
         with queue.connect(write=False) as db:
             row=db.execute('SELECT package_json FROM rkb_dataset_seed WHERE operation_key=?',(operation,)).fetchone()
         package=json.loads(row['package_json']);files={f['name']:DatasetFile(f['name'],f['size'],f['sha256'])

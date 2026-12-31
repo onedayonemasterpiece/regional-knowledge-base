@@ -988,3 +988,69 @@ def test_checkpoint_error_context_exposes_missing_attribute_and_only_bounded_fra
     assert 'test_kaggle_dataset_checkpoint.py:' in trace
     assert len(trace) < 1200
     assert 'Probe object' not in trace
+
+@pytest.mark.asyncio
+async def test_capture_once_failure_logs_safe_reason_and_existing_operation_provenance(
+        tmp_path, monkeypatch, caplog):
+    import regional_knowledge.kaggle_dataset_checkpoint as checkpoint_module
+    from regional_knowledge.kaggle_pg_snapshot_native import SnapshotError
+
+    p = prepared(tmp_path)
+    startup = NS(
+        config=NS(
+            queue=p.q,
+            spool=NS(journal=NS(store=p.store, prefix=p.prefix.rstrip('/'))),
+            source_restore=NS(versions={
+                'server_version_num': 170010,
+                'pgvector_version': '0.8.2',
+                'model_sha256': 'b' * 64,
+                'tokenizer_sha256': 'c' * 64,
+                'protocol_version': '1',
+            }),
+            history_adapter=NS(database=NS()),
+        ),
+        history=NS(schema_version=16),
+    )
+    owner = SourceDatasetCheckpoints.__new__(SourceDatasetCheckpoints)
+    owner.startup = startup
+    owner.store = p.store
+    binding = NS(
+        run_id='run-uuid',
+        runtime_incarnation='incarnation-1',
+        connection_generation=17,
+        database_generation='db-generation-1',
+        provider_version=543,
+    )
+    operation = 'dataset-checkpoint:existing-operation'
+
+    for reason, expected_code in (
+        ('dataset_seed_requires_drained_prefix', 'dataset_seed_requires_drained_prefix'),
+        ('private detail not_for_logs', 'unavailable'),
+    ):
+        class BrokenCapture:
+            def __init__(self, _startup, _config, _publisher):
+                pass
+
+            async def capture_once(self, _binding):
+                raise SnapshotError(reason)
+
+        monkeypatch.setattr(checkpoint_module, '_WorkCycleCapture', BrokenCapture)
+        caplog.clear()
+        with caplog.at_level(30, logger='regional_knowledge.kaggle_dataset_checkpoint'):
+            with pytest.raises(SnapshotError):
+                await owner._capture_verify(binding, operation, p.store.latest_checkpoint)
+
+        messages = [record.getMessage() for record in caplog.records
+                    if record.name == 'regional_knowledge.kaggle_dataset_checkpoint']
+        assert len(messages) == 1
+        message = messages[0]
+        assert 'phase=capture_once' in message
+        assert 'error_type=SnapshotError' in message
+        assert f'failure_code={expected_code}' in message
+        assert f'operation_hash={sha(operation.encode("utf-8"))}' in message
+        assert 'run_id=run-uuid' in message
+        assert 'runtime_incarnation=incarnation-1' in message
+        assert 'connection_generation=17' in message
+        assert 'database_generation=db-generation-1' in message
+        assert 'provider_version=543' in message
+        assert 'private detail' not in message
