@@ -405,6 +405,92 @@ async def test_repeated_caller_cancellation_drains_actual_forward():
             await running
 
 
+@pytest.mark.asyncio
+async def test_runtime_owned_checkpoint_timer_retries_same_request_then_starts_next_tick():
+    from regional_knowledge.kaggle_snapshot_channel import SnapshotTicketChannel
+
+    transport=module('bge_wss_transport')
+    stop=asyncio.Event()
+    incoming=None
+    requests=[]
+    sent=[]
+
+    @asynccontextmanager
+    async def connect():
+        nonlocal incoming
+        incoming=asyncio.Queue()
+
+        class Socket:
+            async def send(self,raw):
+                frame=json.loads(raw)
+                sent.append(frame)
+                kind=frame['type']
+                if kind=='ATTACH':
+                    reply=dict(type='WELCOME',provider_version='85')
+                elif kind=='READY':
+                    reply=dict(type='READY_ACK',status='ready',provider_version='85')
+                elif kind=='HEARTBEAT':
+                    reply=dict(type='HEARTBEAT_ACK',provider_version='85')
+                elif kind=='CHECKPOINT_REQUEST':
+                    requests.append(frame)
+                    index=len(requests)
+                    # First request loses its ACK. The worker must retry the
+                    # exact same request id, not mint a second logical request.
+                    if index in (2,3):
+                        await incoming.put(json.dumps(dict(protocol_version=2,
+                            connection_generation=1,type='CHECKPOINT_REQUEST_ACK',
+                            request_id=frame['request_id'],
+                            status='started' if index==2 else 'already_running')))
+                    if index==3:
+                        asyncio.get_running_loop().call_later(.02,stop.set)
+                    return
+                elif kind=='RESOURCE_STATE':
+                    return
+                else:
+                    raise AssertionError(kind)
+                await incoming.put(json.dumps(dict(protocol_version=2,
+                    connection_generation=1,**reply)))
+
+            async def receive(self):
+                return await incoming.get()
+
+        yield Socket()
+
+    async def query_handler(_frame):
+        return None
+
+    async def recovery_handler(_frame):
+        return None
+
+    ticket_channel=SnapshotTicketChannel()
+    worker=transport.BgeWssTransport(
+        dict(CONFIG,shared_reads=True),lambda:lambda _:[1.]+[0.]*1023,lambda:{},
+        connector=connect,heartbeat_seconds=.01,maximum_seconds=3,stop=stop,
+        query_handler=query_handler,recovery_handler=recovery_handler,
+        snapshot_channel=ticket_channel)
+    # Model loading is outside this timer-focused test; exercise the real
+    # WSS READY and ACK lifecycle with an already resident encoder.
+    worker.encoder=lambda _:[1.]+[0.]*1023
+    worker.checkpoint_tick_seconds=.05
+    worker.checkpoint_retry_seconds=.01
+    worker._checkpoint_next_at=worker._retry_clock()+.05
+
+    async def watchdog():
+        await asyncio.sleep(2.5)
+        stop.set()
+
+    await asyncio.gather(worker.run(),watchdog())
+
+    assert any(frame['type']=='READY' for frame in sent), [frame['type'] for frame in sent]
+    assert len(requests)==3
+    assert requests[0]['request_id']==requests[1]['request_id']
+    assert requests[2]['request_id']!=requests[1]['request_id']
+    assert all(frame['run_id']==CONFIG['run_id'] for frame in requests)
+    assert all(frame['launch_nonce']==CONFIG['launch_nonce'] for frame in requests)
+    assert all(frame['runtime_incarnation']==worker.incarnation for frame in requests)
+    assert [frame['type'] for frame in requests]==['CHECKPOINT_REQUEST']*3
+
+
 def test_controller_embeds_one_helper_and_stable_prelaunch_nonce(tmp_path):
     from regional_knowledge.bge_queue import BgeQueue
     controller = module('bge_kaggle_controller')
@@ -415,6 +501,9 @@ def test_controller_embeds_one_helper_and_stable_prelaunch_nonce(tmp_path):
     source = controller.worker_source(template, queue, run, 'synthetic-token',
                                      'https://fixture.example/bge-worker', transport='wss')
     assert source.count('class BgeWssTransport:') == 1
+    assert source.count('async def checkpoint_timer():') == 1
+    assert "'type':'CHECKPOINT_REQUEST'" in source
+    assert "kind=='CHECKPOINT_REQUEST_ACK'" in source
     assert "'channel': 'wss://fixture.example/bge-worker/channel'" in source
     assert source == controller.worker_source(template, queue, run, 'synthetic-token',
         'https://fixture.example/bge-worker', transport='wss')

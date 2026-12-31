@@ -49,6 +49,7 @@ class Queue:
         if self.conflict or generation != self.generation:
             raise StaleAttachment()
         return {'state': 'ready' if self.ready else 'starting', 'ready': self.ready,
+                'active': self.ready, 'runtime_verified': self.ready,
                 'provider_version': self.version}
 
     def heartbeat(self, run, token, *, ready=False, diagnostics=None, connection_generation=None):
@@ -92,8 +93,8 @@ def queue(monkeypatch):
     return Queue()
 
 
-def client(queue):
-    return TestClient(Starlette(routes=[channel_route(queue)]))
+def client(queue,**options):
+    return TestClient(Starlette(routes=[channel_route(queue,**options)]))
 
 
 def attach(socket, incarnation='instance'):
@@ -376,6 +377,50 @@ def test_dispatch_lost_before_worker_observes_it_resumes_same_real_claim(tmp_pat
                 row = db.execute('select * from jobs where id=?', (job_id,)).fetchone()
                 assert row['attempt'] == 1
                 assert db.execute("select count(*) from jobs where state='claimed'").fetchone()[0] == 1
+
+
+def test_kaggle_checkpoint_request_uses_ready_authenticated_binding_and_deduplicates(queue):
+    calls=[]
+
+    def request(**identity):
+        calls.append(identity)
+        return 'started'
+
+    with client(queue, checkpoint_request=request) as app:
+        with app.websocket_connect('/bge-worker/channel',headers={'Authorization':'Bearer secret'}) as socket:
+            generation=attach(socket)['connection_generation']
+            send(socket,generation,'CHECKPOINT_REQUEST',request_id='timer-before-ready',
+                run_id='run',launch_nonce='nonce',runtime_incarnation='instance')
+            early=socket.receive_json()
+            assert early['type']=='CHECKPOINT_REQUEST_ACK'
+            assert early['status']=='not_ready'
+            assert calls==[]
+
+            assert ready(socket,generation)['status']=='ready'
+            payload=dict(request_id='timer-request-001',run_id='run',
+                launch_nonce='nonce',runtime_incarnation='instance')
+            send(socket,generation,'CHECKPOINT_REQUEST',**payload)
+            first=socket.receive_json()
+            assert first['type']=='CHECKPOINT_REQUEST_ACK' and first['status']=='started'
+
+            # A retransmission of the same Kaggle timer request is settled from
+            # the bounded per-attachment receipt cache, not a second kick.
+            send(socket,generation,'CHECKPOINT_REQUEST',**payload)
+            duplicate=socket.receive_json()
+            assert duplicate['type']=='CHECKPOINT_REQUEST_ACK'
+            assert duplicate['request_id']==payload['request_id']
+            assert duplicate['status']=='started'
+
+            # A distinct immediate request is rate-limited without touching
+            # the checkpoint owner.
+            send(socket,generation,'CHECKPOINT_REQUEST',request_id='timer-request-002',
+                run_id='run',launch_nonce='nonce',runtime_incarnation='instance')
+            limited=socket.receive_json()
+            assert limited['type']=='CHECKPOINT_REQUEST_ACK'
+            assert limited['status']=='rate_limited'
+
+    assert calls==[dict(request_id='timer-request-001',run_id='run',
+        runtime_incarnation='instance',connection_generation=generation)]
 
 
 def test_buffered_dispatch_is_dropped_when_completion_overtakes_it(queue):

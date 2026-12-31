@@ -118,7 +118,7 @@ def _identifier(value):
     return value
 
 
-def channel_route(queue, *, read_telemetry=None, before_stop=None):
+def channel_route(queue, *, read_telemetry=None, before_stop=None, checkpoint_request=None):
     """Return a native route for the existing MCP ASGI application."""
     async def endpoint(socket):
         # Explicit startup configuration only. Legacy encoding stays on its
@@ -129,6 +129,8 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
         generation = run_id = None
         tasks = []
         vector_requests = {}
+        checkpoint_trigger_receipts = {}
+        checkpoint_trigger_last_at = 0.0
         token = ''
         async def queue_call(method, *args, **kwargs):
             return await asyncio.to_thread(method, *args, **kwargs)
@@ -456,7 +458,7 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
 
             async def receiver(service=False):
                 nonlocal ready, promoted, probe_nonce, probe_dirty, runtime_readiness, runtime_blocked, telegram_inflight, telegram_challenge
-                nonlocal stop_checkpoint
+                nonlocal stop_checkpoint, checkpoint_trigger_last_at
                 while True:
                     message = await (service_frames.get() if service else socket.receive())
                     received_at=time.monotonic_ns()
@@ -465,8 +467,9 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                             'connection_generation':generation,'reason':'peer_disconnect','close_code':message.get('code')}))
                         return
                     frame = message if service else _decode(message)
-                    if not service and frame['type'] in ('RECOVERY_PHASE_RESULT', 'SNAPSHOT_UPLOAD_INTENT', 'HEARTBEAT',
-                                                         'RKB1_BIND_REQUEST', 'SOURCE_COMMAND_RESULT'):
+                    if not service and frame['type'] in ('RECOVERY_PHASE_RESULT', 'SNAPSHOT_UPLOAD_INTENT',
+                                                         'CHECKPOINT_REQUEST', 'HEARTBEAT', 'RKB1_BIND_REQUEST',
+                                                         'SOURCE_COMMAND_RESULT'):
                         service_frames.put_nowait(frame)
                         continue
                     if type(frame.get('connection_generation')) is not int or frame['connection_generation'] != generation:
@@ -644,6 +647,39 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None):
                                 from .kaggle_source_vectors import SourceVectorCompute
                                 vector_requests[frame['request_id']]=asyncio.create_task(
                                     SourceVectorCompute(source_dispatch).compute(frame,run_id=run_id,token=token,generation=generation))
+                    elif frame['type']=='CHECKPOINT_REQUEST':
+                        _fields(frame,(*common,'request_id','run_id','launch_nonce','runtime_incarnation'))
+                        request_id=_identifier(frame['request_id'])
+                        if tuple(frame[key] for key in ('run_id','launch_nonce','runtime_incarnation'))!=(
+                                run_id,hello['launch_nonce'],hello['runtime_incarnation']):
+                            raise StaleAttachment('checkpoint_request_identity')
+                        trigger_status=checkpoint_trigger_receipts.get(request_id)
+                        if trigger_status is None:
+                            now=time.monotonic()
+                            if now-checkpoint_trigger_last_at<5:
+                                trigger_status='rate_limited'
+                            elif checkpoint_request is None:
+                                trigger_status='unsupported'
+                            elif (not ready_ack_sent or not ready or observed.get('provider_version') is None
+                                    or not all(observed.get(key) for key in ('ready','active','runtime_verified'))):
+                                trigger_status='not_ready'
+                            else:
+                                checkpoint_trigger_last_at=now
+                                try:
+                                    trigger_status=checkpoint_request(request_id=request_id,run_id=run_id,
+                                        runtime_incarnation=hello['runtime_incarnation'],
+                                        connection_generation=generation)
+                                except Exception as error:
+                                    logger.warning(json.dumps({'event':'bge_checkpoint_timer_request_failed',
+                                        'run_id':run_id,'connection_generation':generation,
+                                        'error_type':type(error).__name__}))
+                                    trigger_status='unavailable'
+                                if trigger_status not in ('started','already_running','not_ready','stale','unsupported'):
+                                    trigger_status='unavailable'
+                            checkpoint_trigger_receipts[request_id]=trigger_status
+                            while len(checkpoint_trigger_receipts)>64:
+                                checkpoint_trigger_receipts.pop(next(iter(checkpoint_trigger_receipts)))
+                        await send('CHECKPOINT_REQUEST_ACK',request_id=request_id,status=trigger_status)
                     elif frame['type']=='SNAPSHOT_UPLOAD_INTENT':
                         _fields(frame,(*common,'request_id','job_id','claim','run_id','launch_nonce',
                             'runtime_incarnation','compute_claim','dispatch_generation','operation_key','size','sha256'))

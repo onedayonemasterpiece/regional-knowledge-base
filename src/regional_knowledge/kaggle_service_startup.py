@@ -7,6 +7,7 @@ from Dev. Native history observations belong to a fixed maintenance adapter.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import logging
@@ -396,6 +397,30 @@ class TargetServiceStartup:
         # admission retains exact receipts, UNKNOWN and writer fencing.
         return self.reads_current()
 
+    def request_runtime_checkpoint(self,*,request_id,run_id,runtime_incarnation,connection_generation):
+        """Accept a Kaggle-originated timer tick through the current WSS binding.
+
+        This is only an additional trigger. Local/backend kick and forced STOP
+        still use the same checkpoint owner. The owner remains authoritative for
+        journal prefix selection, exact Dataset operation identity, native
+        byte readback and pointer promotion.
+        """
+        checkpoint=self.dataset_checkpoints
+        binding=self.binding
+        if checkpoint is None:return 'unsupported'
+        if not self.running or self.closed or binding is None:return 'not_ready'
+        if (binding.run_id,binding.runtime_incarnation,binding.connection_generation)!=(
+                run_id,runtime_incarnation,connection_generation):
+            return 'stale'
+        if not self.reads_current() or not self.checkpoint_binding_current(binding):
+            return 'not_ready'
+        started=checkpoint.kick(binding)
+        _LOG.info('dataset_checkpoint_runtime_trigger state=%s request_hash=%s run_id=%s connection_generation=%s',
+            'started' if started else 'already_running',
+            hashlib.sha256(request_id.encode('utf-8')).hexdigest()[:16],
+            run_id,connection_generation)
+        return 'started' if started else 'already_running'
+
     async def _dataset_coverage(self,binding):
         """READY restored Dataset + retained apply receipts is the cursor.
 
@@ -585,10 +610,6 @@ class TargetServiceStartup:
                 # Kaggle Dataset can take minutes to become ready. Capture
                 # continues through the existing background owner, never
                 # holding the source-history maintenance tick or import stage.
-                # The timer belongs to this Kaggle runtime; DevCoveer does not
-                # need to dispatch each periodic checkpoint after READY.
-                start_timer=getattr(self.dataset_checkpoints,'start_timer',None)
-                if callable(start_timer):start_timer(self.binding)
                 self._kick_dataset_checkpoint(self.binding,dataset=dataset)
             phase = 'dataset_seed_capture'
             if self.dataset_seed is not None:
@@ -646,8 +667,6 @@ class TargetServiceStartup:
         """
         checkpoint=self.dataset_checkpoints
         if checkpoint is None:return None
-        stop_timer=getattr(checkpoint,'stop_timer',None)
-        if callable(stop_timer):await stop_timer()
         # During a normal successor rotation self.binding can already point
         # to the NEW run. Still await the exact existing old-run checkpoint
         # task; never use that old task to grant a new capture/promotion.
