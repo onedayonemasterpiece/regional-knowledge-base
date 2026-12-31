@@ -951,6 +951,22 @@ async def test_prior_capture_preflight_skips_when_restore_dispatch_is_not_compos
     assert tuple(seed)==('pending',None)
 
 
+
+@pytest.mark.asyncio
+async def test_prior_capture_preflight_uses_existing_queue_on_checkpoint_owner(tmp_path):
+    p=prepared(tmp_path)
+    with p.q.connect() as db:
+        db.execute('''CREATE TABLE jobs(
+            id TEXT PRIMARY KEY,actor TEXT,kind TEXT,state TEXT,identity TEXT,result TEXT,created REAL)''')
+    proof=NS(current=lambda:True,applied_sequence=9,database_generation='db')
+    dispatch=NS(identity=('run','nonce','inc'))
+    startup=NS(config=NS(queue=p.q,spool=NS(journal=NS(store=p.store))),
+        restorer=NS(dispatch=dispatch),coverage=proof)
+    owner=SourceDatasetCheckpoints(startup,clock=lambda:0.,wall_clock=lambda:0.)
+    assert owner.queue is p.q
+    assert not await owner._resume_older_capture(object(),proof)
+
+
 def test_checkpoint_error_context_exposes_missing_attribute_and_only_bounded_frames():
     from regional_knowledge.kaggle_dataset_checkpoint import _checkpoint_error_context
 
