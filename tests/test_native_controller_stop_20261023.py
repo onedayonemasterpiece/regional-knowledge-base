@@ -235,16 +235,18 @@ def test_existing_authenticated_stop_waits_for_checkpoint_error_then_stops(caplo
     assert 'secret.invalid' not in caplog.text and 'hidden' not in caplog.text
 
 
-def test_pending_checkpoint_keeps_runtime_and_retries_only_on_authenticated_heartbeat():
+def test_pending_checkpoint_keeps_runtime_and_retries_only_on_authenticated_heartbeat(caplog):
+    caplog.set_level('INFO', logger='regional_knowledge.bge_channel')
     from concurrent.futures import ThreadPoolExecutor
     from starlette.applications import Starlette
     from starlette.testclient import TestClient
     from regional_knowledge.bge_channel import channel_route
-    from regional_knowledge.kaggle_dataset_checkpoint import CheckpointPending
+    from regional_knowledge.kaggle_dataset_checkpoint import CheckpointPending, SnapshotError
     calls=[];entered=threading.Event();verified=threading.Event()
     async def pre_stop(run_id,generation):
         calls.append((run_id,generation));entered.set()
-        if not verified.is_set():raise CheckpointPending('dataset_seed_publication_pending')
+        if not verified.is_set():
+            raise CheckpointPending('SnapshotError','dataset_seed_requires_drained_prefix') from SnapshotError('dataset_seed_requires_drained_prefix')
     queue=PlannedQueue()
     with ThreadPoolExecutor(max_workers=1) as pool:
         with TestClient(Starlette(routes=[channel_route(queue,before_stop=pre_stop)])) as app:
@@ -261,6 +263,18 @@ def test_pending_checkpoint_keeps_runtime_and_retries_only_on_authenticated_hear
                 assert received.result(timeout=1)['type']=='HEARTBEAT_ACK'
                 assert socket.receive_json()==expected_stop(generation)
     assert calls==[('run',generation)]*2
+    assert '"error_type": "CheckpointPending"' in caplog.text
+    assert '"cause_type": "SnapshotError"' in caplog.text
+    assert '"code": "dataset_seed_requires_drained_prefix"' in caplog.text
+
+
+def test_checkpoint_pending_context_redacts_unrecognized_exception_text():
+    from regional_knowledge.bge_channel import _checkpoint_pending_context
+    from regional_knowledge.kaggle_dataset_checkpoint import CheckpointPending
+    secret='authorization bearer private book text'
+    facts=_checkpoint_pending_context(CheckpointPending(secret))
+    assert facts['code']=='unavailable'
+    assert secret not in repr(facts)
 
 
 def test_final_checkpoint_can_finish_its_dispatch_before_stop():
