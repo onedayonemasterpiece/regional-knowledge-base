@@ -626,6 +626,62 @@ async def test_runtime_timer_saves_without_per_checkpoint_controller_kick(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_runtime_timer_and_local_trigger_share_one_capture(tmp_path,monkeypatch):
+    import asyncio
+    from regional_knowledge.kaggle_dataset_checkpoint import _WorkCycleCapture
+
+    p=control_cycle(tmp_path,monkeypatch,interval=1800,quiet=30)
+    key=await put_control(p)
+    assert not await p.owner.refresh(p.binding)
+    p.clock[0]=31
+    p.startup.binding=p.binding
+    p.startup.running=True
+    p.startup.closed=False
+    p.owner.timer_tick_seconds=1
+
+    captured=asyncio.Event()
+    release=asyncio.Event()
+    second_kick=asyncio.Event()
+    kicks=[]
+    original_kick=p.owner.kick
+    original_capture=_WorkCycleCapture._capture
+
+    def record_kick(binding,*,planned_stop=False):
+        kicks.append(binding)
+        result=original_kick(binding,planned_stop=planned_stop)
+        if len(kicks)>=2:
+            second_kick.set()
+        return result
+
+    async def slow_capture(self,*args):
+        captured.set()
+        await release.wait()
+        return await original_capture(self,*args)
+
+    p.owner.kick=record_kick
+    monkeypatch.setattr(_WorkCycleCapture,'_capture',slow_capture)
+    assert p.owner.start_timer(p.binding)
+    # This is the existing local/controller-triggered save arriving before
+    # the timer's first tick. Both initiators must share the same in-flight job.
+    assert p.owner.kick(p.binding)
+    try:
+        await asyncio.wait_for(captured.wait(),timeout=2)
+        await asyncio.wait_for(second_kick.wait(),timeout=2)
+        assert kicks==[p.binding,p.binding]
+        assert p.owner._task is not None and not p.owner._task.done()
+        assert p.calls==[]
+        release.set()
+        await asyncio.wait_for(p.owner._task,timeout=3)
+        assert p.calls==['capture','finalize','verify']
+        assert p.store.remote_durable(key,b'pending')
+        assert p.owner.saved_seq==7
+    finally:
+        release.set()
+        await p.owner.stop_timer()
+        await p.owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_failed_dataset_verify_does_not_promote_saved_seq_or_discard_tail(tmp_path,monkeypatch):
     from regional_knowledge.kaggle_dataset_checkpoint import CheckpointPending
     p=control_cycle(tmp_path,monkeypatch,interval=1800,quiet=900)
