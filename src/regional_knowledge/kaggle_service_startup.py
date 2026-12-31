@@ -585,6 +585,9 @@ class TargetServiceStartup:
                 # Kaggle Dataset can take minutes to become ready. Capture
                 # continues through the existing background owner, never
                 # holding the source-history maintenance tick or import stage.
+                # The timer belongs to this Kaggle runtime; DevCoveer does not
+                # need to dispatch each periodic checkpoint after READY.
+                self.dataset_checkpoints.start_timer(self.binding)
                 self._kick_dataset_checkpoint(self.binding,dataset=dataset)
             phase = 'dataset_seed_capture'
             if self.dataset_seed is not None:
@@ -642,6 +645,7 @@ class TargetServiceStartup:
         """
         checkpoint=self.dataset_checkpoints
         if checkpoint is None:return None
+        await checkpoint.stop_timer()
         # During a normal successor rotation self.binding can already point
         # to the NEW run. Still await the exact existing old-run checkpoint
         # task; never use that old task to grant a new capture/promotion.

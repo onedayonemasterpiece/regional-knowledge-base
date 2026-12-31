@@ -267,20 +267,76 @@ class _SchemaCycleCapture(_WorkCycleCapture):
 
 class SourceDatasetCheckpoints:
     MAX_OLD_VERSIONS = 3
-    def __init__(self,startup,*,interval_seconds=1800,quiet_seconds=900,clock=time.monotonic,wall_clock=time.time):
+    def __init__(self,startup,*,interval_seconds=1800,quiet_seconds=900,timer_tick_seconds=60,
+                 clock=time.monotonic,wall_clock=time.time):
         self.startup=startup;self.queue=startup.config.queue;self.store=startup.config.spool.journal.store
         if (type(self.store) is not DatasetRecoveryStore or not 1<=interval_seconds<=3600
-                or type(quiet_seconds) is not int or not 1<=quiet_seconds<=3600):
+                or type(quiet_seconds) is not int or not 1<=quiet_seconds<=3600
+                or type(timer_tick_seconds) is not int or not 1<=timer_tick_seconds<=300):
             raise TypeError('existing Dataset journal and bounded checkpoint interval required')
         self.interval,self.quiet,self.clock=interval_seconds,quiet_seconds,clock
+        self.timer_tick_seconds=timer_tick_seconds
         self.wall_clock=wall_clock
         self.dirty_since=None;self.last_sequence=None;self.last_change=self.clock()
         self.last_control=None;self._refresh_lock=asyncio.Lock()
         self._task=None;self._task_binding=None;self._force_after=False
+        self._timer_task=None;self._timer_stopping=False
         with startup.config.queue.connect() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS rkb_dataset_seed(
                 operation_key TEXT PRIMARY KEY,provider_ref TEXT NOT NULL,
                 state TEXT NOT NULL,package_json TEXT,version INTEGER)''')
+
+    def start_timer(self,binding=None):
+        """Arm the timer once the target runtime has a current writer binding."""
+        if self._timer_stopping:
+            return False
+        if self._timer_task is not None and not self._timer_task.done():
+            return False
+        binding=binding if binding is not None else getattr(self.startup,'binding',None)
+        if binding is None or not self.startup.checkpoint_binding_current(binding):
+            return False
+        self._timer_task=asyncio.create_task(self._timer_loop(),name='rkb-dataset-checkpoint-timer')
+        _LOG.info('dataset_checkpoint_timer state=armed tick_seconds=%s interval_seconds=%s '
+            'quiet_seconds=%s run_id=%s',self.timer_tick_seconds,self.interval,self.quiet,
+            _checkpoint_log_id(getattr(binding,'run_id',None)))
+        return True
+
+    async def _timer_loop(self):
+        """Poll the current target binding; no external controller tick is needed."""
+        try:
+            while True:
+                await asyncio.sleep(self.timer_tick_seconds)
+                if (self._timer_stopping or getattr(self.startup,'closed',False)
+                        or not getattr(self.startup,'running',True)):
+                    return
+                binding=getattr(self.startup,'binding',None)
+                if binding is None:
+                    continue
+                try:
+                    current=self.startup.checkpoint_binding_current(binding)
+                except Exception:
+                    current=False
+                if not current:
+                    continue
+                # kick() is the existing single-flight executor. A busy/UNKNOWN
+                # capture is left in place and retried on a later timer tick.
+                if self.kick(binding):
+                    _LOG.info('dataset_checkpoint_timer state=tick run_id=%s',
+                        _checkpoint_log_id(getattr(binding,'run_id',None)))
+        except asyncio.CancelledError:
+            raise
+
+    async def stop_timer(self):
+        """Disarm cadence before STOP; an in-flight save is handled separately."""
+        self._timer_stopping=True
+        task=self._timer_task
+        self._timer_task=None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     def _versions(self):
         result={key:value for key,value in self.startup.config.source_restore.versions.items()
@@ -394,6 +450,7 @@ class SourceDatasetCheckpoints:
         The caller applies the remaining nine-hour run budget. A retired owner
         never starts a new publication; it may only await its retained task.
         """
+        await self.stop_timer()
         task=self._task
         if task is not None and not task.done():
             self._force_after=True
@@ -404,6 +461,7 @@ class SourceDatasetCheckpoints:
             return await self._refresh(binding,planned_stop=True)
 
     async def aclose(self):
+        await self.stop_timer()
         task=self._task
         if task is not None and not task.done():
             task.cancel()

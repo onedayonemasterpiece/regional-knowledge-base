@@ -584,6 +584,48 @@ async def test_background_capture_never_holds_intake_lock_and_is_single_flight(t
 
 
 @pytest.mark.asyncio
+async def test_runtime_timer_saves_without_per_checkpoint_controller_kick(tmp_path,monkeypatch):
+    import asyncio
+
+    p=control_cycle(tmp_path,monkeypatch,interval=1800,quiet=30)
+    key=await put_control(p)
+    assert not await p.owner.refresh(p.binding)
+    p.clock[0]=31
+    p.startup.binding=p.binding
+    p.startup.running=True
+    p.startup.closed=False
+    p.owner.timer_tick_seconds=1
+    kicked=[]
+    original=p.owner.kick
+
+    def record_kick(binding,*,planned_stop=False):
+        kicked.append(binding)
+        return original(binding,planned_stop=planned_stop)
+
+    p.owner.kick=record_kick
+    assert p.owner.start_timer(p.binding)
+    assert not p.owner.start_timer(p.binding)
+
+    async def checkpoint_finished():
+        while p.owner._task is None or not p.owner._task.done():
+            await asyncio.sleep(.01)
+
+    try:
+        # No controller refresh occurs after start_timer: the in-runtime loop
+        # independently reaches the same verified capture/publish/readback path.
+        await asyncio.wait_for(checkpoint_finished(),timeout=3)
+        assert kicked==[p.binding]
+        assert p.calls==['capture','finalize','verify']
+        assert p.store.remote_durable(key,b'pending')
+        assert p.owner.saved_seq==7
+    finally:
+        await p.owner.stop_timer()
+        await p.owner.aclose()
+    assert p.owner._timer_task is None
+    assert not p.owner.start_timer(p.binding)
+
+
+@pytest.mark.asyncio
 async def test_failed_dataset_verify_does_not_promote_saved_seq_or_discard_tail(tmp_path,monkeypatch):
     from regional_knowledge.kaggle_dataset_checkpoint import CheckpointPending
     p=control_cycle(tmp_path,monkeypatch,interval=1800,quiet=900)
