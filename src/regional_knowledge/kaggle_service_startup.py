@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import logging
 import json
 import math
+import traceback
 from typing import Callable, Mapping, Protocol, runtime_checkable
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -23,9 +24,44 @@ from .kaggle_source_commands import AcceptedSourceDispatch
 from .oauth_provider import RegionalOAuthProvider
 from .participants import Participants
 from .read_authority import ReadAuthority
+from .recovery_journal import StaleWriter
 from .source_read_gate import SourceReadGate
 
 _LOG=logging.getLogger(__name__)
+
+_STALE_WRITER_ROUTING_CODES = {
+    'current persisted writer binding required': 'writer_binding_stale',
+    'current verified target runtime required': 'target_runtime_unverified',
+    'writer database differs from verified runtime': 'database_generation_mismatch',
+    'current shared resource baseline required': 'shared_resource_owner_mismatch',
+}
+
+
+def _target_routing_error_context(exc):
+    """Bounded, non-secret diagnostic facts for a closed source route."""
+    if isinstance(exc, StaleWriter):
+        code = _STALE_WRITER_ROUTING_CODES.get(str(exc), 'stale_writer_unclassified')
+    else:
+        raw = exc.args[0] if len(exc.args) == 1 and type(exc.args[0]) is str else ''
+        code = raw if 1 <= len(raw) <= 100 and all(
+            c in 'abcdefghijklmnopqrstuvwxyz0123456789_' for c in raw
+        ) else 'unavailable'
+    cause = exc.__cause__ or exc.__context__
+    cause_type = type(cause).__name__ if isinstance(cause, BaseException) else 'none'
+    attribute = getattr(exc, 'name', None)
+    if not isinstance(attribute, str) or not attribute.isidentifier() or len(attribute) > 64:
+        attribute = 'unknown'
+    attribute_owner = getattr(exc, 'obj', None)
+    attribute_owner = type(attribute_owner).__name__ if attribute_owner is not None else 'unknown'
+    frames = traceback.extract_tb(exc.__traceback__)[-5:] if exc.__traceback__ else ()
+    trace = ','.join(f'{frame.name}:{frame.lineno}' for frame in frames)[:256] or 'unavailable'
+    return {
+        'code': code,
+        'cause_type': cause_type,
+        'missing_attribute': attribute,
+        'attribute_owner': attribute_owner,
+        'trace': trace,
+    }
 
 
 class SourceHistoryCoverage(Protocol):
@@ -462,6 +498,7 @@ class TargetServiceStartup:
             return False
         """Maintenance only; public reads use the PG binding independently."""
         if not self.running or self.closed:return False
+        phase = 'runtime_rotation_check'
         try:
             if (self.dataset_checkpoints is not None and self.config.writer_owner is not None
                     and not self.restart_requested):
@@ -480,6 +517,7 @@ class TargetServiceStartup:
                     # main to select the systemd restart exit status below.
                     os.kill(os.getpid(),signal.SIGINT)
                     return False
+            phase = 'writer_publication_reconcile'
             owner=self.config.writer_owner
             if owner is not None:
                 # Read back an owned UNKNOWN publication even if its worker
@@ -488,8 +526,10 @@ class TargetServiceStartup:
                     pending=db.execute('SELECT 1 FROM rkb_writer_control WHERE run_id=? AND writer_generation=? AND publication_json IS NOT NULL',
                         (owner.run_id,self.config.writer_generation)).fetchone()
                 if pending:await owner.reconcile(self.config.spool.journal.store)
+            phase = 'source_restore'
             if self.restorer is not None and not self.restorer.complete:
                 await self.restorer.refresh()
+            phase = 'current_runtime_binding'
             try:
                 binding=await asyncio.to_thread(current_binding,self.config.queue)
             except TargetUnavailable:
@@ -500,9 +540,11 @@ class TargetServiceStartup:
                 # through existing pre-ready authority, then resume READY.
                 self.schema_migrations.resume_attachment()
                 raise
+            phase = 'writer_ensure_current'
             if self.config.writer_owner is not None:
                 await self.config.writer_owner.ensure_current(self.config.spool.journal)
             if not self.binding_current(binding):raise PermissionError('current writer binding unavailable')
+            phase = 'native_history_coverage'
             dataset=self.restorer is not None and self.dataset_checkpoints is not None
             if dataset:
                 coverage=await self._dataset_coverage(binding)
@@ -534,14 +576,17 @@ class TargetServiceStartup:
                 self.schema_migrations.kick(self.binding)
                 return self.reads_current()
             if dataset:await self._settle_restored_source_jobs(coverage)
+            phase = 'native_intake_recovery'
             importer=getattr(self,'importer',None)
             if importer is not None and importer.native_intake is not None:
                 await importer.native_intake.recover_packets()
+            phase = 'dataset_checkpoint_kick'
             if self.dataset_checkpoints is not None:
                 # Kaggle Dataset can take minutes to become ready. Capture
                 # continues through the existing background owner, never
                 # holding the source-history maintenance tick or import stage.
                 self._kick_dataset_checkpoint(self.binding,dataset=dataset)
+            phase = 'dataset_seed_capture'
             if self.dataset_seed is not None:
                 await self.dataset_seed.capture_once(self.binding)
                 # Seed publication does not authorize an S3-backed importer.
@@ -565,10 +610,21 @@ class TargetServiceStartup:
             self.coverage=None
             # Verification failure closes writes only. Existing read tickets
             # retain their independent current-binding/actor fences.
-            code=exc.args[0] if len(exc.args)==1 and type(exc.args[0]) is str else ''
-            if not 1<=len(code)<=100 or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789_' for c in code):
-                code='unavailable'
-            _LOG.warning('target_source_routing state=closed reason=%s code=%s',type(exc).__name__,code)
+            context = _target_routing_error_context(exc)
+            owner = self.config.writer_owner
+            retained = getattr(self, 'binding', None)
+            _LOG.warning(
+                'target_source_routing state=closed phase=%s reason=%s code=%s cause_type=%s '
+                'missing_attribute=%s attribute_owner=%s trace=%s owner_type=%s '
+                'retained_run_id=%s runtime_incarnation=%s connection_generation=%s writer_generation=%s',
+                phase, type(exc).__name__, context['code'], context['cause_type'],
+                context['missing_attribute'], context['attribute_owner'], context['trace'],
+                type(owner).__name__ if owner is not None else 'none',
+                getattr(retained, 'run_id', 'unknown'),
+                getattr(retained, 'runtime_incarnation', 'unknown'),
+                getattr(retained, 'connection_generation', 'unknown'),
+                self.config.writer_generation,
+            )
             return False
 
     async def _maintain(self,*,initial=False):
