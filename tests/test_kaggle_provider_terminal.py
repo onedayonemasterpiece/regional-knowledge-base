@@ -124,11 +124,21 @@ def test_disconnected_planned_drain_waits_for_exact_provider_terminal(env):
 
 
 @pytest.mark.parametrize('phase', ['RUNNING', 'QUEUED', 'CANCEL_REQUESTED'])
-def test_nonterminal_phase_preserves_unknown(env, phase):
-    _, now, _, row = env
+def test_nonterminal_phase_preserves_unknown(env, phase, caplog):
+    q, now, rid, row = env
+    with q.connect() as db:
+        db.execute('UPDATE runs SET runtime_incarnation=?,connection_generation=? WHERE id=?',
+                   ('fixture-incarnation-93', 9, rid))
     api = API(row()); api.phase = phase
-    assert observe(api, row, now) is None
+    with caplog.at_level('INFO', logger=native.__name__):
+        assert observe(api, row, now) is None
     assert not any(c[0] == 'stream' for c in api.calls)
+    observed = [record.message for record in caplog.records
+                if record.message.startswith('bge_provider_phase ')]
+    assert observed == [
+        'bge_provider_phase run_id=%s provider_version=93 runtime_incarnation=fixture-incarnation-93 '
+        'connection_generation=9 launch_state=dispatched phase=%s' % (rid, phase)
+    ]
 
 
 
