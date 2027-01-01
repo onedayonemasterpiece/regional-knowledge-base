@@ -86,6 +86,47 @@ def test_target_routing_error_context_distinguishes_writer_fences(message, expec
 
 
 @pytest.mark.parametrize(
+    ("message", "expected_code"),
+    [
+        ("current Dataset binding required", "dataset_binding_not_current"),
+        ("Dataset cursor exceeds current journal", "dataset_cursor_ahead_of_journal"),
+    ],
+)
+def test_target_routing_error_context_distinguishes_dataset_cursor_conflicts(message, expected_code):
+    from regional_knowledge.control_spool import SpoolConflict
+
+    context = _target_routing_error_context(SpoolConflict(message))
+    assert context["code"] == expected_code
+    assert context["cause_type"] == "none"
+    assert context["missing_attribute"] == "unknown"
+    assert context["attribute_owner"] == "unknown"
+    assert context["trace"] == "unavailable"
+
+
+def test_checkpoint_binding_current_logs_the_first_runtime_generation_mismatch(monkeypatch, caplog):
+    import regional_knowledge.kaggle_service_startup as startup_module
+    from regional_knowledge.kaggle_public_backend import TargetReadBinding
+
+    pinned = TargetReadBinding("run-current", "inc-current", 3, "db-current", 8, "provider-1")
+    live = TargetReadBinding("run-current", "inc-current", 2, "db-current", 8, "provider-1")
+    writer_calls = []
+    startup = object.__new__(TargetServiceStartup)
+    startup.closed = False
+    startup.config = SimpleNamespace(
+        queue=object(), writer_generation="writer-1",
+        writer_current=lambda **kwargs: writer_calls.append(kwargs) or True,
+    )
+    monkeypatch.setattr(startup_module, "current_binding", lambda queue, **kwargs: live)
+
+    with caplog.at_level("WARNING", logger="regional_knowledge.kaggle_service_startup"):
+        assert not startup.checkpoint_binding_current(pinned)
+
+    assert "reason=current_binding_mismatch" in caplog.text
+    assert "connection_generation" in caplog.text
+    assert writer_calls == []
+
+
+@pytest.mark.parametrize(
     "code",
     [
         "restore_run_missing",
