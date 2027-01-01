@@ -85,6 +85,31 @@ def test_target_routing_error_context_distinguishes_writer_fences(message, expec
     assert context["trace"] == "unavailable"
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "restore_run_missing",
+        "restore_run_not_current",
+        "restore_run_status_invalid",
+        "restore_channel_inactive",
+        "restore_attachment_conflict",
+        "restore_run_expired",
+        "restore_runtime_incarnation_missing",
+        "restore_provider_version_missing",
+        "restore_runtime_expectation_missing",
+        "restore_pinned_launch_differs",
+    ],
+)
+def test_target_routing_error_context_reports_restore_guard_code(code):
+    from regional_knowledge.kaggle_pg_snapshot_native import SnapshotError
+
+    context = _target_routing_error_context(SnapshotError(code))
+    assert context["code"] == code
+    assert context["cause_type"] == "none"
+    assert context["missing_attribute"] == "unknown"
+    assert context["attribute_owner"] == "unknown"
+
+
 def test_target_routing_error_context_does_not_log_untrusted_exception_text():
     context = _target_routing_error_context(RuntimeError("private token value"))
     assert context["code"] == "unavailable"
