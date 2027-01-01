@@ -7,6 +7,7 @@ generations and durable claims; accepted/Saved recovery remains separate.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -252,8 +253,12 @@ def channel_route(queue, *, read_telemetry=None, before_stop=None, checkpoint_re
                         if frame.get('type')=='RKB1_BIND_GRANT':
                             for key in ('bundle_b64','api_id','api_hash'):frame.pop(key,None)
                         encoded=None
-                    logger.info(json.dumps({'event':'bge_control_frame_sent','run_id':run_id,
-                        'connection_generation':generation,'frame_type':frame['type']}))
+                    event={'event':'bge_control_frame_sent','run_id':run_id,
+                        'connection_generation':generation,'frame_type':frame['type']}
+                    if frame.get('type')=='CHECKPOINT_REQUEST_ACK':
+                        event['status']=frame['status']
+                        event['request_hash']=hashlib.sha256(frame['request_id'].encode('utf-8')).hexdigest()[:16]
+                    logger.info(json.dumps(event))
                     if frame.get('type')=='RESULT_ACK':
                         logger.info(json.dumps({'event':'bge_result_ack_sent','run_id':run_id,
                             'connection_generation':generation,'job_id':frame['job_id'],'status':frame['status']}))
