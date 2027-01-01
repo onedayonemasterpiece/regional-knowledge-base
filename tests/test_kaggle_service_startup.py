@@ -691,7 +691,7 @@ async def test_dataset_cursor_rebinds_same_runtime_after_connection_generation_r
         dataset_version="1214",
     )
     startup.config.spool.journal.store = SimpleNamespace(latest_checkpoint=checkpoint)
-    cursor = object()
+    cursor = SimpleNamespace(accepted_sequence=17, applied_sequence=17, pending=())
     attempts = []
 
     async def dataset_cursor(binding, *, control, current):
