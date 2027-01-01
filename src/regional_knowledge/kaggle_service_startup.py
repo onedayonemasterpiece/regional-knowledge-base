@@ -670,7 +670,8 @@ class TargetServiceStartup:
                 # Mark the original demand complete only after the full
                 # verified history/read gate is current, never at BGE heartbeat.
                 self.config.queue.finish_startup(binding.run_id)
-            _LOG.info('target_source_routing state=ready connection_generation=%s',binding.connection_generation)
+            _LOG.info('target_source_routing state=ready connection_generation=%s module_file=%s',
+                binding.connection_generation,__file__)
             return True
         except asyncio.CancelledError:
             self.coverage=None
@@ -687,7 +688,7 @@ class TargetServiceStartup:
             _LOG.warning(
                 'target_source_routing state=closed phase=%s reason=%s code=%s cause_type=%s '
                 'missing_attribute=%s attribute_owner=%s trace=%s owner_type=%s '
-                'retained_run_id=%s runtime_incarnation=%s connection_generation=%s writer_generation=%s',
+                'retained_run_id=%s runtime_incarnation=%s connection_generation=%s writer_generation=%s module_file=%s',
                 phase, type(exc).__name__, context['code'], context['cause_type'],
                 context['missing_attribute'], context['attribute_owner'], context['trace'],
                 type(owner).__name__ if owner is not None else 'none',
@@ -695,6 +696,7 @@ class TargetServiceStartup:
                 getattr(retained, 'runtime_incarnation', 'unknown'),
                 getattr(retained, 'connection_generation', 'unknown'),
                 self.config.writer_generation,
+                __file__,
             )
             return False
 

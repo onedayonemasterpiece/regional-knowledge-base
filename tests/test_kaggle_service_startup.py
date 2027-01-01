@@ -319,6 +319,19 @@ async def test_proof_refresh_failure_and_writer_change_close_routing(service):
 
 
 @pytest.mark.asyncio
+async def test_ready_routing_log_reports_loaded_module_path(service, caplog):
+    import regional_knowledge.kaggle_service_startup as startup_module
+
+    s = service
+    startup = s.startup
+    s.adapter.available = True
+    with caplog.at_level("INFO", logger="regional_knowledge.kaggle_service_startup"):
+        async with startup.lifespan(None):
+            assert startup.reads_current()
+    assert f"module_file={startup_module.__file__}" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_schema_promotion_rebuilds_retired_prefix_without_failed_delta_tick(service,monkeypatch):
     s=service;startup=s.startup;s.adapter.available=True
     async with startup.lifespan(None):
