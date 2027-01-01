@@ -489,7 +489,40 @@ class TargetServiceStartup:
             if self.geo_gate is not None:self.geo_gate.invalidate()
             self.case_gate.invalidate()
         self.binding=binding
-        cursor=await spool.dataset_cursor(binding,control=control,current=self.checkpoint_binding_current)
+        try:
+            cursor=await spool.dataset_cursor(binding,control=control,current=self.checkpoint_binding_current)
+        except SpoolConflict as exc:
+            # A WSS reconnect can advance only the connection generation while
+            # this already-verified Dataset control is being read. Rebind once
+            # to that same runtime; every other cursor/writer identity fence
+            # remains fail-closed.
+            if str(exc)!='current Dataset binding required':
+                raise
+            try:
+                refreshed=current_binding(self.config.queue,allow_draining=True)
+            except Exception as refresh_error:
+                raise exc from refresh_error
+            same_runtime=(
+                type(refreshed) is TargetReadBinding
+                and (refreshed.run_id,refreshed.runtime_incarnation,refreshed.database_generation,
+                    refreshed.min_data_seq,refreshed.provider_version)
+                ==(binding.run_id,binding.runtime_incarnation,binding.database_generation,
+                    binding.min_data_seq,binding.provider_version)
+                and refreshed.connection_generation>binding.connection_generation
+            )
+            if not same_runtime or not self.checkpoint_binding_current(refreshed):
+                raise
+            self.gate.invalidate()
+            if self.geo_gate is not None:self.geo_gate.invalidate()
+            self.case_gate.invalidate()
+            cursor=await spool.dataset_cursor(
+                refreshed,control=control,current=self.checkpoint_binding_current)
+            _LOG.info('target_dataset_cursor_binding_rebound run_id=%s runtime_incarnation=%s '
+                'previous_connection_generation=%s connection_generation=%s',
+                refreshed.run_id,refreshed.runtime_incarnation,binding.connection_generation,
+                refreshed.connection_generation)
+            binding=refreshed
+            self.binding=refreshed
         if cursor is not self.coverage:
             _LOG.info('target_dataset_cursor run_id=%s dataset_version=%s accepted_seq=%s applied_seq=%s pending_count=%s',
                 binding.run_id,checkpoint.dataset_version,cursor.accepted_sequence,cursor.applied_sequence,len(cursor.pending))
