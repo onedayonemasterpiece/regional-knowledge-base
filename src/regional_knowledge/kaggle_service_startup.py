@@ -19,7 +19,7 @@ from typing import Callable, Mapping, Protocol, runtime_checkable
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .bge_queue import BgeQueue
-from .control_spool import ControlSpool
+from .control_spool import ControlSpool, SpoolConflict
 from .kaggle_public_backend import KaggleSourceBackend, TargetReadBinding, TargetUnavailable, current_binding
 from .kaggle_source_commands import AcceptedSourceDispatch
 from .oauth_provider import RegionalOAuthProvider
@@ -38,10 +38,18 @@ _STALE_WRITER_ROUTING_CODES = {
 }
 
 
+_DATASET_CURSOR_ROUTING_CODES = {
+    'current Dataset binding required': 'dataset_binding_not_current',
+    'Dataset cursor exceeds current journal': 'dataset_cursor_ahead_of_journal',
+}
+
+
 def _target_routing_error_context(exc):
     """Bounded, non-secret diagnostic facts for a closed source route."""
     if isinstance(exc, StaleWriter):
         code = _STALE_WRITER_ROUTING_CODES.get(str(exc), 'stale_writer_unclassified')
+    elif isinstance(exc, SpoolConflict):
+        code = _DATASET_CURSOR_ROUTING_CODES.get(str(exc), 'dataset_spool_conflict_unclassified')
     else:
         raw = exc.args[0] if len(exc.args) == 1 and type(exc.args[0]) is str else ''
         code = raw if 1 <= len(raw) <= 100 and all(
@@ -365,7 +373,45 @@ class TargetServiceStartup:
 
     def checkpoint_binding_current(self,binding):
         """Retained Dataset prefix/checkpoint only; never public mutation authority."""
-        return self.binding_current(binding,allow_draining=True)
+        if self.closed:
+            _LOG.warning('target_checkpoint_binding_rejected reason=startup_closed')
+            return False
+        if type(binding) is not TargetReadBinding:
+            _LOG.warning('target_checkpoint_binding_rejected reason=binding_type_invalid owner_type=%s',
+                type(binding).__name__[:64])
+            return False
+        try:
+            current=current_binding(self.config.queue,allow_draining=True)
+        except Exception as exc:
+            _LOG.warning('target_checkpoint_binding_rejected reason=current_binding_unavailable error_type=%s',
+                type(exc).__name__[:64])
+            return False
+        fields=('run_id','runtime_incarnation','connection_generation','database_generation',
+            'min_data_seq','provider_version')
+        mismatch=('binding_type',) if type(current) is not TargetReadBinding else tuple(
+            field for field in fields if getattr(current,field)!=getattr(binding,field))
+        if mismatch:
+            _LOG.warning('target_checkpoint_binding_rejected reason=current_binding_mismatch fields=%s '
+                'run_id=%s runtime_incarnation=%s connection_generation=%s database_generation=%s '
+                'provider_version=%s writer_generation=%s',
+                ','.join(mismatch),binding.run_id[:128],binding.runtime_incarnation[:128],
+                binding.connection_generation,binding.database_generation[:128],
+                binding.provider_version[:128],self.config.writer_generation[:128])
+            return False
+        try:
+            valid=self.config.writer_current(database_generation=binding.database_generation,
+                writer_generation=self.config.writer_generation)
+        except Exception as exc:
+            _LOG.warning('target_checkpoint_binding_rejected reason=writer_authority_error error_type=%s',
+                type(exc).__name__[:64])
+            return False
+        if not valid:
+            _LOG.warning('target_checkpoint_binding_rejected reason=writer_authority_not_current '
+                'run_id=%s connection_generation=%s database_generation=%s writer_generation=%s',
+                binding.run_id[:128],binding.connection_generation,binding.database_generation[:128],
+                self.config.writer_generation[:128])
+            return False
+        return True
 
     def binding_current(self,binding,*,allow_draining=False):
         try:
