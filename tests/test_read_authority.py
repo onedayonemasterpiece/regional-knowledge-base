@@ -21,6 +21,7 @@ from regional_knowledge.participant_contracts import (
 )
 from regional_knowledge.participants import ParticipantError, RequestAuthority
 from regional_knowledge.personal_auth import PersonalPolicy, new_login_code
+from regional_knowledge.service_auth import new_service_token
 from regional_knowledge.read_authority import ReadAuthority, ReadAuthorityError, TrustedReadDestination
 from test_participants import people, change, bind, principal
 
@@ -87,6 +88,47 @@ async def test_real_opaque_oauth_identity_and_frozen_internal_context(auth):
     loaded = await a.provider.load_access_token(a.tokens.access_token)
     with pytest.raises(ReadAuthorityError):
         await a.resolver.resolve_oauth(loaded, destination=a.destination)
+
+
+@pytest.mark.asyncio
+async def test_import_activity_authority_requires_current_canonical_owner_service_credential(auth):
+    a = auth
+    ident, token = new_service_token()
+    a.provider.issue_service_credential(a.p.admin, service_id='launcher-import-watch', token=token,
+        scope={'operation':'import_activity','owner_person_id':a.p.owner.subject},
+        expires_at=a.now[0]+300, reason='synthetic bounded import-readiness authority')
+    verified = a.provider.verify_service_credential(token, service_id='launcher-import-watch',
+        credential_id=ident, epoch=1, operation='import_activity')
+    assert verified is not None
+    context = await a.resolver.resolve_import_activity_service(verified, destination=a.destination)
+    assert context.person_id == a.p.owner.subject
+    assert context.route == 'owner'
+    assert context.client_id == 'launcher-import-watch'
+    assert token not in repr(context)
+    await a.resolver.recheck(context)
+    a.resolver.release(context)
+
+    # A credential issued to a different canonical person cannot become owner authority.
+    wrong_id, wrong_token = new_service_token()
+    a.provider.issue_service_credential(a.p.admin, service_id='launcher-import-watch', token=wrong_token,
+        scope={'operation':'import_activity','owner_person_id':a.p.other.subject},
+        expires_at=a.now[0]+300, reason='synthetic wrong-owner negative')
+    wrong = a.provider.verify_service_credential(wrong_token, service_id='launcher-import-watch',
+        credential_id=wrong_id, epoch=1, operation='import_activity')
+    with pytest.raises(ReadAuthorityError):
+        await a.resolver.resolve_import_activity_service(wrong, destination=a.destination)
+
+    # Revocation between verification and authority binding must fail closed.
+    revoked_id, revoked_token = new_service_token()
+    a.provider.issue_service_credential(a.p.admin, service_id='launcher-import-watch', token=revoked_token,
+        scope={'operation':'import_activity','owner_person_id':a.p.owner.subject},
+        expires_at=a.now[0]+300, reason='synthetic revoked-before-bind negative')
+    revoked = a.provider.verify_service_credential(revoked_token, service_id='launcher-import-watch',
+        credential_id=revoked_id, epoch=1, operation='import_activity')
+    a.provider.revoke_service_credential(a.p.admin, revoked_id, expected_epoch=1,
+        reason='synthetic revoke before binding')
+    with pytest.raises(ReadAuthorityError):
+        await a.resolver.resolve_import_activity_service(revoked, destination=a.destination)
 
 
 @pytest.mark.asyncio

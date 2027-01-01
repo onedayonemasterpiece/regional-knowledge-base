@@ -19,6 +19,7 @@ from starlette.routing import Route
 from regional_knowledge.bge_queue import BgeQueue
 from regional_knowledge.contracts import BookIngestOutput
 from regional_knowledge.import_activity_reader import ImportActivityReader, PATH
+from regional_knowledge.kaggle_public_backend import KaggleSourceBackend
 from regional_knowledge.kaggle_importer import KaggleSourceImporter
 from regional_knowledge.service_auth import new_service_token, service_scope
 from test_read_authority import auth
@@ -105,6 +106,119 @@ async def get(w, *, headers=None, client="127.0.0.1", query=None):
         return await client.get(PATH, params=query if query is not None else
                                 {"ingestion_id":w.ingestion},
                                 headers=w.headers if headers is None else headers)
+
+
+@pytest.mark.asyncio
+async def test_native_readiness_response_is_bound_and_released():
+    credential = object()
+    destination = object()
+    authority = object()
+    released = []
+    calls = []
+
+    async def resolve(service_credential, *, destination):
+        calls.append((service_credential, destination))
+        return authority
+
+    async def collect(observed_authority):
+        assert observed_authority is authority
+        return (
+            {
+                "read_ready": True,
+                "postgres": {
+                    "schema_version": 4,
+                    "applied_seq": 75819,
+                    "projection_seq": 75819,
+                    "saved_seq": 75790,
+                    "unrelated": "not exported",
+                },
+            },
+            SimpleNamespace(
+                run_id="run-exact",
+                runtime_incarnation="incarnation-exact",
+                connection_generation=48,
+                database_generation="db-exact",
+                min_data_seq=75790,
+                provider_version="567",
+            ),
+        )
+
+    backend = object.__new__(KaggleSourceBackend)
+    backend.destination = destination
+    backend._collect_native_health = collect
+    backend.read_authority = SimpleNamespace(
+        resolve_import_activity_service=resolve,
+        provider=SimpleNamespace(service_credential_current=lambda supplied: supplied is credential),
+        release=lambda retained: released.append(retained),
+    )
+    result = await backend.import_readiness(credential)
+    assert result["codec"] == "rkb.import-readiness.v1"
+    assert result["read_ready"] is True and result["reason"] is None
+    assert result["binding"] == {
+        "run_id": "run-exact",
+        "runtime_incarnation": "incarnation-exact",
+        "connection_generation": 48,
+        "database_generation": "db-exact",
+        "min_data_seq": 75790,
+        "provider_version": "567",
+    }
+    assert result["postgres"] == {
+        "schema_version": 4,
+        "applied_seq": 75819,
+        "projection_seq": 75819,
+        "saved_seq": 75790,
+    }
+    assert len(calls) == 1 and calls[0] == (credential, destination)
+    assert released == [authority]
+    assert result["observed_at"].endswith("Z")
+
+    # A credential revoked during the probe cannot publish a READY result.
+    released.clear()
+    backend.read_authority.provider.service_credential_current = lambda supplied: False
+    with pytest.raises(PermissionError):
+        await backend.import_readiness(credential)
+    assert released == [authority]
+
+
+@pytest.mark.asyncio
+async def test_native_readiness_selector_is_separately_authenticated_and_read_only(watcher):
+    w = watcher
+    before = read_timestamp(w)
+    calls = []
+
+    async def readiness(service):
+        calls.append(service)
+        return {
+            "codec": "rkb.import-readiness.v1",
+            "observed_at": "2027-01-01T00:00:00Z",
+            "read_ready": False,
+            "reason": "synthetic_not_ready",
+            "binding": None,
+            "postgres": None,
+        }
+
+    w.importer.startup.backend = SimpleNamespace(import_readiness=readiness)
+    response = await get(w, query={"readiness": "1"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "codec": "rkb.import-readiness.v1",
+        "observed_at": "2027-01-01T00:00:00Z",
+        "read_ready": False,
+        "reason": "synthetic_not_ready",
+        "binding": None,
+        "postgres": None,
+    }
+    assert len(calls) == 1
+    assert calls[0].service_id == "launcher-import-watch"
+    assert calls[0].scope_owner_person_id == w.actor
+    assert read_timestamp(w) == before
+
+    # Only the exact readiness selector is accepted; it never aliases book activity.
+    assert (await get(w, query={"readiness": "true"})).status_code == 422
+    assert (await get(w, query={"readiness": "1", "ingestion_id": w.ingestion})).status_code == 422
+    assert (await get(w, headers={}, query={"readiness": "1"})).status_code == 403
+    assert read_timestamp(w) == before
 
 
 @pytest.mark.asyncio

@@ -186,6 +186,41 @@ class ReadAuthority:
         return self._retain(person_id=actor, route=route, current=current, destination=destination,
                             expires_at=float(token.expires_at), client_id=token.client_id, family_ref=family_ref)
 
+    async def resolve_import_activity_service(self, credential, *, destination):
+        """Retain a short-lived owner read context from the exact Launcher credential.
+
+        This is not OAuth and does not issue a human token. The credential is
+        limited to the fixed, loopback-only import activity service and exact
+        canonical owner; the same participant policy and read admission still
+        apply to the native health request.
+        """
+        from .service_auth import VerifiedServiceCredential
+        if (type(credential) is not VerifiedServiceCredential
+                or credential.service_id != 'launcher-import-watch'
+                or credential.scope_owner_person_id != self.participants.owner
+                or type(destination) is not TrustedReadDestination
+                or destination.transport != 'mcp' or destination.audience != 'personal'):
+            raise ReadAuthorityError('import activity service authority unavailable')
+        if not await asyncio.to_thread(self.provider.service_credential_current, credential):
+            raise ReadAuthorityError('import activity service credential is not current')
+        # Participants._authority consumes only this server-created canonical
+        # owner identity. Empty access_token is deliberately not a credential.
+        principal = Principal(subject=self.participants.owner,
+                              client_id=credential.service_id,
+                              issuer=self.issuer, access_token='')
+        try:
+            from .read_telemetry import authority_thread
+            current = await authority_thread('state', self._state, principal, 'owner')
+            authority = self._retain(person_id=self.participants.owner, route='owner',
+                current=current, destination=destination,
+                expires_at=credential.expires_at, client_id=credential.service_id)
+        except (ReadAuthorityError, ParticipantError, ValueError, TypeError):
+            raise ReadAuthorityError('import activity service authority unavailable') from None
+        if not await asyncio.to_thread(self.provider.service_credential_current, credential):
+            self.release(authority)
+            raise ReadAuthorityError('import activity service credential is not current')
+        return authority
+
     async def resolve_adapter(self, *, provider: str, tenant: str, provider_subject: str,
                               destination: TrustedReadDestination):
         """Trusted adapter hook after provider transport verification; never an MCP tool."""

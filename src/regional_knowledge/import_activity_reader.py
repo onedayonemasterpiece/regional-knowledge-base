@@ -194,29 +194,43 @@ class ImportActivityReader:
                 or not 32 <= len(token) <= 128):
             return JSONResponse({"error": "service_scope_required"}, status_code=403)
         params = list(request.query_params.multi_items())
-        valid = not params or (len(params) == 1 and params[0][0] == "ingestion_id" and _uuid(params[0][1]))
+        readiness_requested = params == [("readiness", "1")]
+        valid = (readiness_requested or not params or
+                 (len(params) == 1 and params[0][0] == "ingestion_id" and _uuid(params[0][1])))
 
-        def serve():
-            # Credential checks read and decrypt the OAuth state file: keep them, like the
-            # snapshot, off the event loop that also carries other requests and WSS heartbeats.
+        def authenticate():
+            # Credential checks read the encrypted OAuth state file; keep them off
+            # the event loop that also carries WSS heartbeats.
             service = self.provider.verify_service_credential(
                 token, service_id=self.service_id, credential_id=self.credential_id,
                 epoch=self.credential_epoch, operation="import_activity",
             )
             if service is None:
                 raise PermissionError
-            if not valid:
-                return "invalid"
-            result = (self.list_snapshots(service.scope_owner_person_id) if not params else
-                      self.snapshot(params[0][1], service.scope_owner_person_id))
-            if not self.current() or not self.provider.service_credential_current(service):
-                raise PermissionError
-            return result
+            return service
+
         try:
-            result = await asyncio.to_thread(serve)
+            service = await asyncio.to_thread(authenticate)
+            if not valid:
+                result = "invalid"
+            elif readiness_requested:
+                # The backend probes only the currently attached WSS/PG worker;
+                # it must never call book_ingest(status) or start Kaggle here.
+                backend = getattr(self.importer.startup, "backend", None)
+                readiness = getattr(backend, "import_readiness", None)
+                if not callable(readiness):
+                    raise OSError("native import readiness is not composed")
+                result = await readiness(service)
+            elif not params:
+                result = await asyncio.to_thread(self.list_snapshots, service.scope_owner_person_id)
+            else:
+                result = await asyncio.to_thread(self.snapshot, params[0][1], service.scope_owner_person_id)
+            current = await asyncio.to_thread(self.provider.service_credential_current, service)
+            if not self.current() or not current:
+                raise PermissionError
         except PermissionError:
             return JSONResponse({'error': 'service_scope_required'}, status_code=403)
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        except Exception:
             return JSONResponse({"error": "activity_unavailable"}, status_code=503)
         if result == "invalid":
             return JSONResponse({"error": "invalid_ingestion_id"}, status_code=422)

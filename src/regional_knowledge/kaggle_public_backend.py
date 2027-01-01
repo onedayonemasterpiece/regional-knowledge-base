@@ -781,6 +781,94 @@ class KaggleSourceBackend:
             message=' Надёжной оценки оставшегося времени пока нет.'
         return dict(eta_seconds=eta,message_ru=PENDING_STARTUP_MESSAGE_RU+message)
 
+    async def _collect_native_health(self, authority):
+        """Use the existing WSS/PG health operation with a retained authority."""
+        from .kaggle_health import collect_health, DatabaseHealth
+        from .kaggle_protocol import SqlHealthRequest, SqlHealthResult
+
+        health_binding = None
+
+        async def native_probe(binding):
+            nonlocal health_binding
+            health_binding = binding
+            deadline = time.monotonic() + 2
+            request = SqlHealthRequest(request_id=uuid4().hex,
+                connection_generation=binding.connection_generation, turn_generation=0,
+                database_generation=binding.database_generation, min_data_seq=binding.min_data_seq,
+                deadline_ms=2000,
+                actor=TrustedActorContext(person_id=authority.person_id,
+                    audience=authority.destination.key, auth_epoch=authority.auth_revision,
+                    visibility_epoch=0, context_ref=authority.context_ref))
+            ticket = None
+            try:
+                ticket = await self.worker_queue.shared_reads.begin_read(authority, request,
+                    dialog_ref=authority.destination.key, deadline=deadline)
+                try:
+                    result = await asyncio.shield(ticket.result)
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    await self.read_authority.recheck(authority)
+                    if time.monotonic() >= deadline:
+                        return DatabaseHealth(binding, reason='pg_timeout')
+                    raise TargetUnavailable('SQL health request attachment changed') from None
+                if type(result) is not SqlHealthResult:
+                    raise TargetUnavailable('SQL health response type differs')
+                if result.health is None:
+                    return DatabaseHealth(binding, reason='pg_timeout'
+                        if result.reason == 'deadline_exceeded' else 'pg_query_failed')
+                if (result.health.schema_version is not None
+                        and result.observed_database_generation != binding.database_generation):
+                    raise TargetUnavailable('SQL health generation differs')
+                return DatabaseHealth(binding, **result.health.model_dump())
+            finally:
+                if ticket is not None:
+                    self.worker_queue.shared_reads.cancel_read(ticket)
+
+        observed = await collect_health(queue=self.worker_queue, native_probe=native_probe)
+        await self.read_authority.recheck(authority)
+        if observed.get('read_ready') is True:
+            try:
+                still_current = current_binding(self.worker_queue) == health_binding
+            except TargetUnavailable:
+                still_current = False
+            if not still_current:
+                observed.update(postgres=None, read_ready=False, reason='attachment_changed')
+        return observed, health_binding
+
+    async def import_readiness(self, service_credential):
+        """Fresh native READY proof for the existing read-only Launcher route."""
+        authority = await self.read_authority.resolve_import_activity_service(
+            service_credential, destination=self.destination)
+        try:
+            observed, binding = await self._collect_native_health(authority)
+            credential_current = await asyncio.to_thread(
+                self.read_authority.provider.service_credential_current, service_credential)
+            if not credential_current:
+                raise PermissionError('import activity service credential is no longer current')
+            ready = observed.get('read_ready') is True and binding is not None
+            postgres = observed.get('postgres')
+            return {
+                'codec': 'rkb.import-readiness.v1',
+                'observed_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                'read_ready': ready,
+                'reason': None if ready else observed.get('reason') or 'binding_missing',
+                'binding': ({
+                    'run_id': binding.run_id,
+                    'runtime_incarnation': binding.runtime_incarnation,
+                    'connection_generation': binding.connection_generation,
+                    'database_generation': binding.database_generation,
+                    'min_data_seq': binding.min_data_seq,
+                    'provider_version': binding.provider_version,
+                } if binding is not None else None),
+                'postgres': ({
+                    key: postgres.get(key)
+                    for key in ('schema_version', 'applied_seq', 'projection_seq', 'saved_seq')
+                } if isinstance(postgres, dict) else None),
+            }
+        finally:
+            self.read_authority.release(authority)
+
     async def startup_status(self, startup_ref, principal):
         """MCP read-only continuation: freshly authorized, never auto-retries the query."""
         attempt=self.read_telemetry.begin_attempt('startup_status')
@@ -799,47 +887,14 @@ class KaggleSourceBackend:
                 except TargetUnavailable:
                     observed.update(status='unavailable',reason='target_not_ready')
             await self.read_authority.recheck(authority)
-            from .kaggle_health import heartbeat_health, collect_health, DatabaseHealth
+            from .kaggle_health import heartbeat_health
             try:
-                if observed['status']=='ready':
-                    from .kaggle_protocol import SqlHealthRequest, SqlHealthResult
-                    async def native_probe(binding):
-                        nonlocal health_binding
-                        health_binding=binding
-                        deadline=time.monotonic()+2
-                        request=SqlHealthRequest(request_id=uuid4().hex,
-                            connection_generation=binding.connection_generation,turn_generation=0,
-                            database_generation=binding.database_generation,min_data_seq=binding.min_data_seq,
-                            deadline_ms=2000,
-                            actor=TrustedActorContext(person_id=authority.person_id,audience=authority.destination.key,
-                                auth_epoch=authority.auth_revision,visibility_epoch=0,context_ref=authority.context_ref))
-                        ticket=None
-                        try:
-                            ticket=await self.worker_queue.shared_reads.begin_read(authority,request,
-                                dialog_ref=authority.destination.key,deadline=deadline)
-                            try:result=await asyncio.shield(ticket.result)
-                            except asyncio.CancelledError:
-                                if asyncio.current_task().cancelling():raise
-                                await self.read_authority.recheck(authority)
-                                if time.monotonic()>=deadline:
-                                    return DatabaseHealth(binding,reason='pg_timeout')
-                                raise TargetUnavailable('SQL health request attachment changed') from None
-                            if type(result) is not SqlHealthResult:
-                                raise TargetUnavailable('SQL health response type differs')
-                            if result.health is None:
-                                return DatabaseHealth(binding,reason='pg_timeout'
-                                    if result.reason=='deadline_exceeded' else 'pg_query_failed')
-                            if (result.health.schema_version is not None
-                                    and result.observed_database_generation!=binding.database_generation):
-                                raise TargetUnavailable('SQL health generation differs')
-                            return DatabaseHealth(binding,**result.health.model_dump())
-                        finally:
-                            if ticket is not None:self.worker_queue.shared_reads.cancel_read(ticket)
-                    observed['health']=await collect_health(queue=self.worker_queue,native_probe=native_probe)
+                if observed['status'] == 'ready':
+                    observed['health'], health_binding = await self._collect_native_health(authority)
                 else:
-                    observed['health']=await asyncio.to_thread(heartbeat_health,self.worker_queue)
+                    observed['health'] = await asyncio.to_thread(heartbeat_health, self.worker_queue)
             except Exception:
-                observed['health']={'codec':'rkb.health.v1','reason':'health_probe_unavailable','read_ready':False}
+                observed['health'] = {'codec':'rkb.health.v1','reason':'health_probe_unavailable','read_ready':False}
             await self.read_authority.recheck(authority)
             if health_binding is not None and observed['health'].get('read_ready'):
                 try:still_current=current_binding(self.worker_queue)==health_binding
