@@ -96,10 +96,24 @@ class SourceRestoreCoordinator:
             run=db.execute('SELECT * FROM runs WHERE id=?',(self.writer.run_id,)).fetchone()
             current=db.execute('SELECT current_run FROM control WHERE id=1').fetchone()
             runtime=self.queue._runtime_row(db,self.writer.run_id)
-            if (run is None or current[0]!=run['id'] or run['status'] not in ('starting','ready','draining')
-                    or not run['channel_active'] or run['attachment_conflict'] or self.queue._run_expired(run,self.queue.clock())
-                    or not run['runtime_incarnation'] or run['provider_version'] is None or runtime is None):
-                raise SnapshotError('restore_current_attachment_unavailable')
+            if run is None:
+                raise SnapshotError('restore_run_missing')
+            if current is None or current[0]!=run['id']:
+                raise SnapshotError('restore_run_not_current')
+            if run['status'] not in ('starting','ready','draining'):
+                raise SnapshotError('restore_run_status_invalid')
+            if not run['channel_active']:
+                raise SnapshotError('restore_channel_inactive')
+            if run['attachment_conflict']:
+                raise SnapshotError('restore_attachment_conflict')
+            if self.queue._run_expired(run,self.queue.clock()):
+                raise SnapshotError('restore_run_expired')
+            if not run['runtime_incarnation']:
+                raise SnapshotError('restore_runtime_incarnation_missing')
+            if run['provider_version'] is None:
+                raise SnapshotError('restore_provider_version_missing')
+            if runtime is None:
+                raise SnapshotError('restore_runtime_expectation_missing')
             expected=self.queue._runtime_expected(runtime).wire()
             if (expected.get('hashes',{}).get('launch_config')!=self.config.launch_config_sha256
                     or expected.get('database_generation')!=self.database.database_generation
