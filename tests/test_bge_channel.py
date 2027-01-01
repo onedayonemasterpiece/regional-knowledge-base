@@ -1,6 +1,7 @@
 """Socket contract tests; real queue/attachment transaction tests live separately."""
 import threading
 import asyncio
+import hashlib
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
