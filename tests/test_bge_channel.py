@@ -379,7 +379,8 @@ def test_dispatch_lost_before_worker_observes_it_resumes_same_real_claim(tmp_pat
                 assert db.execute("select count(*) from jobs where state='claimed'").fetchone()[0] == 1
 
 
-def test_kaggle_checkpoint_request_uses_ready_authenticated_binding_and_deduplicates(queue):
+def test_kaggle_checkpoint_request_uses_ready_authenticated_binding_and_deduplicates(queue,caplog):
+    caplog.set_level('INFO',logger='regional_knowledge.bge_channel')
     calls=[]
 
     def request(**identity):
@@ -421,6 +422,14 @@ def test_kaggle_checkpoint_request_uses_ready_authenticated_binding_and_deduplic
 
     assert calls==[dict(request_id='timer-request-001',run_id='run',
         runtime_incarnation='instance',connection_generation=generation)]
+    ack_events=[json.loads(record.message) for record in caplog.records
+        if 'bge_control_frame_sent' in record.message
+        and 'CHECKPOINT_REQUEST_ACK' in record.message]
+    assert [event['status'] for event in ack_events]==[
+        'not_ready','started','started','rate_limited']
+    assert ack_events[0]['request_hash']==hashlib.sha256(
+        b'timer-before-ready').hexdigest()[:16]
+    assert 'timer-before-ready' not in json.dumps(ack_events[0])
 
 
 def test_buffered_dispatch_is_dropped_when_completion_overtakes_it(queue):
