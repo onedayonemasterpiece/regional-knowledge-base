@@ -39,6 +39,9 @@ regional-knowledge-mcp = "regional_knowledge.server:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/regional_knowledge"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"scripts/production/bge_kaggle_worker.py" = "bge_kaggle_worker.py"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
