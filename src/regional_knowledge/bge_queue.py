@@ -346,10 +346,16 @@ class BgeQueue:
                 "WHERE r.id=(SELECT current_run FROM control WHERE id=1) "
                 "AND r.status IN ('starting','ready','draining')").fetchone()
         if current is None:return False
+        # Once the planned rotation boundary has passed, user demand must
+        # wait for the existing checkpoint/STOP handoff. Reopening this owner
+        # would be immediately undone by maintenance(), which still observes
+        # the same rotation deadline and re-drains it on the next controller tick.
+        # Idle drains remain cancellable before the rotation boundary.
         reopen=(current['status']=='draining' and current['ready_at'] is not None
             and not current['compute_only'] and current['channel_active']
             and current['launch_state']=='dispatched' and current['provider_version'] is not None
-            and not current['terminal'] and not self._run_expired(current,now))
+            and not current['terminal'] and not self._run_expired(current,now)
+            and now < runtime_started(current)+ROTATE_SECONDS)
         if now-current['useful']<60 and not reopen:return True
         started=time.monotonic()
         with self.connect() as db:

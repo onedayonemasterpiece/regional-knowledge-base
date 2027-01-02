@@ -200,6 +200,44 @@ def test_current_idle_draining_worker_reopens_for_new_user_request(tmp_path):
         assert tuple(row)==('ready',now[0])
 
 
+def test_planned_rotation_drain_is_not_reopened_by_late_user_activity(tmp_path):
+    now=[1000.]
+    q=BgeQueue(tmp_path/'rotation-activity.sqlite',clock=lambda:now[0])
+    q.request_startup()
+    run,token=run_details(q)
+    q.launch_claim(run,provider_ref='owner/fixture')
+    nonce=q.prepare_channel(run)
+    q.launch_record(run,'owner/fixture',provider_version=167)
+    generation=q.attach_channel(run,token,nonce,'rotation-runtime')['connection_generation']
+    q.heartbeat(run,token,ready=True,connection_generation=generation)
+
+    # A user request is continuously active through the scheduled rotation edge.
+    for step in range(1,ROTATE_SECONDS//60+1):
+        now[0]=1000.+step*60
+        assert q.record_request_activity()
+        q.heartbeat(run,token,connection_generation=generation)
+
+    q.maintenance()
+    with q.connect(write=False) as db:
+        control=db.execute('SELECT current_run,successor,startup_state FROM control').fetchone()
+        assert tuple(control)==(run,None,'pending')
+        assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]=='draining'
+
+    # Activity after the rotation boundary must not reopen an owner that the
+    # next maintenance tick would immediately drain again. The exact owner
+    # remains reserved until its checkpoint/STOP and native terminal receipt.
+    now[0]+=2
+    assert q.record_request_activity()
+    status=q.channel_status(run,token,generation)
+    assert status['state']=='draining' and not status['ready']
+    q.maintenance()
+    with q.connect(write=False) as db:
+        assert db.execute('SELECT current_run FROM control WHERE id=1').fetchone()[0]==run
+        assert db.execute('SELECT status FROM runs WHERE id=?',(run,)).fetchone()[0]=='draining'
+        assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==1
+        assert not db.execute('SELECT 1 FROM bge_provider_terminal_receipts WHERE run_id=?',(run,)).fetchone()
+
+
 @pytest.mark.parametrize('claimed_document',[False,True])
 @pytest.mark.parametrize('first_observer',['maintenance','channel_status','stop_eligible'])
 def test_live_native_idle_timeout_drains_to_stop_without_losing_claim(tmp_path,claimed_document,first_observer):
