@@ -668,3 +668,120 @@ async def test_successor_stop_waits_previous_run_existing_checkpoint_not_new_wri
     assert observed==[old]
     with pytest.raises(RuntimeError,match='stop_binding_changed'):
         await TargetServiceStartup.before_planned_stop(fake,previous,999)
+
+
+
+@pytest.mark.asyncio
+async def test_dataset_cursor_rebinds_same_runtime_after_connection_generation_rotation(service, monkeypatch):
+    import regional_knowledge.kaggle_service_startup as startup_module
+    from regional_knowledge.control_spool import SpoolConflict
+    from regional_knowledge.kaggle_public_backend import TargetReadBinding
+
+    s = service
+    startup = s.startup
+    old = TargetReadBinding("run-current", "inc-current", 3, "synthetic-db", 17, "provider-1")
+    refreshed = replace(old, connection_generation=4)
+    monkeypatch.setattr(startup_module, "current_binding", lambda *args, **kwargs: refreshed)
+    startup.binding = old
+    startup.restorer = SimpleNamespace(proof=SimpleNamespace(
+        applied_sequence=17, control='{"sequence":17,"heads":[]}'))
+    checkpoint = SimpleNamespace(
+        base_sequence=17,
+        control=SimpleNamespace(sha256="0" * 64, size=1),
+        dataset_version="1214",
+    )
+    startup.config.spool.journal.store = SimpleNamespace(latest_checkpoint=checkpoint)
+    cursor = SimpleNamespace(accepted_sequence=17, applied_sequence=17, pending=())
+    attempts = []
+
+    async def dataset_cursor(binding, *, control, current):
+        attempts.append((binding, control))
+        if not current(binding):
+            raise SpoolConflict("current Dataset binding required")
+        return cursor
+
+    monkeypatch.setattr(startup.config.spool, "dataset_cursor", dataset_cursor)
+    result = await startup._dataset_coverage(old)
+
+    assert result is cursor
+    assert [binding for binding, _ in attempts] == [old, refreshed]
+    assert all(control == {"sequence": 17, "heads": []} for _, control in attempts)
+    assert startup.binding is refreshed
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("run_id", "other-run"),
+        ("runtime_incarnation", "other-incarnation"),
+        ("database_generation", "other-database"),
+        ("min_data_seq", 18),
+        ("provider_version", "other-provider"),
+        ("connection_generation", 3),
+    ],
+)
+@pytest.mark.asyncio
+async def test_dataset_cursor_does_not_rebind_across_runtime_identity_changes(
+    service, monkeypatch, field, value
+):
+    import regional_knowledge.kaggle_service_startup as startup_module
+    from regional_knowledge.control_spool import SpoolConflict
+    from regional_knowledge.kaggle_public_backend import TargetReadBinding
+
+    s = service
+    startup = s.startup
+    old = TargetReadBinding("run-current", "inc-current", 3, "synthetic-db", 17, "provider-1")
+    divergent = replace(old, **{field: value})
+    monkeypatch.setattr(startup_module, "current_binding", lambda *args, **kwargs: divergent)
+    startup.binding = old
+    startup.restorer = SimpleNamespace(proof=SimpleNamespace(
+        applied_sequence=17, control='{"sequence":17,"heads":[]}'))
+    checkpoint = SimpleNamespace(
+        base_sequence=17,
+        control=SimpleNamespace(sha256="0" * 64, size=1),
+        dataset_version="1214",
+    )
+    startup.config.spool.journal.store = SimpleNamespace(latest_checkpoint=checkpoint)
+    attempts = []
+
+    async def dataset_cursor(binding, *, control, current):
+        attempts.append(binding)
+        raise SpoolConflict("current Dataset binding required")
+
+    monkeypatch.setattr(startup.config.spool, "dataset_cursor", dataset_cursor)
+    with pytest.raises(SpoolConflict, match="current Dataset binding required"):
+        await startup._dataset_coverage(old)
+
+    assert attempts == [old]
+    assert startup.binding is old
+
+
+@pytest.mark.asyncio
+async def test_dataset_cursor_does_not_retry_non_binding_spool_conflicts(service, monkeypatch):
+    from regional_knowledge.control_spool import SpoolConflict
+    from regional_knowledge.kaggle_public_backend import TargetReadBinding
+
+    s = service
+    startup = s.startup
+    old = TargetReadBinding("run-current", "inc-current", 3, "synthetic-db", 17, "provider-1")
+    startup.binding = old
+    startup.restorer = SimpleNamespace(proof=SimpleNamespace(
+        applied_sequence=17, control='{"sequence":17,"heads":[]}'))
+    checkpoint = SimpleNamespace(
+        base_sequence=17,
+        control=SimpleNamespace(sha256="0" * 64, size=1),
+        dataset_version="1214",
+    )
+    startup.config.spool.journal.store = SimpleNamespace(latest_checkpoint=checkpoint)
+    attempts = []
+
+    async def dataset_cursor(binding, *, control, current):
+        attempts.append(binding)
+        raise SpoolConflict("Dataset cursor exceeds current journal")
+
+    monkeypatch.setattr(startup.config.spool, "dataset_cursor", dataset_cursor)
+    with pytest.raises(SpoolConflict, match="Dataset cursor exceeds current journal"):
+        await startup._dataset_coverage(old)
+
+    assert attempts == [old]
+    assert startup.binding is old
