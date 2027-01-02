@@ -341,15 +341,30 @@ class BgeQueue:
         # behind a SQLite writer just to renew the same activity timestamp.
         now=self.clock()
         with self.connect(write=False) as db:
-            current=db.execute("SELECT useful FROM runs WHERE id=(SELECT current_run FROM control WHERE id=1) "
-                "AND status IN ('starting','ready','draining')").fetchone()
+            current=db.execute("SELECT r.*,EXISTS(SELECT 1 FROM bge_provider_terminal_receipts p "
+                "WHERE p.run_id=r.id) AS terminal FROM runs r "
+                "WHERE r.id=(SELECT current_run FROM control WHERE id=1) "
+                "AND r.status IN ('starting','ready','draining')").fetchone()
         if current is None:return False
-        if now-current['useful']<60:return True
+        reopen=(current['status']=='draining' and current['ready_at'] is not None
+            and not current['compute_only'] and current['channel_active']
+            and current['launch_state']=='dispatched' and current['provider_version'] is not None
+            and not current['terminal'] and not self._run_expired(current,now))
+        if now-current['useful']<60 and not reopen:return True
         started=time.monotonic()
         with self.connect() as db:
             acquired=time.monotonic()
-            row=db.execute("UPDATE runs SET useful=? WHERE id=(SELECT current_run FROM control WHERE id=1) "
-                "AND status IN ('starting','ready','draining')",(self.clock(),))
+            if reopen:
+                row=db.execute("""UPDATE runs SET useful=?,status='ready'
+                    WHERE id=? AND status='draining' AND ready_at IS NOT NULL
+                    AND compute_only=0 AND channel_active=1
+                    AND launch_state='dispatched' AND provider_version IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM control c WHERE c.id=1 AND c.current_run=runs.id)
+                    AND NOT EXISTS(SELECT 1 FROM bge_provider_terminal_receipts p WHERE p.run_id=runs.id)""",
+                    (now,current['id']))
+            else:
+                row=db.execute("UPDATE runs SET useful=? WHERE id=(SELECT current_run FROM control WHERE id=1) "
+                    "AND status IN ('starting','ready','draining')",(now,))
             recorded=row.rowcount==1
         logging.getLogger('regional_knowledge.reads').info('bge_request_activity state=recorded connect_begin_ms=%.3f transaction_ms=%.3f',
             (acquired-started)*1000,(time.monotonic()-acquired)*1000)
