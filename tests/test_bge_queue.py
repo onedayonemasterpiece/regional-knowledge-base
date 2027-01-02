@@ -178,6 +178,28 @@ def test_useful_lease_heartbeat_does_not_extend_it(tmp_path):
     assert queue.status()['queue_depth']==1
 
 
+def test_current_idle_draining_worker_reopens_for_new_user_request(tmp_path):
+    now=[1000.];q=BgeQueue(tmp_path/'idle-reopen.sqlite',clock=lambda:now[0])
+    q.request_startup();run,token=run_details(q)
+    q.launch_claim(run,provider_ref='owner/fixture')
+    nonce=q.prepare_channel(run)
+    q.launch_record(run,'owner/fixture',provider_version=166)
+    generation=q.attach_channel(run,token,nonce,'idle-runtime')['connection_generation']
+    q.heartbeat(run,token,ready=True,connection_generation=generation)
+    for _ in range(IDLE_SECONDS//60-1):
+        now[0]+=60;q.heartbeat(run,token,connection_generation=generation)
+    now[0]+=60
+    assert q.channel_status(run,token,generation)['state']=='draining'
+    assert q.stop_eligible(run,token,generation)
+    assert q.record_request_activity()
+    status=q.channel_status(run,token,generation)
+    assert status['state']=='ready' and status['ready']
+    assert not q.stop_eligible(run,token,generation)
+    with q.connect(write=False) as db:
+        row=db.execute('SELECT status,useful FROM runs WHERE id=?',(run,)).fetchone()
+        assert tuple(row)==('ready',now[0])
+
+
 @pytest.mark.parametrize('claimed_document',[False,True])
 @pytest.mark.parametrize('first_observer',['maintenance','channel_status','stop_eligible'])
 def test_live_native_idle_timeout_drains_to_stop_without_losing_claim(tmp_path,claimed_document,first_observer):
